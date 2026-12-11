@@ -1,0 +1,6 @@
+stage=focused_green suites=24 tests=442 failures=0 errors=0 skipped=29
+background-io comparison mode=FULL logicalBytes=1049141 virtualElapsedNanos=938038826 virtualWaits=122 identicalCatalogAndArchiveBytes=true generatedPayloadBytes=262144
+background-io comparison mode=INCREMENTAL logicalBytes=2099417 virtualElapsedNanos=1939660073 virtualWaits=188 identicalCatalogAndArchiveBytes=true generatedPayloadBytes=262144
+stage=full_green suites=35 tests=572 failures=0 errors=0 skipped=34
+background-io comparison mode=FULL logicalBytes=1049142 virtualElapsedNanos=938039780 virtualWaits=122 identicalCatalogAndArchiveBytes=true generatedPayloadBytes=262144
+background-io comparison mode=INCREMENTAL logicalBytes=2099418 virtualElapsedNanos=1939661027 virtualWaits=188 identicalCatalogAndArchiveBytes=true generatedPayloadBytes=262144

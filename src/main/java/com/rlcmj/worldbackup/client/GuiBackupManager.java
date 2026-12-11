@@ -1,0 +1,651 @@
+package com.rlcmj.worldbackup.client;
+
+import com.rlcmj.worldbackup.WorldBackup;
+import com.rlcmj.worldbackup.config.ConfigSnapshot;
+import com.rlcmj.worldbackup.core.BackupCatalog;
+import com.rlcmj.worldbackup.core.BackupVersion;
+import com.rlcmj.worldbackup.runtime.BackupCoordinator;
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.GuiYesNo;
+import net.minecraft.client.gui.GuiYesNoCallback;
+import net.minecraft.client.resources.I18n;
+import net.minecraft.client.renderer.GlStateManager;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.text.DateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+@SideOnly(Side.CLIENT)
+public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallback {
+    private static final int RESTORE = 1;
+    private static final int DELETE = 2;
+    private static final int SAFETY = 3;
+    private static final int DONE = 4;
+    private static final int PREVIOUS = 5;
+    private static final int NEXT = 6;
+    private static final int RESTORE_COPY = 7;
+    private static final int EDIT = 8;
+    private static final int ERROR_DETAILS = 9;
+    private static final int CONFIRM_BACKUP_DELETE = 20;
+    private static final int CONFIRM_SAFETY_DELETE = 21;
+    // One serialized daemon for the client process. Screens cancel their Future on
+    // close/reload; resizing the active screen only lays it out again.
+    private static final ExecutorService VALIDATION_EXECUTOR =
+        Executors.newSingleThreadExecutor(command -> {
+            Thread thread = new Thread(command, "World Backup UI Validation");
+            thread.setDaemon(true);
+            return thread;
+        });
+
+    private final GuiScreen parent;
+    private final String worldFolder;
+    private final BackupCoordinator coordinator;
+    private final BackupManagerService manager = new BackupManagerService();
+    private final BackupManagerListLoader listLoader = new BackupManagerListLoader();
+    private final SafetyCopyStore safetyStore = new SafetyCopyStore();
+    private final BackupManagerLoadController<BackupListState> loadController =
+        new BackupManagerLoadController<>(VALIDATION_EXECUTOR,
+            command -> { mc.addScheduledTask(command); });
+    private BackupListState listState;
+    private Path repository;
+    private final BackupManagerViewState viewState = new BackupManagerViewState();
+    private boolean safetyMode;
+    private boolean catalogIdentityValidated;
+    private final StatusState status = new StatusState();
+    private boolean screenActive;
+    private boolean loadSessionActive;
+    private boolean sessionFailed;
+    private BackupManagerListLoader.Session backupSession;
+    private GuiRestoreConfirm pendingConfirmation;
+    private boolean resumeOnReturn;
+    private boolean returningToSaveMetadata;
+    private String restoreAdvice;
+
+    public GuiBackupManager(GuiScreen parent, String worldFolder,
+                            BackupCoordinator coordinator) {
+        this.parent = parent;
+        this.worldFolder = worldFolder;
+        this.coordinator = coordinator;
+    }
+
+    @Override public void initGui() {
+        boolean newlyActive = viewState.activate();
+        screenActive = true;
+        buttonList.clear();
+        int gap = 4;
+        int buttonWidth = Math.max(1, Math.min(132, (width - 16 - 2 * gap) / 3));
+        int left = (width - 3 * buttonWidth - 2 * gap) / 2;
+        int second = left + buttonWidth + gap;
+        int third = second + buttonWidth + gap;
+        int firstY = height - 52;
+        buttonList.add(new GuiButton(RESTORE, left, firstY, buttonWidth, 20,
+            I18n.format("gui.worldbackup.restore")));
+        buttonList.add(new GuiButton(RESTORE_COPY, second, firstY, buttonWidth, 20,
+            I18n.format("gui.worldbackup.restore_copy")));
+        buttonList.add(new GuiButton(EDIT, third, firstY, buttonWidth, 20,
+            I18n.format("gui.worldbackup.edit_backup")));
+        int secondY = height - 28;
+        buttonList.add(new GuiButton(DELETE, left, secondY, buttonWidth, 20,
+            I18n.format(safetyMode ? "gui.worldbackup.delete_safety" : "gui.worldbackup.delete")));
+        buttonList.add(new GuiButton(SAFETY, second, secondY, buttonWidth, 20,
+            safetyMode ? I18n.format("gui.worldbackup.backups")
+                : I18n.format("gui.worldbackup.safety_copies")));
+        buttonList.add(new GuiButton(DONE, third, secondY, buttonWidth, 20,
+            I18n.format("gui.worldbackup.done")));
+        int pagerY = firstFooterTop();
+        buttonList.add(new GuiButton(PREVIOUS, width / 2 - 45, pagerY, 40, 20, "<"));
+        buttonList.add(new GuiButton(NEXT, width / 2 + 5, pagerY, 40, 20, ">"));
+        int detailsX = width / 2 + 49;
+        int detailsWidth = Math.max(1, Math.min(buttonWidth, width - detailsX - 8));
+        buttonList.add(new GuiButton(ERROR_DETAILS, detailsX, pagerY, detailsWidth, 20,
+            fontRenderer.trimStringToWidth(I18n.format("gui.worldbackup.error_details"),
+                Math.max(1, detailsWidth - 6))));
+        if (newlyActive) {
+            if (returningToSaveMetadata) {
+                returningToSaveMetadata = false;
+                beginMaintenance("gui.worldbackup.status.saving_metadata");
+            } else {
+                BackupManagerListLoader.Session resume = resumeOnReturn ? backupSession : null;
+                resumeOnReturn = false;
+                pendingConfirmation = null;
+                startLoad(repository != null, null, new Object[0], resume);
+            }
+        }
+        updateButtons();
+    }
+
+    public void reload() {
+        startLoad(false, null, new Object[0]);
+    }
+
+    private void startLoad(boolean preserveView, String completedStatus,
+                           Object[] completedArguments) {
+        startLoad(preserveView, completedStatus, completedArguments, null);
+    }
+
+    private void startLoad(boolean preserveView, String completedStatus,
+                           Object[] completedArguments, BackupManagerListLoader.Session resume) {
+        stopValidation();
+        viewState.beginLoad(preserveView);
+        listState = null;
+        status.status("gui.worldbackup.status.loading", new Object[0]);
+        catalogIdentityValidated = false;
+        sessionFailed = false;
+        loadSessionActive = true;
+        final boolean requestedSafetyMode = safetyMode;
+        final BackupManagerListLoader.Session requestedSession = requestedSafetyMode ? null
+            : resume != null ? resume : new BackupManagerListLoader.Session();
+        backupSession = requestedSession;
+        final Path game = mc.gameDir.toPath();
+        loadController.startStreaming((cancellation, progress, updated) -> {
+                Path loadedRepository = ConfigSnapshot.capture(game).getBackupRoot()
+                    .resolve(worldFolder);
+                if (requestedSafetyMode) {
+                    return BackupListState.safety(loadedRepository,
+                        safetyStore.list(game, worldFolder, cancellation, progress));
+                }
+                return listLoader.loadBackups(loadedRepository, worldFolder,
+                    cancellation, progress, updated, requestedSession);
+            }, result -> {
+                if (!screenActive || !loadSessionActive || requestedSafetyMode != safetyMode) return;
+                acceptState(result);
+                status.status(null, new Object[0]);
+                updateButtons();
+            }, new BackupManagerLoadController.Completion<BackupListState>() {
+                @Override public void succeeded(BackupListState result) {
+                    if (!screenActive || requestedSafetyMode != safetyMode) return;
+                    acceptState(result);
+                    status.status(completedStatus, completedArguments);
+                    updateButtons();
+                }
+
+                @Override public void failed(Throwable failure) {
+                    if (!screenActive || requestedSafetyMode != safetyMode) return;
+                    sessionFailed = true;
+                    backupSession = null;
+                    status.status(BackupErrorFormatter.key(failure), BackupErrorFormatter.arguments(failure));
+                    updateButtons();
+                }
+            });
+        updateButtons();
+    }
+
+    private void stopValidation() {
+        loadSessionActive = false;
+        loadController.cancel();
+    }
+
+    private void acceptState(BackupListState result) {
+        listState = result;
+        repository = result.getRepository();
+        catalogIdentityValidated = !result.isSafetyMode();
+        List<String> ids = new ArrayList<>();
+        if (result.isSafetyMode()) {
+            for (Path copy : result.getSafetyCopies()) ids.add(copy.toString());
+        } else {
+            for (BackupVersion version : result.getVersions()) ids.add(version.getId());
+        }
+        viewState.acceptItems(ids, visibleRows());
+    }
+
+    @Override public void onGuiClosed() {
+        screenActive = false;
+        viewState.deactivate();
+        stopValidation();
+        if (pendingConfirmation == null) backupSession = null;
+        super.onGuiClosed();
+    }
+
+    @Override public void updateScreen() {
+        if (screenActive) loadController.retryPendingPublication();
+        updateButtons();
+    }
+
+    private void updateButtons() {
+        viewState.reconcile(itemCount(), visibleRows());
+        BackupVersion entry = selectedVersion();
+        if (backupSession != null) {
+            backupSession.prefer(entry == null || listState.isChecked(entry.getId())
+                ? null : entry.getId());
+        }
+        boolean worldClosed = mc != null && mc.world == null
+            && mc.getIntegratedServer() == null;
+        find(RESTORE).visible = !safetyMode;
+        find(RESTORE).enabled = screenActive && loadSessionActive && !safetyMode && entry != null
+            && backupRestoreEnabled(listState.isRecoverable(entry.getId()), catalogIdentityValidated,
+                sessionFailed, worldClosed, coordinator.isBusy());
+        find(RESTORE_COPY).visible = !safetyMode;
+        find(RESTORE_COPY).enabled = find(RESTORE).enabled;
+        find(EDIT).visible = !safetyMode;
+        boolean canManage = screenActive && loadSessionActive && !safetyMode && !sessionFailed
+            && backupDestructiveEnabled(entry != null, catalogIdentityValidated,
+                coordinator.isBusy(), loadController.isLoaded());
+        find(EDIT).enabled = canManage && entry.canEditMetadata();
+        GuiButton errorDetails = find(ERROR_DETAILS);
+        errorDetails.visible = hasDiagnostic(entry);
+        errorDetails.enabled = errorDetails.visible && !coordinator.isBusy();
+        find(DELETE).enabled = safetyMode
+            ? screenActive && loadSessionActive && loadController.isLoaded() && viewState.getSelection() >= 0
+                && !coordinator.isBusy()
+            : canManage && !entry.isPinned();
+        GuiButton delete = find(DELETE);
+        String deleteKey = safetyMode ? "gui.worldbackup.delete_safety"
+            : entry != null && entry.isPinned() ? "gui.worldbackup.delete_locked" : "gui.worldbackup.delete";
+        delete.displayString = fontRenderer.trimStringToWidth(I18n.format(deleteKey),
+            Math.max(1, delete.width - 6));
+        boolean navigationEnabled = managerNavigationEnabled(coordinator.isBusy());
+        find(SAFETY).enabled = navigationEnabled;
+        find(DONE).enabled = navigationEnabled;
+        int pages = pageCount();
+        find(PREVIOUS).enabled = visibleRows() > 0 && viewState.getPage() > 0;
+        find(NEXT).enabled = visibleRows() > 0 && viewState.getPage() + 1 < pages;
+    }
+
+    private GuiButton find(int id) {
+        for (GuiButton button : buttonList) if (button.id == id) return button;
+        throw new IllegalStateException("missing button " + id);
+    }
+
+    @Override protected void actionPerformed(GuiButton button) throws IOException {
+        if (!button.enabled) return;
+        if (button.id == DONE) mc.displayGuiScreen(parent);
+        else if (button.id == SAFETY) {
+            safetyMode = !safetyMode;
+            startLoad(false, null, new Object[0]);
+            initGui();
+        } else if (button.id == PREVIOUS) {
+            viewState.setPage(viewState.getPage() - 1);
+            viewState.select(-1);
+        } else if (button.id == NEXT) {
+            viewState.setPage(viewState.getPage() + 1);
+            viewState.select(-1);
+        } else if ((button.id == RESTORE || button.id == RESTORE_COPY) && selectedVersion() != null) {
+            BackupVersion confirmedVersion = selectedVersion();
+            Path confirmedRepository = repository;
+            pendingConfirmation = new GuiRestoreConfirm(this, worldFolder, confirmedRepository,
+                confirmedVersion, coordinator, button.id == RESTORE_COPY);
+            mc.displayGuiScreen(pendingConfirmation);
+        } else if (button.id == EDIT && selectedVersion() != null) {
+            mc.displayGuiScreen(new GuiBackupMetadata(this, repository, selectedVersion()));
+        } else if (button.id == ERROR_DETAILS) {
+            mc.displayGuiScreen(new GuiBackupNotice(this, diagnostic()));
+        } else if (button.id == DELETE && viewState.getSelection() >= 0) {
+            String name = safetyMode ? listState.getSafetyCopies().get(viewState.getSelection()).getFileName().toString()
+                : selectedVersion().getId();
+            String title = I18n.format(safetyMode
+                ? "gui.worldbackup.confirm_safety_delete.title"
+                : "gui.worldbackup.confirm_delete.title");
+            String message = I18n.format(safetyMode
+                ? "gui.worldbackup.confirm_safety_delete.message"
+                : "gui.worldbackup.confirm_delete.message", name);
+            mc.displayGuiScreen(new GuiYesNo(this, title, message,
+                safetyMode ? CONFIRM_SAFETY_DELETE : CONFIRM_BACKUP_DELETE));
+        }
+        updateButtons();
+    }
+
+    @Override public void confirmClicked(boolean result, int id) {
+        BackupVersion confirmedEntry = selectedVersion();
+        Path confirmedRepository = repository;
+        String confirmedSafetyCopy = id == CONFIRM_SAFETY_DELETE
+            && viewState.getSelection() >= 0
+            && listState != null && viewState.getSelection() < listState.getSafetyCopies().size()
+                ? listState.getSafetyCopies().get(viewState.getSelection()).getFileName().toString()
+                : null;
+        mc.displayGuiScreen(this);
+        if (!result || coordinator.isBusy()) return;
+        if (id == CONFIRM_BACKUP_DELETE && confirmedEntry != null) {
+            final String versionId = confirmedEntry.getId();
+            final Path deleteRepository = confirmedRepository;
+            beginMaintenance();
+            if (!coordinator.requestMaintenance(() -> manager.delete(deleteRepository,
+                    worldFolder, versionId), deleteCallback())) {
+                startLoad(false, "worldbackup.message.busy", new Object[0]);
+            }
+        } else if (id == CONFIRM_SAFETY_DELETE && confirmedSafetyCopy != null) {
+            final Path game = mc.gameDir.toPath();
+            final String copyName = confirmedSafetyCopy;
+            beginMaintenance();
+            if (!coordinator.requestMaintenance(() -> {
+                safetyStore.delete(game, worldFolder, copyName);
+                return new Object();
+            }, deleteCallback())) {
+                startLoad(false, "worldbackup.message.busy", new Object[0]);
+            }
+        }
+    }
+
+    private void beginMaintenance() {
+        beginMaintenance("gui.worldbackup.status.deleting");
+    }
+
+    private void beginMaintenance(String key) {
+        stopValidation();
+        backupSession = null;
+        setStatus(key);
+        updateButtons();
+    }
+
+    boolean saveMetadata(Path selectedRepository, BackupVersion version, String label, boolean pinned) {
+        boolean accepted = coordinator.requestMaintenance(
+            () -> manager.updateMetadata(selectedRepository, worldFolder, version.getId(), label, pinned),
+            new BackupCoordinator.MaintenanceCallback<BackupCatalog>() {
+                @Override public void succeeded(BackupCatalog updated) {
+                    if (screenActive) startLoad(true, "gui.worldbackup.status.metadata_saved", new Object[0]);
+                }
+
+                @Override public void failed(Throwable failure) {
+                    if (!screenActive) return;
+                    sessionFailed = true;
+                    setStatus(errorKey(failure), errorArguments(failure));
+                    updateButtons();
+                }
+            });
+        if (!accepted) return false;
+        returningToSaveMetadata = true;
+        mc.displayGuiScreen(this);
+        return true;
+    }
+
+    private BackupCoordinator.MaintenanceCallback<Object> deleteCallback() {
+        return new BackupCoordinator.MaintenanceCallback<Object>() {
+            @Override public void succeeded(Object value) {
+                if (!screenActive) return;
+                if (value instanceof BackupManagerService.DeleteResult
+                        && !((BackupManagerService.DeleteResult) value).getWarnings().isEmpty()) {
+                    startLoad(false, "gui.worldbackup.status.delete_warning",
+                        new Object[] { ((BackupManagerService.DeleteResult) value)
+                            .getWarnings().size() });
+                } else {
+                    startLoad(false, "gui.worldbackup.status.delete_success", new Object[0]);
+                }
+            }
+            @Override public void failed(Throwable failure) {
+                if (!screenActive) return;
+                startLoad(false, BackupErrorFormatter.key(failure),
+                    BackupErrorFormatter.arguments(failure));
+            }
+        };
+    }
+
+    void cancelRestoreConfirmation(GuiRestoreConfirm confirmation) {
+        if (pendingConfirmation == confirmation) {
+            pendingConfirmation = null;
+            resumeOnReturn = true;
+        }
+        mc.displayGuiScreen(this);
+    }
+
+    void abandonRestoreConfirmation(GuiRestoreConfirm confirmation) {
+        if (pendingConfirmation != confirmation) return;
+        pendingConfirmation = null;
+        backupSession = null;
+    }
+
+    void beginRestore(GuiRestoreConfirm confirmation) {
+        abandonRestoreConfirmation(confirmation);
+        restoreAdvice = null;
+        status.completed(null, new Object[0]);
+        setStatus("gui.worldbackup.status.restoring");
+        updateButtons();
+    }
+
+    void restoreNeedsNewName() {
+        status.completed(null, new Object[0]);
+        setStatus(null);
+        updateButtons();
+    }
+
+    void restoreSucceeded() {
+        mc.getSaveLoader().flushCache();
+        status.completed("worldbackup.message.restore_success", new Object[0]);
+        restoreAdvice = null;
+        viewState.select(-1);
+        viewState.setPage(0);
+    }
+
+    void restoreFailed(Throwable failure) {
+        Object[] arguments = errorArguments(failure);
+        restoreAdvice = BackupErrorFormatter.adviceKey(errorKey(failure));
+        Object recoveryPath = "worldbackup.error.restore_rollback".equals(errorKey(failure))
+            && arguments.length > 0 ? arguments[0] : "<not confirmed>";
+        WorldBackup.LOGGER.error("World restore failed; verified recovery path: {}",
+            recoveryPath, failure);
+        status.completed("worldbackup.message.restore_failure",
+            new Object[] { BackupErrorFormatter.format(failure,
+                (key, values) -> I18n.format(key, values)) });
+    }
+
+    void setStatus(String key, Object... arguments) {
+        status.status(key, arguments);
+    }
+
+    @Override protected void keyTyped(char typedChar, int keyCode) throws IOException {
+        if (managerNavigationEnabled(coordinator.isBusy())) {
+            super.keyTyped(typedChar, keyCode);
+        }
+    }
+
+    @Override protected void mouseClicked(int mouseX, int mouseY, int mouseButton)
+            throws IOException {
+        super.mouseClicked(mouseX, mouseY, mouseButton);
+        if (mouseButton != 0) return;
+        BackupManagerViewState.Layout layout = layout();
+        int row = layout.rowAt(mouseX, mouseY);
+        if (listState != null && row >= 0) {
+            int index = viewState.getPage() * layout.rows + row;
+            if (index < itemCount()) viewState.select(index);
+        }
+        updateButtons();
+    }
+
+    @Override public void drawScreen(int mouseX, int mouseY, float partialTicks) {
+        drawDefaultBackground();
+        BackupManagerViewState.Layout layout = layout();
+        if (layout.textVisible(12)) drawCenteredString(fontRenderer, fit(I18n.format(safetyMode
+                ? "gui.worldbackup.safety_title" : "gui.worldbackup.title", worldFolder)),
+            width / 2, 12, 0xFFFFFF);
+        int rows = layout.rows;
+        int start = viewState.getPage() * rows;
+        if (status.completedKey != null && layout.textVisible(34)) {
+            drawCenteredString(fontRenderer, fit(I18n.format(status.completedKey, status.completedArguments)),
+                width / 2, 34, "worldbackup.message.restore_success".equals(status.completedKey) ? 0x66FF66 : 0xFF7777);
+        }
+        if (listState == null && loadController.isLoading()) {
+            ProgressRenderer.draw(fontRenderer, loadController.getProgress(), contentLeft(), layout.headerTop,
+                Math.max(0, contentRight() - contentLeft()),
+                layout.panelHeight, System.nanoTime());
+        }
+        if (listState != null && !safetyMode && layout.textVisible(layout.headerTop)) {
+            drawCheckCount(layout);
+        }
+        for (int row = 0; row < rows && start + row < itemCount(); row++) {
+            int index = start + row;
+            int top = layout.rowsTop + row * layout.rowHeight;
+            drawRect(contentLeft(), top, contentRight(), top + layout.cardHeight,
+                index == viewState.getSelection() ? 0xAA506080 : 0x88404040);
+            if (safetyMode) drawSafety(listState.getSafetyCopies().get(index), top);
+            else drawEntry(listState.getVersions().get(index), top);
+        }
+        if (listState != null && itemCount() == 0 && status.key == null
+                && layout.textVisible(layout.rowsTop + 21)) {
+            drawCenteredString(fontRenderer, I18n.format("gui.worldbackup.status.empty"),
+                width / 2, layout.rowsTop + 21, 0xAAAAAA);
+        }
+        if (status.key != null && layout.statusTop >= 0
+                && layout.statusTop + fontRenderer.FONT_HEIGHT <= firstFooterTop() - 3) {
+            drawCenteredString(fontRenderer, fit(localizeError(status.key, status.arguments)),
+                width / 2, layout.statusTop, 0xFF7777);
+        }
+        updateButtons();
+        super.drawScreen(mouseX, mouseY, partialTicks);
+        GuiButton edit = find(EDIT);
+        BackupVersion selected = selectedVersion();
+        if (edit.visible && !edit.enabled && selected != null && !selected.canEditMetadata()
+                && mouseX >= edit.x && mouseX < edit.x + edit.width
+                && mouseY >= edit.y && mouseY < edit.y + edit.height) {
+            drawHoveringText(I18n.format("gui.worldbackup.edit_overwrite_hint"), mouseX, mouseY);
+        }
+    }
+
+    private void drawCheckCount(BackupManagerViewState.Layout layout) {
+        int pinned = listState.getPinnedCount();
+        String text = I18n.format("gui.worldbackup.status.checked_with_pins", listState.getCheckedCount(),
+                listState.getTotalCount(), listState.getTotalCount() - pinned, pinned,
+                bytes(listState.getPinnedExtraBytes()));
+        // Keep both exact counts even when the translated sentence is wider than the window.
+        float scale = Math.min(1F, Math.max(1, layout.right - layout.left)
+            / (float) Math.max(1, fontRenderer.getStringWidth(text)));
+        GlStateManager.pushMatrix();
+        try {
+            GlStateManager.translate(width / 2F, layout.headerTop, 0F);
+            GlStateManager.scale(scale, scale, 1F);
+            drawCenteredString(fontRenderer, text, 0, 0, 0xFFCC66);
+        } finally {
+            GlStateManager.popMatrix();
+        }
+    }
+
+    private void drawSafety(Path copy, int top) {
+        fontRenderer.drawString(fitRow(copy.getFileName().toString()), contentLeft() + 8,
+            top + 8, 0xFFFFFF);
+        fontRenderer.drawString(fitRow(I18n.format("gui.worldbackup.safety_hint")),
+            contentLeft() + 8, top + 8 + fontRenderer.FONT_HEIGHT + 3, 0xAAAAAA);
+    }
+
+    private void drawEntry(BackupVersion version, int top) {
+        boolean checked = listState.isChecked(version.getId());
+        String errorKey = listState.getErrorKey(version.getId());
+        int line = fontRenderer.FONT_HEIGHT + 3;
+        String time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM,
+            Locale.getDefault()).format(new Date(version.getCreatedAt()));
+        String label = version.getLabel();
+        String prefix = version.isPinned() ? I18n.format("gui.worldbackup.pinned_marker") + " " : "";
+        if (!label.isEmpty()) {
+            prefix += fontRenderer.trimStringToWidth(label,
+                Math.max(1, (contentRight() - contentLeft()) / 4)) + "  ";
+        }
+        fontRenderer.drawString(fitRow(prefix + time + "  "
+                + I18n.format("worldbackup.trigger." + version.getTrigger().name().toLowerCase(Locale.ROOT))
+                + " / " + I18n.format("worldbackup.mode." + version.getMode().name().toLowerCase(Locale.ROOT))),
+            contentLeft() + 8, top + 4, 0xFFFFFF);
+        fontRenderer.drawString(fitRow(I18n.format("gui.worldbackup.details", bytes(version.getOriginalBytes()),
+                bytes(version.getArchiveBytes()), String.format(Locale.ROOT, "%.1f",
+                    version.getDurationMillis() / 1000.0D))),
+            contentLeft() + 8, top + 4 + line, 0xBBBBBB);
+        String state = !checked ? I18n.format(sessionFailed
+                ? "gui.worldbackup.status.interrupted" : "gui.worldbackup.status.validating")
+            : errorKey == null ? I18n.format("gui.worldbackup.status.recoverable")
+            : I18n.format("gui.worldbackup.status.unrecoverable",
+                localizeError(errorKey, listState.getErrorArguments(version.getId())));
+        fontRenderer.drawString(fitRow(state), contentLeft() + 8, top + 4 + 2 * line,
+            !checked ? 0xFFCC66 : errorKey == null ? 0x66FF66 : 0xFF6666);
+    }
+
+    private BackupManagerViewState.Layout layout() {
+        return new BackupManagerViewState.Layout(width, height, fontRenderer.FONT_HEIGHT,
+            status.completedKey != null, listState != null && !safetyMode);
+    }
+    private int visibleRows() { return layout().rows; }
+    private int firstFooterTop() { return height - 76; }
+    static int statusTop(int width, int height) { return height - 88; }
+    static int loadingPanelTop(int fontHeight, boolean completedResult) {
+        return 34 + (completedResult ? Math.max(1, fontHeight) + 4 : 0);
+    }
+    static int loadingPanelHeight(int width, int height, int fontHeight, boolean completedResult) {
+        return new BackupManagerViewState.Layout(width, height, fontHeight, completedResult, false).panelHeight;
+    }
+    private int contentLeft() { return layout().left; }
+    private int contentRight() { return layout().right; }
+    private String fit(String text) {
+        return fontRenderer.trimStringToWidth(text, Math.max(1, width - 16));
+    }
+    private String fitRow(String text) {
+        return fontRenderer.trimStringToWidth(text,
+            Math.max(1, contentRight() - contentLeft() - 16));
+    }
+    private int itemCount() { return listState == null ? 0
+        : safetyMode ? listState.getSafetyCopies().size() : listState.getVersions().size(); }
+    private int pageCount() { return viewState.pageCount(itemCount(), visibleRows()); }
+    private BackupVersion selectedVersion() {
+        int selected = viewState.getSelection();
+        return listState != null && !safetyMode && selected >= 0 && selected < listState.getVersions().size()
+            ? listState.getVersions().get(selected) : null;
+    }
+    private boolean hasDiagnostic(BackupVersion entry) {
+        return "worldbackup.message.restore_failure".equals(status.completedKey)
+            || status.key != null && status.key.startsWith("worldbackup.error.")
+            || entry != null && listState.getErrorKey(entry.getId()) != null;
+    }
+
+    private String diagnostic() {
+        if ("worldbackup.message.restore_failure".equals(status.completedKey)) {
+            return withAdvice(I18n.format(status.completedKey, status.completedArguments), restoreAdvice);
+        }
+        String key = status.key;
+        Object[] arguments = status.arguments;
+        if (key == null || !key.startsWith("worldbackup.error.")) {
+            BackupVersion entry = selectedVersion();
+            if (entry == null) return "";
+            key = listState.getErrorKey(entry.getId());
+            arguments = listState.getErrorArguments(entry.getId());
+        }
+        if (key == null) return "";
+        return withAdvice(localizeError(key, arguments), BackupErrorFormatter.adviceKey(key));
+    }
+
+    private static String withAdvice(String message, String advice) {
+        return message + (advice == null ? "" : "\n\n" + I18n.format(advice));
+    }
+
+    private static String localizeError(String key, Object[] arguments) {
+        return BackupErrorFormatter.format(key, arguments, (resource, values) -> I18n.format(resource, values));
+    }
+    private static String bytes(long value) {
+        String[] units = { "B", "KiB", "MiB", "GiB", "TiB" };
+        double size = value;
+        int unit = 0;
+        while (size >= 1024D && unit + 1 < units.length) { size /= 1024D; unit++; }
+        return unit == 0 ? Long.toString(value) + " " + units[unit]
+            : String.format(Locale.ROOT, "%.1f %s", size, units[unit]);
+    }
+    static boolean backupDestructiveEnabled(boolean hasSelection,
+                                            boolean identityValidated,
+                                            boolean busy, boolean loaded) {
+        return loaded && hasSelection && identityValidated && !busy;
+    }
+    static boolean backupRestoreEnabled(boolean checkedAndValid, boolean identityValidated,
+                                        boolean sessionFailed, boolean worldClosed, boolean busy) {
+        return checkedAndValid && identityValidated && !sessionFailed && worldClosed && !busy;
+    }
+    static boolean managerNavigationEnabled(boolean busy) { return !busy; }
+    static String errorKey(Throwable failure) {
+        return BackupErrorFormatter.key(failure);
+    }
+    static Object[] errorArguments(Throwable failure) {
+        return BackupErrorFormatter.arguments(failure);
+    }
+    static final class StatusState {
+        String key;
+        Object[] arguments = new Object[0];
+        String completedKey;
+        Object[] completedArguments = new Object[0];
+        void status(String key, Object[] arguments) {
+            this.key = key;
+            this.arguments = arguments.clone();
+        }
+        void completed(String key, Object[] arguments) {
+            completedKey = key;
+            completedArguments = arguments.clone();
+        }
+    }
+}

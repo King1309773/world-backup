@@ -1,0 +1,11 @@
+.gradle/
+.toolchains/
+build/
+run/
+logs/
+out/
+*.zip
+.classpath
+.project
+.settings/
+mcmodsrepo/

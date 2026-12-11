@@ -1,0 +1,214 @@
+backup_list_environment=warm/cache-uncontrolled; archive generation already warms cache; no OS cache flush; no Minecraft/FPS/in-game claims
+backup_list_method=one warmup and three measured runs per mode; alternating baseline/progressive order; fixture creation and archive writes excluded
+backup_list_baseline=synthetic source-level reconstruction of previous presentation flow; not a measurement of the old JAR or Minecraft client
+backup_list_notes=baseline initial metadata callback is NA; client timestamps are real main-thread queue acceptance; coalesced metadata is allowed; linear newest check needs the entire chain
+raw	case	phase	iteration	mode	worker_catalog_ready_ms	worker_initial_metadata_ms	first_client_list_ms	first_valid_client_ms	worker_complete_ms	terminal_client_ms	archive_reads	reads_at_first_valid	metadata_coalesced
+fixture	full-n3-64KiB	visible=3	archives=3	hidden_base_bytes=0	files_per_payload=1	payload_bytes_per_file=65536	archive_bytes=198108	index_bytes=1815
+blocked_reader_proof	full-n3-64KiB	metadata_accepted=true	actual_reads_while_blocked=0	checked_while_blocked=0
+raw	full-n3-64KiB	warmup	0	baseline	2.451	NA	6.541	6.541	6.507	6.541	3	3	false
+raw	full-n3-64KiB	warmup	0	progressive	1.792	1.792	1.820	5.147	7.316	7.333	3	1	false
+raw	full-n3-64KiB	measured	1	progressive	1.485	1.485	1.511	3.332	5.786	5.800	3	1	false
+raw	full-n3-64KiB	measured	1	baseline	2.126	NA	5.606	5.606	5.578	5.606	3	3	false
+raw	full-n3-64KiB	measured	2	baseline	2.258	NA	6.095	6.095	6.060	6.095	3	3	false
+raw	full-n3-64KiB	measured	2	progressive	1.457	1.457	1.505	3.043	5.213	5.231	3	1	false
+raw	full-n3-64KiB	measured	3	progressive	1.342	1.342	1.367	3.022	5.011	5.020	3	1	false
+raw	full-n3-64KiB	measured	3	baseline	1.089	NA	4.928	4.928	4.892	4.928	3	3	false
+summary	full-n3-64KiB	baseline	worker_catalog_ready	median_ms=2.126	min_ms=1.089	max_ms=2.258	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	baseline	worker_initial_metadata	median_ms=NA	min_ms=NA	max_ms=NA	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	baseline	first_client_list	median_ms=5.606	min_ms=4.928	max_ms=6.095	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	baseline	first_valid_client	median_ms=5.606	min_ms=4.928	max_ms=6.095	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	baseline	worker_complete	median_ms=5.578	min_ms=4.892	max_ms=6.060	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	baseline	terminal_client	median_ms=5.606	min_ms=4.928	max_ms=6.095	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	progressive	worker_catalog_ready	median_ms=1.457	min_ms=1.342	max_ms=1.485	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	progressive	worker_initial_metadata	median_ms=1.457	min_ms=1.342	max_ms=1.485	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	progressive	first_client_list	median_ms=1.505	min_ms=1.367	max_ms=1.511	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	progressive	first_valid_client	median_ms=3.043	min_ms=3.022	max_ms=3.332	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	progressive	worker_complete	median_ms=5.213	min_ms=5.011	max_ms=5.786	measured_runs=3	coalesced_runs=0
+summary	full-n3-64KiB	progressive	terminal_client	median_ms=5.231	min_ms=5.020	max_ms=5.800	measured_runs=3	coalesced_runs=0
+fixture_cleaned	full-n3-64KiB	true
+fixture	full-n3-1024KiB	visible=3	archives=3	hidden_base_bytes=0	files_per_payload=1	payload_bytes_per_file=1048576	archive_bytes=3148132	index_bytes=1833
+blocked_reader_proof	full-n3-1024KiB	metadata_accepted=true	actual_reads_while_blocked=0	checked_while_blocked=0
+raw	full-n3-1024KiB	warmup	0	baseline	1.064	NA	17.284	17.284	17.172	17.284	3	3	false
+raw	full-n3-1024KiB	warmup	0	progressive	1.306	1.306	1.327	7.223	17.652	17.672	3	1	false
+raw	full-n3-1024KiB	measured	1	progressive	1.674	1.674	1.703	7.897	18.639	18.656	3	1	false
+raw	full-n3-1024KiB	measured	1	baseline	1.351	NA	17.656	17.656	17.618	17.656	3	3	false
+raw	full-n3-1024KiB	measured	2	baseline	1.180	NA	17.918	17.918	17.880	17.918	3	3	false
+raw	full-n3-1024KiB	measured	2	progressive	1.719	1.719	1.753	8.251	19.764	19.773	3	1	false
+raw	full-n3-1024KiB	measured	3	progressive	1.304	1.304	1.336	7.872	19.994	20.009	3	1	false
+raw	full-n3-1024KiB	measured	3	baseline	1.060	NA	24.790	24.790	24.738	24.790	3	3	false
+summary	full-n3-1024KiB	baseline	worker_catalog_ready	median_ms=1.180	min_ms=1.060	max_ms=1.351	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	baseline	worker_initial_metadata	median_ms=NA	min_ms=NA	max_ms=NA	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	baseline	first_client_list	median_ms=17.918	min_ms=17.656	max_ms=24.790	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	baseline	first_valid_client	median_ms=17.918	min_ms=17.656	max_ms=24.790	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	baseline	worker_complete	median_ms=17.880	min_ms=17.618	max_ms=24.738	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	baseline	terminal_client	median_ms=17.918	min_ms=17.656	max_ms=24.790	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	progressive	worker_catalog_ready	median_ms=1.674	min_ms=1.304	max_ms=1.719	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	progressive	worker_initial_metadata	median_ms=1.674	min_ms=1.304	max_ms=1.719	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	progressive	first_client_list	median_ms=1.703	min_ms=1.336	max_ms=1.753	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	progressive	first_valid_client	median_ms=7.897	min_ms=7.872	max_ms=8.251	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	progressive	worker_complete	median_ms=19.764	min_ms=18.639	max_ms=19.994	measured_runs=3	coalesced_runs=0
+summary	full-n3-1024KiB	progressive	terminal_client	median_ms=19.773	min_ms=18.656	max_ms=20.009	measured_runs=3	coalesced_runs=0
+fixture_cleaned	full-n3-1024KiB	true
+fixture	full-n20-64KiB	visible=20	archives=20	hidden_base_bytes=0	files_per_payload=1	payload_bytes_per_file=65536	archive_bytes=1320719	index_bytes=11505
+blocked_reader_proof	full-n20-64KiB	metadata_accepted=true	actual_reads_while_blocked=0	checked_while_blocked=0
+raw	full-n20-64KiB	warmup	0	baseline	2.612	NA	22.557	22.557	22.519	22.557	20	20	false
+raw	full-n20-64KiB	warmup	0	progressive	2.630	2.630	2.656	4.276	21.636	21.640	20	1	false
+raw	full-n20-64KiB	measured	1	progressive	2.327	2.327	2.405	3.833	20.628	20.640	20	1	false
+raw	full-n20-64KiB	measured	1	baseline	1.626	NA	19.425	19.425	19.391	19.425	20	20	false
+raw	full-n20-64KiB	measured	2	baseline	1.529	NA	19.670	19.670	19.615	19.670	20	20	false
+raw	full-n20-64KiB	measured	2	progressive	1.629	1.629	1.652	3.282	19.505	19.530	20	1	false
+raw	full-n20-64KiB	measured	3	progressive	1.750	1.750	1.775	3.278	25.819	25.825	20	1	false
+raw	full-n20-64KiB	measured	3	baseline	1.371	NA	21.592	21.592	21.562	21.592	20	20	false
+summary	full-n20-64KiB	baseline	worker_catalog_ready	median_ms=1.529	min_ms=1.371	max_ms=1.626	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	baseline	worker_initial_metadata	median_ms=NA	min_ms=NA	max_ms=NA	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	baseline	first_client_list	median_ms=19.670	min_ms=19.425	max_ms=21.592	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	baseline	first_valid_client	median_ms=19.670	min_ms=19.425	max_ms=21.592	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	baseline	worker_complete	median_ms=19.615	min_ms=19.391	max_ms=21.562	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	baseline	terminal_client	median_ms=19.670	min_ms=19.425	max_ms=21.592	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	progressive	worker_catalog_ready	median_ms=1.750	min_ms=1.629	max_ms=2.327	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	progressive	worker_initial_metadata	median_ms=1.750	min_ms=1.629	max_ms=2.327	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	progressive	first_client_list	median_ms=1.775	min_ms=1.652	max_ms=2.405	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	progressive	first_valid_client	median_ms=3.282	min_ms=3.278	max_ms=3.833	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	progressive	worker_complete	median_ms=20.628	min_ms=19.505	max_ms=25.819	measured_runs=3	coalesced_runs=0
+summary	full-n20-64KiB	progressive	terminal_client	median_ms=20.640	min_ms=19.530	max_ms=25.825	measured_runs=3	coalesced_runs=0
+fixture_cleaned	full-n20-64KiB	true
+fixture	full-n20-1024KiB	visible=20	archives=20	hidden_base_bytes=0	files_per_payload=1	payload_bytes_per_file=1048576	archive_bytes=20987565	index_bytes=11625
+blocked_reader_proof	full-n20-1024KiB	metadata_accepted=true	actual_reads_while_blocked=0	checked_while_blocked=0
+raw	full-n20-1024KiB	warmup	0	baseline	2.483	NA	117.089	117.089	117.007	117.089	20	20	false
+raw	full-n20-1024KiB	warmup	0	progressive	1.376	1.376	1.402	7.358	144.818	144.837	20	1	false
+raw	full-n20-1024KiB	measured	1	progressive	3.530	3.530	3.690	12.505	155.732	155.743	20	1	false
+raw	full-n20-1024KiB	measured	1	baseline	2.234	NA	165.882	165.882	165.811	165.882	20	20	false
+raw	full-n20-1024KiB	measured	2	baseline	2.214	NA	163.458	163.458	163.416	163.458	20	20	false
+raw	full-n20-1024KiB	measured	2	progressive	1.981	1.981	2.001	10.815	162.801	162.811	20	1	false
+raw	full-n20-1024KiB	measured	3	progressive	2.022	2.022	2.056	10.797	164.781	164.830	20	1	false
+raw	full-n20-1024KiB	measured	3	baseline	1.843	NA	170.313	170.313	170.242	170.313	20	20	false
+summary	full-n20-1024KiB	baseline	worker_catalog_ready	median_ms=2.214	min_ms=1.843	max_ms=2.234	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	baseline	worker_initial_metadata	median_ms=NA	min_ms=NA	max_ms=NA	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	baseline	first_client_list	median_ms=165.882	min_ms=163.458	max_ms=170.313	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	baseline	first_valid_client	median_ms=165.882	min_ms=163.458	max_ms=170.313	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	baseline	worker_complete	median_ms=165.811	min_ms=163.416	max_ms=170.242	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	baseline	terminal_client	median_ms=165.882	min_ms=163.458	max_ms=170.313	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	progressive	worker_catalog_ready	median_ms=2.022	min_ms=1.981	max_ms=3.530	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	progressive	worker_initial_metadata	median_ms=2.022	min_ms=1.981	max_ms=3.530	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	progressive	first_client_list	median_ms=2.056	min_ms=2.001	max_ms=3.690	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	progressive	first_valid_client	median_ms=10.815	min_ms=10.797	max_ms=12.505	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	progressive	worker_complete	median_ms=162.801	min_ms=155.732	max_ms=164.781	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024KiB	progressive	terminal_client	median_ms=162.811	min_ms=155.743	max_ms=164.830	measured_runs=3	coalesced_runs=0
+fixture_cleaned	full-n20-1024KiB	true
+fixture	linear-n3-64KiB	visible=3	archives=4	hidden_base_bytes=16777216	files_per_payload=1	payload_bytes_per_file=65536	archive_bytes=16981096	index_bytes=3279
+blocked_reader_proof	linear-n3-64KiB	metadata_accepted=true	actual_reads_while_blocked=0	checked_while_blocked=0
+raw	linear-n3-64KiB	warmup	0	baseline	1.525	NA	136.057	136.057	135.800	136.057	4	4	false
+raw	linear-n3-64KiB	warmup	0	progressive	1.183	1.183	1.293	122.937	122.924	123.090	4	4	false
+raw	linear-n3-64KiB	measured	1	progressive	1.419	1.419	1.874	122.164	122.145	122.243	4	4	false
+raw	linear-n3-64KiB	measured	1	baseline	1.174	NA	122.972	122.972	122.674	122.972	4	4	false
+raw	linear-n3-64KiB	measured	2	baseline	1.559	NA	124.652	124.652	124.457	124.652	4	4	false
+raw	linear-n3-64KiB	measured	2	progressive	2.213	2.213	2.470	123.304	123.379	123.471	4	4	false
+raw	linear-n3-64KiB	measured	3	progressive	1.759	1.759	1.881	124.904	124.952	125.077	4	4	false
+raw	linear-n3-64KiB	measured	3	baseline	1.406	NA	117.884	117.884	117.627	117.884	4	4	false
+summary	linear-n3-64KiB	baseline	worker_catalog_ready	median_ms=1.406	min_ms=1.174	max_ms=1.559	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	baseline	worker_initial_metadata	median_ms=NA	min_ms=NA	max_ms=NA	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	baseline	first_client_list	median_ms=122.972	min_ms=117.884	max_ms=124.652	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	baseline	first_valid_client	median_ms=122.972	min_ms=117.884	max_ms=124.652	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	baseline	worker_complete	median_ms=122.674	min_ms=117.627	max_ms=124.457	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	baseline	terminal_client	median_ms=122.972	min_ms=117.884	max_ms=124.652	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	progressive	worker_catalog_ready	median_ms=1.759	min_ms=1.419	max_ms=2.213	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	progressive	worker_initial_metadata	median_ms=1.759	min_ms=1.419	max_ms=2.213	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	progressive	first_client_list	median_ms=1.881	min_ms=1.874	max_ms=2.470	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	progressive	first_valid_client	median_ms=123.304	min_ms=122.164	max_ms=124.904	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	progressive	worker_complete	median_ms=123.379	min_ms=122.145	max_ms=124.952	measured_runs=3	coalesced_runs=0
+summary	linear-n3-64KiB	progressive	terminal_client	median_ms=123.471	min_ms=122.243	max_ms=125.077	measured_runs=3	coalesced_runs=0
+fixture_cleaned	linear-n3-64KiB	true
+fixture	linear-n3-1024KiB	visible=3	archives=4	hidden_base_bytes=16777216	files_per_payload=1	payload_bytes_per_file=1048576	archive_bytes=19931117	index_bytes=3291
+blocked_reader_proof	linear-n3-1024KiB	metadata_accepted=true	actual_reads_while_blocked=0	checked_while_blocked=0
+raw	linear-n3-1024KiB	warmup	0	baseline	1.229	NA	141.825	141.825	141.679	141.825	4	4	false
+raw	linear-n3-1024KiB	warmup	0	progressive	1.083	1.083	1.213	141.298	141.362	141.441	4	4	false
+raw	linear-n3-1024KiB	measured	1	progressive	1.428	1.428	1.557	139.958	140.025	140.111	4	4	false
+raw	linear-n3-1024KiB	measured	1	baseline	1.230	NA	141.097	141.097	140.937	141.097	4	4	false
+raw	linear-n3-1024KiB	measured	2	baseline	1.403	NA	140.663	140.663	140.510	140.663	4	4	false
+raw	linear-n3-1024KiB	measured	2	progressive	1.359	1.359	1.698	141.035	141.131	141.526	4	4	false
+raw	linear-n3-1024KiB	measured	3	progressive	1.936	1.936	2.094	141.634	141.698	141.804	4	4	false
+raw	linear-n3-1024KiB	measured	3	baseline	1.004	NA	146.309	146.309	146.156	146.309	4	4	false
+summary	linear-n3-1024KiB	baseline	worker_catalog_ready	median_ms=1.230	min_ms=1.004	max_ms=1.403	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	baseline	worker_initial_metadata	median_ms=NA	min_ms=NA	max_ms=NA	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	baseline	first_client_list	median_ms=141.097	min_ms=140.663	max_ms=146.309	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	baseline	first_valid_client	median_ms=141.097	min_ms=140.663	max_ms=146.309	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	baseline	worker_complete	median_ms=140.937	min_ms=140.510	max_ms=146.156	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	baseline	terminal_client	median_ms=141.097	min_ms=140.663	max_ms=146.309	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	progressive	worker_catalog_ready	median_ms=1.428	min_ms=1.359	max_ms=1.936	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	progressive	worker_initial_metadata	median_ms=1.428	min_ms=1.359	max_ms=1.936	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	progressive	first_client_list	median_ms=1.698	min_ms=1.557	max_ms=2.094	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	progressive	first_valid_client	median_ms=141.035	min_ms=139.958	max_ms=141.634	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	progressive	worker_complete	median_ms=141.131	min_ms=140.025	max_ms=141.698	measured_runs=3	coalesced_runs=0
+summary	linear-n3-1024KiB	progressive	terminal_client	median_ms=141.526	min_ms=140.111	max_ms=141.804	measured_runs=3	coalesced_runs=0
+fixture_cleaned	linear-n3-1024KiB	true
+fixture	linear-n20-64KiB	visible=20	archives=21	hidden_base_bytes=16777216	files_per_payload=1	payload_bytes_per_file=65536	archive_bytes=18104719	index_bytes=17950
+blocked_reader_proof	linear-n20-64KiB	metadata_accepted=true	actual_reads_while_blocked=0	checked_while_blocked=0
+raw	linear-n20-64KiB	warmup	0	baseline	1.911	NA	147.305	147.305	146.652	147.305	21	21	false
+raw	linear-n20-64KiB	warmup	0	progressive	1.858	1.858	2.282	147.205	149.539	149.803	21	21	false
+raw	linear-n20-64KiB	measured	1	progressive	2.006	2.006	2.167	149.904	152.084	152.174	21	21	false
+raw	linear-n20-64KiB	measured	1	baseline	1.421	NA	144.595	144.595	144.440	144.595	21	21	false
+raw	linear-n20-64KiB	measured	2	baseline	2.316	NA	146.850	146.850	146.622	146.850	21	21	false
+raw	linear-n20-64KiB	measured	2	progressive	1.674	1.674	3.177	142.178	144.128	144.222	21	21	false
+raw	linear-n20-64KiB	measured	3	progressive	2.750	2.750	3.617	144.352	146.201	152.760	21	21	false
+raw	linear-n20-64KiB	measured	3	baseline	1.456	NA	144.582	144.582	144.427	144.582	21	21	false
+summary	linear-n20-64KiB	baseline	worker_catalog_ready	median_ms=1.456	min_ms=1.421	max_ms=2.316	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	baseline	worker_initial_metadata	median_ms=NA	min_ms=NA	max_ms=NA	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	baseline	first_client_list	median_ms=144.595	min_ms=144.582	max_ms=146.850	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	baseline	first_valid_client	median_ms=144.595	min_ms=144.582	max_ms=146.850	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	baseline	worker_complete	median_ms=144.440	min_ms=144.427	max_ms=146.622	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	baseline	terminal_client	median_ms=144.595	min_ms=144.582	max_ms=146.850	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	progressive	worker_catalog_ready	median_ms=2.006	min_ms=1.674	max_ms=2.750	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	progressive	worker_initial_metadata	median_ms=2.006	min_ms=1.674	max_ms=2.750	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	progressive	first_client_list	median_ms=3.177	min_ms=2.167	max_ms=3.617	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	progressive	first_valid_client	median_ms=144.352	min_ms=142.178	max_ms=149.904	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	progressive	worker_complete	median_ms=146.201	min_ms=144.128	max_ms=152.084	measured_runs=3	coalesced_runs=0
+summary	linear-n20-64KiB	progressive	terminal_client	median_ms=152.174	min_ms=144.222	max_ms=152.760	measured_runs=3	coalesced_runs=0
+fixture_cleaned	linear-n20-64KiB	true
+fixture	linear-n20-1024KiB	visible=20	archives=21	hidden_base_bytes=16777216	files_per_payload=1	payload_bytes_per_file=1048576	archive_bytes=37771529	index_bytes=18030
+blocked_reader_proof	linear-n20-1024KiB	metadata_accepted=true	actual_reads_while_blocked=0	checked_while_blocked=0
+raw	linear-n20-1024KiB	warmup	0	baseline	1.626	NA	278.008	278.008	277.710	278.008	21	21	false
+raw	linear-n20-1024KiB	warmup	0	progressive	2.082	2.082	2.566	272.844	274.842	274.989	21	21	false
+raw	linear-n20-1024KiB	measured	1	progressive	1.817	1.817	2.366	270.855	272.359	272.440	21	21	false
+raw	linear-n20-1024KiB	measured	1	baseline	1.822	NA	274.765	274.765	274.611	274.765	21	21	false
+raw	linear-n20-1024KiB	measured	2	baseline	2.507	NA	274.766	274.766	274.612	274.766	21	21	false
+raw	linear-n20-1024KiB	measured	2	progressive	1.411	1.411	1.529	274.720	276.554	276.645	21	21	false
+raw	linear-n20-1024KiB	measured	3	progressive	1.642	1.642	1.739	279.221	290.893	300.292	21	21	false
+raw	linear-n20-1024KiB	measured	3	baseline	2.264	NA	275.908	275.908	275.515	275.908	21	21	false
+summary	linear-n20-1024KiB	baseline	worker_catalog_ready	median_ms=2.264	min_ms=1.822	max_ms=2.507	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	baseline	worker_initial_metadata	median_ms=NA	min_ms=NA	max_ms=NA	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	baseline	first_client_list	median_ms=274.766	min_ms=274.765	max_ms=275.908	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	baseline	first_valid_client	median_ms=274.766	min_ms=274.765	max_ms=275.908	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	baseline	worker_complete	median_ms=274.612	min_ms=274.611	max_ms=275.515	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	baseline	terminal_client	median_ms=274.766	min_ms=274.765	max_ms=275.908	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	progressive	worker_catalog_ready	median_ms=1.642	min_ms=1.411	max_ms=1.817	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	progressive	worker_initial_metadata	median_ms=1.642	min_ms=1.411	max_ms=1.817	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	progressive	first_client_list	median_ms=1.739	min_ms=1.529	max_ms=2.366	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	progressive	first_valid_client	median_ms=274.720	min_ms=270.855	max_ms=279.221	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	progressive	worker_complete	median_ms=276.554	min_ms=272.359	max_ms=290.893	measured_runs=3	coalesced_runs=0
+summary	linear-n20-1024KiB	progressive	terminal_client	median_ms=276.645	min_ms=272.440	max_ms=300.292	measured_runs=3	coalesced_runs=0
+fixture_cleaned	linear-n20-1024KiB	true
+fixture	full-n20-1024x1KiB	visible=20	archives=20	hidden_base_bytes=0	files_per_payload=1024	payload_bytes_per_file=1024	archive_bytes=25024336	index_bytes=4226385
+blocked_reader_proof	full-n20-1024x1KiB	metadata_accepted=true	actual_reads_while_blocked=0	checked_while_blocked=0
+raw	full-n20-1024x1KiB	warmup	0	baseline	157.247	NA	820.229	820.229	819.920	820.229	20	20	false
+raw	full-n20-1024x1KiB	warmup	0	progressive	162.256	162.256	162.405	194.751	831.270	831.521	20	1	false
+raw	full-n20-1024x1KiB	measured	1	progressive	159.949	159.949	160.162	192.555	826.090	826.185	20	1	false
+raw	full-n20-1024x1KiB	measured	1	baseline	166.231	NA	827.562	827.562	827.345	827.562	20	20	false
+raw	full-n20-1024x1KiB	measured	2	baseline	172.606	NA	824.163	824.163	823.902	824.163	20	20	false
+raw	full-n20-1024x1KiB	measured	2	progressive	161.185	161.185	161.594	194.233	865.594	865.699	20	1	false
+raw	full-n20-1024x1KiB	measured	3	progressive	154.939	154.939	155.051	188.211	814.196	814.332	20	1	false
+raw	full-n20-1024x1KiB	measured	3	baseline	176.081	NA	854.982	854.982	854.696	854.982	20	20	false
+summary	full-n20-1024x1KiB	baseline	worker_catalog_ready	median_ms=172.606	min_ms=166.231	max_ms=176.081	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	baseline	worker_initial_metadata	median_ms=NA	min_ms=NA	max_ms=NA	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	baseline	first_client_list	median_ms=827.562	min_ms=824.163	max_ms=854.982	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	baseline	first_valid_client	median_ms=827.562	min_ms=824.163	max_ms=854.982	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	baseline	worker_complete	median_ms=827.345	min_ms=823.902	max_ms=854.696	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	baseline	terminal_client	median_ms=827.562	min_ms=824.163	max_ms=854.982	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	progressive	worker_catalog_ready	median_ms=159.949	min_ms=154.939	max_ms=161.185	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	progressive	worker_initial_metadata	median_ms=159.949	min_ms=154.939	max_ms=161.185	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	progressive	first_client_list	median_ms=160.162	min_ms=155.051	max_ms=161.594	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	progressive	first_valid_client	median_ms=192.555	min_ms=188.211	max_ms=194.233	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	progressive	worker_complete	median_ms=826.090	min_ms=814.196	max_ms=865.594	measured_runs=3	coalesced_runs=0
+summary	full-n20-1024x1KiB	progressive	terminal_client	median_ms=826.185	min_ms=814.332	max_ms=865.699	measured_runs=3	coalesced_runs=0
+fixture_cleaned	full-n20-1024x1KiB	true
+error_agreement_proof	corrupt_generated_archive	checked=3	archive_reads=3	errors={v002=worldbackup.error.archive_corrupt}
+backup_list_success=true cases=9 measured_runs=54 blocked_reader_proofs=9 error_agreement_proofs=1 generated_fixtures_cleaned=true

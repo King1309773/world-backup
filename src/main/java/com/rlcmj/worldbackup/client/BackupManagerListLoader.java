@@ -1,0 +1,130 @@
+package com.rlcmj.worldbackup.client;
+
+import com.rlcmj.worldbackup.core.*;
+import com.rlcmj.worldbackup.progress.*;
+import com.rlcmj.worldbackup.storage.BackupRestorer;
+import com.rlcmj.worldbackup.storage.CatalogStore;
+import java.io.IOException;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Collections;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
+/** Worker-only catalog authentication followed by one progressively checked batch. */
+final class BackupManagerListLoader {
+    private final BackupManagerService manager;
+    private final BackupRestorer restorer;
+
+    BackupManagerListLoader() { this(new BackupManagerService(), new BackupRestorer()); }
+    BackupManagerListLoader(BackupManagerService manager, BackupRestorer restorer) {
+        this.manager = Objects.requireNonNull(manager, "manager");
+        this.restorer = Objects.requireNonNull(restorer, "restorer");
+    }
+
+    BackupListState loadBackups(Path repository, String worldId, BackupCancellation cancellation,
+                               ProgressSink progress, Consumer<BackupListState> updated)
+            throws BackupException {
+        return loadBackups(repository, worldId, cancellation, progress, updated, new Session());
+    }
+
+    BackupListState loadBackups(Path repository, String worldId, BackupCancellation cancellation,
+            ProgressSink progress, Consumer<BackupListState> updated, Session session)
+            throws BackupException {
+        try {
+            return loadSession(repository, worldId, cancellation, progress, updated, session);
+        } catch (BackupException failure) {
+            if (!"worldbackup.error.cancelled".equals(failure.getTranslationKey())) session.clear();
+            throw failure;
+        } catch (RuntimeException | Error failure) {
+            session.clear();
+            throw failure;
+        }
+    }
+
+    private BackupListState loadSession(Path repository, String worldId, BackupCancellation cancellation,
+            ProgressSink progress, Consumer<BackupListState> updated, Session session)
+            throws BackupException {
+        Objects.requireNonNull(updated, "updated");
+        progress = ProgressSink.safe(progress);
+        ProgressStep catalogRead = progress.begin(ProgressStage.READ_CATALOG, ProgressUnit.NONE, -1);
+        checkCancellation(cancellation);
+        try { PortablePaths.requireSafeBasename(worldId); }
+        catch (RuntimeException failure) { throw new BackupException("worldbackup.error.path_escape", failure); }
+        if (!hasCatalog(repository)) {
+            session.clear();
+            checkCancellation(cancellation);
+            catalogRead.complete();
+            BackupListState empty = BackupListState.backups(repository, Collections.emptyList());
+            updated.accept(empty);
+            checkCancellation(cancellation);
+            progress.begin(ProgressStage.CHECK_BACKUPS, ProgressUnit.BACKUPS, 0).complete();
+            return empty;
+        }
+        Path requestedRepository = repository.toAbsolutePath().normalize();
+        if (session.stamped == null || !requestedRepository.equals(session.repository)
+                || !worldId.equals(session.stamped.getCatalog().getWorldId())
+                || session.availability.hasFailures()
+                || !manager.matchesStamp(requestedRepository, session.stamped, cancellation)) {
+            session.clear();
+            session.stamped = manager.loadStamped(requestedRepository, worldId, cancellation);
+            session.repository = requestedRepository;
+            session.state = BackupListState.backups(repository, session.stamped.getCatalog().getVersions());
+        }
+        checkCancellation(cancellation);
+        catalogRead.complete();
+        updated.accept(session.state);
+        checkCancellation(cancellation);
+        restorer.validateAvailabilityProgressively(repository, worldId, session.stamped.getCatalog(),
+            cancellation, progress,
+            result -> {
+                session.state = session.state.withResult(result);
+                updated.accept(session.state);
+            }, session.availability, session.preferred::get);
+        return session.state;
+    }
+
+    /** A single executor owns the cached values. Only the selection is shared with the UI. */
+    static final class Session {
+        private final AtomicReference<String> preferred = new AtomicReference<>();
+        private CatalogStore.StampedCatalog stamped;
+        private Path repository;
+        private BackupListState state;
+        private BackupRestorer.AvailabilitySession availability = new BackupRestorer.AvailabilitySession();
+
+        void prefer(String versionId) { preferred.set(versionId); }
+
+        private void clear() {
+            stamped = null;
+            repository = null;
+            state = null;
+            availability = new BackupRestorer.AvailabilitySession();
+        }
+    }
+
+    private static boolean hasCatalog(Path repository) throws BackupException {
+        try {
+            BasicFileAttributes repo;
+            try { repo = Files.readAttributes(repository, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+            catch (NoSuchFileException absent) { return false; }
+            if (!repo.isDirectory() || repo.isOther() || repo.isSymbolicLink()) {
+                throw new IOException("unsafe repository");
+            }
+            BasicFileAttributes index;
+            try { index = Files.readAttributes(repository.resolve("index.json"), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+            catch (NoSuchFileException absent) { return false; }
+            if (!index.isRegularFile() || index.isOther() || index.isSymbolicLink()) {
+                throw new IOException("unsafe catalog");
+            }
+            return true;
+        } catch (IOException | RuntimeException failure) {
+            throw new BackupException("worldbackup.error.path_escape", failure);
+        }
+    }
+
+    private static void checkCancellation(BackupCancellation cancellation) throws BackupException {
+        try { cancellation.check(); }
+        catch (java.io.InterruptedIOException failure) { throw new BackupException("worldbackup.error.cancelled", failure); }
+    }
+}
