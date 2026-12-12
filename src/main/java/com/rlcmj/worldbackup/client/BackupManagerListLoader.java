@@ -4,12 +4,14 @@ import com.rlcmj.worldbackup.core.*;
 import com.rlcmj.worldbackup.progress.*;
 import com.rlcmj.worldbackup.storage.BackupRestorer;
 import com.rlcmj.worldbackup.storage.CatalogStore;
+import com.rlcmj.worldbackup.storage.RepositoryLocks;
 import java.io.IOException;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Collections;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
 
 /** Worker-only catalog authentication followed by one progressively checked batch. */
@@ -52,25 +54,33 @@ final class BackupManagerListLoader {
         checkCancellation(cancellation);
         try { PortablePaths.requireSafeBasename(worldId); }
         catch (RuntimeException failure) { throw new BackupException("worldbackup.error.path_escape", failure); }
-        if (!hasCatalog(repository)) {
-            session.clear();
-            checkCancellation(cancellation);
-            catalogRead.complete();
-            BackupListState empty = BackupListState.backups(repository, Collections.emptyList());
-            updated.accept(empty);
-            checkCancellation(cancellation);
-            progress.begin(ProgressStage.CHECK_BACKUPS, ProgressUnit.BACKUPS, 0).complete();
-            return empty;
-        }
-        Path requestedRepository = repository.toAbsolutePath().normalize();
-        if (session.stamped == null || !requestedRepository.equals(session.repository)
-                || !worldId.equals(session.stamped.getCatalog().getWorldId())
-                || session.availability.hasFailures()
-                || !manager.matchesStamp(requestedRepository, session.stamped, cancellation)) {
-            session.clear();
-            session.stamped = manager.loadStamped(requestedRepository, worldId, cancellation);
-            session.repository = requestedRepository;
-            session.state = BackupListState.backups(repository, session.stamped.getCatalog().getVersions());
+        Lock readLock = RepositoryLocks.readLock(repository);
+        readLock.lock();
+        try {
+            if (!hasCatalog(repository)) {
+                session.clear();
+                checkCancellation(cancellation);
+                catalogRead.complete();
+                BackupListState empty = BackupListState.backups(repository, Collections.emptyList());
+                readLock.unlock();
+                readLock = null;
+                updated.accept(empty);
+                checkCancellation(cancellation);
+                progress.begin(ProgressStage.CHECK_BACKUPS, ProgressUnit.BACKUPS, 0).complete();
+                return empty;
+            }
+            Path requestedRepository = repository.toAbsolutePath().normalize();
+            if (session.stamped == null || !requestedRepository.equals(session.repository)
+                    || !worldId.equals(session.stamped.getCatalog().getWorldId())
+                    || session.availability.hasFailures()
+                    || !manager.matchesStamp(requestedRepository, session.stamped, cancellation)) {
+                session.clear();
+                session.stamped = manager.loadStamped(requestedRepository, worldId, cancellation);
+                session.repository = requestedRepository;
+                session.state = BackupListState.backups(repository, session.stamped.getCatalog().getVersions());
+            }
+        } finally {
+            if (readLock != null) readLock.unlock();
         }
         checkCancellation(cancellation);
         catalogRead.complete();

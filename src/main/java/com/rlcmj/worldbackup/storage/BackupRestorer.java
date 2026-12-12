@@ -49,6 +49,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.locks.Lock;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.apache.logging.log4j.LogManager;
@@ -215,6 +216,8 @@ public final class BackupRestorer {
         Objects.requireNonNull(repository, "repository");
         requireText(targetVersionId, "targetVersionId");
 
+        Lock repoLock = RepositoryLocks.writeLock(repository);
+        repoLock.lock();
         Path temporary = null;
         BasicFileAttributes temporaryIdentity = null;
         boolean preserveTemporary = false;
@@ -347,6 +350,7 @@ public final class BackupRestorer {
                     }
                 }
             }
+            repoLock.unlock();
         }
     }
 
@@ -416,6 +420,7 @@ public final class BackupRestorer {
         private final Map<String, AvailabilityResult> targetErrors = new HashMap<>();
         private final Map<String, List<BackupVersion>> chains = new HashMap<>();
         private final Set<String> checked = new HashSet<>();
+        private final Set<String> validatedLinks = new HashSet<>();
         private int finishedArchiveCount;
         private Path repository;
         private BackupCatalog catalog;
@@ -427,6 +432,7 @@ public final class BackupRestorer {
             inspections.clear();
             archiveErrors.clear();
             chains.clear();
+            validatedLinks.clear();
         }
 
         private void bind(Path requestedRepository, BackupCatalog requestedCatalog)
@@ -497,6 +503,8 @@ public final class BackupRestorer {
                         }
                         ArchiveInspection inspection = inspections.get(archiveName);
                         if (inspection == null) {
+                            Lock readLock = RepositoryLocks.readLock(repo);
+                            readLock.lock();
                             try {
                                 Path archive = resolveArchive(repo, archiveName);
                                 ArchiveStore.ArchiveDescription description =
@@ -515,9 +523,18 @@ public final class BackupRestorer {
                                 BackupException archiveFailure = withArchiveName(failure, archiveName);
                                 archiveErrors.put(archiveName, archiveFailure);
                                 throw archiveFailure;
+                            } finally {
+                                readLock.unlock();
                             }
                         }
-                        validateArchiveInspection(chain, index, version, inspection);
+                        if (session.validatedLinks.add(version.getId())) {
+                            try {
+                                validateArchiveInspection(chain, index, version, inspection);
+                            } catch (BackupException failure) {
+                                session.validatedLinks.remove(version.getId());
+                                throw failure;
+                            }
+                        }
                     }
                     result = AvailabilityResult.success(target.getId());
                 } catch (BackupException failure) {

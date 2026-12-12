@@ -339,6 +339,22 @@ public class StrictCatalogReaderTest {
         return EMPTY.substring(0, EMPTY.length() - 1) + ",\"unknown\":" + value + "}";
     }
 
+    @Test
+    public void rejectsOversizedFormatVersionWithoutQuadraticBigIntegerConversion() throws Exception {
+        char[] digits = new char[500];
+        Arrays.fill(digits, '9');
+        String hugeVersion = new String(digits);
+        String json = EMPTY.replace("\"formatVersion\":1", "\"formatVersion\":" + hugeVersion);
+
+        BackupException error = assertThrows(BackupException.class,
+            () -> read(new StringReader(json), CatalogStore.MAX_INDEX_CHARS, null, null));
+
+        assertEquals("worldbackup.error.catalog_version", error.getTranslationKey());
+        assertEquals(1, error.getArguments().length);
+        assertTrue("Oversized formatVersion argument must be bounded for UI display",
+            error.getArguments()[0].toString().length() <= 80);
+    }
+
     private static BackupCatalog read(Reader source, int limit, BackupCancellation cancellation,
                                       CatalogStore.ParseObserver observer) throws Exception {
         return StrictCatalogReader.read(source, limit, cancellation, observer);

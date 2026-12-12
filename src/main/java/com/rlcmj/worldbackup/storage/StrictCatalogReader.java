@@ -243,10 +243,17 @@ final class StrictCatalogReader {
         return null;
     }
 
-    private BigInteger formatValue(String encoded) {
-        if (integer(encoded)) return new BigInteger(encoded);
-        invalid = true;
-        return null;
+    private static final int MAX_FORMAT_VERSION_DIGITS = 64;
+
+    private Object formatValue(String encoded) {
+        if (!integer(encoded)) {
+            invalid = true;
+            return null;
+        }
+        if (encoded.length() > MAX_FORMAT_VERSION_DIGITS) {
+            return encoded.substring(0, MAX_FORMAT_VERSION_DIGITS) + "...";
+        }
+        return new BigInteger(encoded);
     }
 
     private static boolean integer(String encoded) {
@@ -325,6 +332,9 @@ final class StrictCatalogReader {
     @SuppressWarnings("unchecked")
     private BackupCatalog catalog(Object[] fields) throws BackupException, InterruptedIOException {
         if (fields == null || fields[0] == null) throw corrupt();
+        if (fields[0] instanceof String) {
+            throw new BackupException("worldbackup.error.catalog_version", fields[0]);
+        }
         BigInteger format = (BigInteger) fields[0];
         boolean legacy = BigInteger.valueOf(BackupCatalog.FORMAT_VERSION).equals(format);
         if (!legacy && !BigInteger.valueOf(BackupCatalog.METADATA_FORMAT_VERSION).equals(format)) {

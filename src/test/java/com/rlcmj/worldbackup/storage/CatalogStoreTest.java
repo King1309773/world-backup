@@ -1338,4 +1338,44 @@ public class CatalogStoreTest {
         Arrays.fill(values, value);
         return new String(values);
     }
+
+    @Test
+    public void atomicWriteSelfHealsIdenticalOrphanBackupFileAfterPreMoveCrash() throws Exception {
+        Path directory = temp.newFolder("identical-orphan-bak").toPath();
+        Path target = directory.resolve("index.json");
+        Path backup = directory.resolve("index.json.bak");
+        byte[] oldBytes = "old-valid-index".getBytes(StandardCharsets.UTF_8);
+        Files.write(target, oldBytes);
+        Files.write(backup, oldBytes);
+
+        AtomicFiles.write(target, output -> output.write("new-index".getBytes(StandardCharsets.UTF_8)),
+            new AtomicFiles.PublishGuard() {
+                @Override public void publish(AtomicFiles.IOAction publication) throws IOException {
+                    publication.run();
+                }
+                @Override public boolean supportsRollback() { return true; }
+            });
+
+        assertEquals("new-index", new String(Files.readAllBytes(target), StandardCharsets.UTF_8));
+        assertFalse(Files.exists(backup, LinkOption.NOFOLLOW_LINKS));
+    }
+
+    @Test
+    public void catalogLoadRejectsSymlinkedIndexFile() throws Exception {
+        Path directory = temp.newFolder("catalog-load-symlink").toPath();
+        Path repo = Files.createDirectories(directory.resolve("repo"));
+        Path outside = directory.resolve("outside.json");
+        new CatalogStore().save(directory, BackupCatalog.empty("World1", "World"));
+        Files.move(directory.resolve("index.json"), outside);
+        try {
+            Files.createSymbolicLink(repo.resolve("index.json"), outside);
+        } catch (IOException | UnsupportedOperationException | SecurityException unavailable) {
+            Assume.assumeNoException("Symbolic links are unavailable", unavailable);
+        }
+
+        BackupException failure = assertThrows(BackupException.class,
+            () -> new CatalogStore().load(repo));
+
+        assertEquals("worldbackup.error.path_escape", failure.getTranslationKey());
+    }
 }

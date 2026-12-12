@@ -555,6 +555,10 @@ public final class WorldSnapshotController {
             java.util.Set<String> stagedPaths = new java.util.TreeSet<>();
             SnapshotManifest previous = parentPlan != null && parentPlan.isSparse()
                 ? parentPlan.getParentManifest() : new SnapshotManifest();
+            if (previous.size() > 0 && hasCaseOnlyRename(previous, plan.files)) {
+                // Case-only renames promote the backup to a FULL baseline, which requires all files staged.
+                previous = new SnapshotManifest();
+            }
             long bytes = 0L;
             for (SnapshotEntry entry : plan.files) {
                 String path = entry.portablePath();
@@ -629,6 +633,23 @@ public final class WorldSnapshotController {
                 }
             }
             return stagePlanned(source, cancellation, plan, progress);
+        }
+
+        private static boolean hasCaseOnlyRename(SnapshotManifest previous, List<SnapshotEntry> files) {
+            Set<String> observed = new java.util.HashSet<>(files.size() * 2);
+            Set<String> observedLower = new java.util.HashSet<>(files.size() * 2);
+            for (SnapshotEntry entry : files) {
+                String path = entry.portablePath();
+                observed.add(path);
+                observedLower.add(path.toLowerCase(java.util.Locale.ROOT));
+            }
+            for (String oldPath : previous.getFiles().keySet()) {
+                if (!observed.contains(oldPath)
+                        && observedLower.contains(oldPath.toLowerCase(java.util.Locale.ROOT))) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static SnapshotPlan inspectTree(Path source,

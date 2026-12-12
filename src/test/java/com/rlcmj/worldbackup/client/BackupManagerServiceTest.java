@@ -252,6 +252,15 @@ public class BackupManagerServiceTest {
         assertFalse(Files.exists(repo.resolve("missing.zip")));
     }
 
+    @Test
+    public void sanitizeDisplayTextStripsFormattingControlBidiAndTruncatesLongStrings() {
+        String crafted = "§4Evil\u202EWorld\nName\uD800";
+        assertEquals("EvilWorldName", BackupErrorFormatter.sanitizeDisplayText(crafted));
+        String formatted = BackupErrorFormatter.format("worldbackup.error.archive_corrupt",
+            new Object[] {"§kbad\u202E.zip"}, (key, args) -> key + "|" + args[0]);
+        assertEquals("worldbackup.error.archive_corrupt_named|bad.zip", formatted);
+    }
+
     private static BackupVersion version(String id, BackupMode mode, String archive,
                                          String parent, String base, boolean visible) {
         return new BackupVersion(id, 1L, BackupTrigger.MANUAL, mode, archive,

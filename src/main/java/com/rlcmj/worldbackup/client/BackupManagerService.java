@@ -65,7 +65,7 @@ public final class BackupManagerService {
         if (!BackupVersion.isValidLabel(label)) {
             throw new BackupException("worldbackup.error.invalid_label");
         }
-        return BackupRepository.mutateCatalog(() -> {
+        return BackupRepository.mutateCatalog(repository, () -> {
             Path repo = requireRepository(repository);
             BackupCancellation cancellation = new BackupCancellation();
             CatalogStore.StampedCatalog original = catalogs.loadStamped(repo, cancellation);
@@ -98,7 +98,7 @@ public final class BackupManagerService {
     public DeleteResult delete(Path repository, String expectedWorldId,
                                String targetVersionId)
             throws BackupException {
-        return BackupRepository.mutateCatalog(() -> deleteLocked(
+        return BackupRepository.mutateCatalog(repository, () -> deleteLocked(
             repository, expectedWorldId, targetVersionId));
     }
 
@@ -158,7 +158,7 @@ public final class BackupManagerService {
             BasicFileAttributes attributes = Files.readAttributes(repo,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attributes.isDirectory() || attributes.isOther()
-                    || Files.isSymbolicLink(repo)) {
+                    || Files.isSymbolicLink(repo) || !repo.equals(repo.toRealPath())) {
                 throw new IOException("unsafe repository");
             }
             return repo;

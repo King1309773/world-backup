@@ -1,6 +1,7 @@
 package com.rlcmj.worldbackup.storage;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.CopyOption;
@@ -9,6 +10,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -33,12 +35,15 @@ public final class AtomicFiles {
 
         @Override
         public void copy(Path source, Path target, CopyOption... options) throws IOException {
+            if (Files.isSymbolicLink(source)) {
+                throw new IOException("Refusing to copy symbolic link: " + source);
+            }
             Files.copy(source, target, options);
         }
 
         @Override
         public boolean exists(Path path) {
-            return Files.exists(path);
+            return Files.exists(path, LinkOption.NOFOLLOW_LINKS);
         }
 
         @Override
@@ -116,7 +121,11 @@ public final class AtomicFiles {
                 });
                 return;
             }
-            if (operations.exists(backup)) throw recoveryArtifactExists(backup);
+            if (operations.exists(backup)) {
+                if (!trySelfHealIdenticalBackup(target, backup, operations)) {
+                    throw recoveryArtifactExists(backup);
+                }
+            }
             originalExists = operations.exists(target);
             if (originalExists) operations.copy(target, backup);
             publicationPrepared = true;
@@ -184,7 +193,9 @@ public final class AtomicFiles {
         Path backup = target.resolveSibling(target.getFileName().toString() + ".bak");
         boolean backupCreated = false;
         if (operations.exists(backup)) {
-            throw recoveryArtifactExists(backup);
+            if (!trySelfHealIdenticalBackup(target, backup, operations)) {
+                throw recoveryArtifactExists(backup);
+            }
         }
         if (operations.exists(target)) {
             try {
@@ -254,5 +265,53 @@ public final class AtomicFiles {
             failure.addSuppressed(cleanupFailure);
             throw failure;
         }
+    }
+
+    private static boolean trySelfHealIdenticalBackup(Path target, Path backup,
+                                                      FileOperations operations) throws IOException {
+        if (operations != NIO || !operations.exists(target)) {
+            return false;
+        }
+        BasicFileAttributes targetAttrs = Files.readAttributes(target,
+            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        BasicFileAttributes backupAttrs = Files.readAttributes(backup,
+            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!targetAttrs.isRegularFile() || targetAttrs.isSymbolicLink() || targetAttrs.isOther()
+                || !backupAttrs.isRegularFile() || backupAttrs.isSymbolicLink() || backupAttrs.isOther()
+                || targetAttrs.size() != backupAttrs.size()) {
+            return false;
+        }
+        if (!sameContents(target, backup)) {
+            return false;
+        }
+        operations.deleteIfExists(backup);
+        return true;
+    }
+
+    private static boolean sameContents(Path first, Path second) throws IOException {
+        byte[] a = new byte[65536];
+        byte[] b = new byte[65536];
+        try (InputStream inA = Files.newInputStream(first, LinkOption.NOFOLLOW_LINKS);
+             InputStream inB = Files.newInputStream(second, LinkOption.NOFOLLOW_LINKS)) {
+            while (true) {
+                int readA = readFully(inA, a);
+                int readB = readFully(inB, b);
+                if (readA != readB) return false;
+                if (readA == 0) return true;
+                for (int i = 0; i < readA; i++) {
+                    if (a[i] != b[i]) return false;
+                }
+            }
+        }
+    }
+
+    private static int readFully(InputStream input, byte[] buffer) throws IOException {
+        int total = 0;
+        while (total < buffer.length) {
+            int count = input.read(buffer, total, buffer.length - total);
+            if (count < 0) break;
+            total += count;
+        }
+        return total;
     }
 }

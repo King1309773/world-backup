@@ -11,6 +11,8 @@ import com.rlcmj.worldbackup.core.FileFingerprint;
 import com.rlcmj.worldbackup.core.PortablePaths;
 import com.rlcmj.worldbackup.core.SnapshotManifest;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
@@ -159,11 +161,13 @@ public final class CatalogStore {
     }
 
     private void writeCatalog(OutputStream output, BackupCatalog catalog) throws IOException {
+        BufferedOutputStream buffered = new BufferedOutputStream(output, 65536);
         LimitedWriter writer = new LimitedWriter(
-            new OutputStreamWriter(output, StandardCharsets.UTF_8), maxIndexChars);
+            new OutputStreamWriter(buffered, StandardCharsets.UTF_8), maxIndexChars);
         try {
             gson.toJson(catalog, writer);
             writer.flush();
+            buffered.flush();
         } catch (JsonIOException failure) {
             CatalogTooLargeException tooLarge = findTooLarge(failure);
             if (tooLarge != null) throw tooLarge;
@@ -178,8 +182,18 @@ public final class CatalogStore {
     public BackupCatalog load(Path repository, BackupCancellation cancellation)
             throws BackupException {
         Path index = repository.resolve(INDEX_NAME);
-        try (Reader reader = Files.newBufferedReader(index, StandardCharsets.UTF_8)) {
-            return StrictCatalogReader.read(reader, maxIndexChars, cancellation, parseObserver);
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(index,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()) {
+                throw new BackupException("worldbackup.error.path_escape");
+            }
+            try (Reader reader = new InputStreamReader(
+                    new BufferedInputStream(
+                        Files.newInputStream(index, LinkOption.NOFOLLOW_LINKS), 65536),
+                    StandardCharsets.UTF_8.newDecoder())) {
+                return StrictCatalogReader.read(reader, maxIndexChars, cancellation, parseObserver);
+            }
         } catch (BackupException failure) {
             throw failure;
         } catch (InterruptedIOException failure) {
@@ -238,7 +252,7 @@ public final class CatalogStore {
             long remaining = identity.index.size();
             try (DigestInputStream input = new DigestInputStream(
                     Files.newInputStream(index, LinkOption.NOFOLLOW_LINKS), digest)) {
-                byte[] buffer = new byte[8192];
+                byte[] buffer = new byte[65536];
                 int count;
                 while ((count = input.read(buffer)) != -1) {
                     cancellation.check();

@@ -688,6 +688,43 @@ public class BackupRepositoryTest {
         }
     }
 
+    @Test
+    public void caseOnlyRenamePromotesIncrementalBackupToFullBaseline() throws Exception {
+        write("level.dat", "v1");
+        write("custom/Data.json", "payload");
+        BackupRepository repository = repository(Long.MAX_VALUE);
+
+        repository.createBackup(world, repo, "World1", "My World", BackupMode.INCREMENTAL,
+            BackupTrigger.MANUAL, 5, 5, NOW);
+
+        // Two-step rename works reliably on both case-insensitive (Windows) and case-sensitive FS.
+        Path upper = world.resolve("custom/Data.json");
+        Path intermediate = world.resolve("custom/Data.json.tmp-rename");
+        Path lower = world.resolve("custom/data.json");
+        Files.move(upper, intermediate);
+        Files.move(intermediate, lower);
+
+        repository.createBackup(world, repo, "World1", "My World", BackupMode.INCREMENTAL,
+            BackupTrigger.MANUAL, 5, 5, NOW + 1000L);
+
+        BackupCatalog catalog = new CatalogStore().load(repo);
+        assertEquals(2, catalog.getVersions().size());
+        BackupVersion second = catalog.getVersions().get(1);
+        assertEquals(BackupMode.FULL, second.getMode());
+        assertTrue(second.getManifest().getFiles().containsKey("custom/data.json"));
+        assertFalse(second.getManifest().getFiles().containsKey("custom/Data.json"));
+
+        // Follow-up incremental backup chains cleanly off the promoted FULL baseline.
+        write("level.dat", "v2");
+        repository.createBackup(world, repo, "World1", "My World", BackupMode.INCREMENTAL,
+            BackupTrigger.MANUAL, 5, 5, NOW + 2000L);
+        BackupCatalog afterDelta = new CatalogStore().load(repo);
+        assertEquals(3, afterDelta.getVersions().size());
+        BackupVersion third = afterDelta.getVersions().get(2);
+        assertEquals(BackupMode.INCREMENTAL, third.getMode());
+        assertEquals(second.getId(), third.getParentId());
+    }
+
     private BackupRepository repository(long usableBytes) {
         return repository(usableBytes, new ArchiveStore(), new CatalogStore());
     }

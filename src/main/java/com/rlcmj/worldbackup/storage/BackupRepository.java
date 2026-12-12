@@ -40,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.locks.Lock;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -57,6 +58,20 @@ public final class BackupRepository {
     public static <T> T mutateCatalog(CatalogMutation<T> mutation) throws BackupException {
         synchronized (BACKUP_LOCK) {
             return mutation.apply();
+        }
+    }
+
+    /** Serializes manager changes with backup publication, restores, and list validation. */
+    public static <T> T mutateCatalog(Path repository, CatalogMutation<T> mutation)
+            throws BackupException {
+        synchronized (BACKUP_LOCK) {
+            Lock lock = RepositoryLocks.writeLock(repository);
+            lock.lock();
+            try {
+                return mutation.apply();
+            } finally {
+                lock.unlock();
+            }
         }
     }
     private static final DateTimeFormatter UTC_TIMESTAMP = DateTimeFormatter
@@ -122,6 +137,24 @@ public final class BackupRepository {
         Objects.requireNonNull(profile, "profile");
         Objects.requireNonNull(backgroundIo, "backgroundIo");
         synchronized (BACKUP_LOCK) {
+            Lock repoLock = RepositoryLocks.writeLock(repoRoot);
+            repoLock.lock();
+            try {
+                return preflightLocked(worldRoot, repoRoot, worldId, displayName, mode,
+                    incrementalEnabled, maxVersions, incrementsPerBase, profile, config,
+                    cancellation, backgroundIo);
+            } finally {
+                repoLock.unlock();
+            }
+        }
+    }
+
+    private SnapshotPlan preflightLocked(Path worldRoot, Path repoRoot, String worldId,
+            String displayName, BackupMode mode, boolean incrementalEnabled,
+            int maxVersions, int incrementsPerBase, CompressionProfile profile,
+            ConfigSnapshot config, BackupCancellation cancellation, BackgroundIoLimiter backgroundIo)
+            throws BackupException {
+        {
             checkCancellation(cancellation);
             Path world = requireWorldRoot(worldRoot);
             Path repository = requireRepositoryRoot(repoRoot, world);
@@ -209,6 +242,21 @@ public final class BackupRepository {
             plan.mode, trigger, plan.maxVersions, plan.incrementsPerBase, startedAtMillis,
             cancellation);
         synchronized (BACKUP_LOCK) {
+            Lock repoLock = RepositoryLocks.writeLock(plan.repository);
+            repoLock.lock();
+            try {
+                return createPlannedBackupLocked(input, plan, trigger, startedAtMillis,
+                    cancellation, progress, backgroundIo);
+            } finally {
+                repoLock.unlock();
+            }
+        }
+    }
+
+    private BackupResult createPlannedBackupLocked(SnapshotInput input, SnapshotPlan plan,
+            BackupTrigger trigger, long startedAtMillis, BackupCancellation cancellation,
+            ProgressSink progress, BackgroundIoLimiter backgroundIo) throws BackupException {
+        {
             revalidatePlan(plan, cancellation, backgroundIo);
             Path staged = requireWorldRoot(input.getRoot());
             if (staged.startsWith(plan.sourceWorld) || plan.sourceWorld.startsWith(staged)
@@ -403,9 +451,15 @@ public final class BackupRepository {
         Objects.requireNonNull(backgroundIo, "backgroundIo");
         if (trigger == BackupTrigger.EXIT) backgroundIo = BackgroundIoLimiter.unlimited();
         synchronized (BACKUP_LOCK) {
-            return createBackupLocked(worldRoot, repoRoot, worldId, displayName, mode,
-                trigger, maxVisibleVersions, incrementsPerBase, startedAtMillis,
-                cancellation, Objects.requireNonNull(profile, "profile"), ProgressSink.safe(progress), backgroundIo);
+            Lock repoLock = RepositoryLocks.writeLock(repoRoot);
+            repoLock.lock();
+            try {
+                return createBackupLocked(worldRoot, repoRoot, worldId, displayName, mode,
+                    trigger, maxVisibleVersions, incrementsPerBase, startedAtMillis,
+                    cancellation, Objects.requireNonNull(profile, "profile"), ProgressSink.safe(progress), backgroundIo);
+            } finally {
+                repoLock.unlock();
+            }
         }
     }
 
@@ -600,9 +654,31 @@ public final class BackupRepository {
             return Creation.independent(BackupMode.FULL, "-full.zip", snapshot);
         }
         SnapshotDiff diff = SnapshotDiff.between(parent.manifest, snapshot);
+        if (hasCaseCollisionWithDeleted(snapshot, diff.getDeletedPaths())) {
+            // A case-only rename collides portably between included/retained and deleted paths in a
+            // delta archive. Promote this cycle to a clean full baseline so incremental backups recover.
+            return Creation.independent(BackupMode.FULL, "-full.zip", snapshot);
+        }
         return new Creation(BackupMode.INCREMENTAL, "-delta.zip", parent.version.getId(),
             parent.baseId, diff.getChangedPaths(), diff.getChangedPaths(),
             diff.getDeletedPaths());
+    }
+
+    private static boolean hasCaseCollisionWithDeleted(SnapshotManifest snapshot,
+                                                       List<String> deletedPaths) {
+        if (deletedPaths.isEmpty() || snapshot.size() == 0) {
+            return false;
+        }
+        Set<String> snapshotLower = new HashSet<>(snapshot.size() * 2);
+        for (String path : snapshot.getFiles().keySet()) {
+            snapshotLower.add(path.toLowerCase(Locale.ROOT));
+        }
+        for (String deleted : deletedPaths) {
+            if (snapshotLower.contains(deleted.toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static BackupCatalog appendCandidate(BackupCatalog current,
