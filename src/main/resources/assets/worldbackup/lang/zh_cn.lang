@@ -205,3 +205,7 @@ worldbackup.error.disk_space_probe_archive=无法读取归档位置 %s 的可用
 worldbackup.error.disk_space_probe_restore=无法读取恢复位置 %s 的可用空间。至少需要 %s 字节。请检查该位置是否可访问，以及空间是否充足。
 worldbackup.error.disk_space_archive_unknown=无法估算归档位置 %s 所需的空间。可用及所需空间未知。
 worldbackup.error.disk_space_restore_unknown=无法估算恢复位置 %s 所需的空间。可用及所需空间未知。
+gui.worldbackup.clean_staging=清理恢复暂存（%s）
+gui.worldbackup.confirm_staging_cleanup.title=清理恢复暂存目录
+gui.worldbackup.confirm_staging_cleanup.message=永久删除 %s 个保留的新世界恢复暂存目录？
+gui.worldbackup.status.staging_cleaned=已清理 %s 个恢复暂存目录。

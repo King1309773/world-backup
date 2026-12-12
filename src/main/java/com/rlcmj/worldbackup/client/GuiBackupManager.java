@@ -35,8 +35,10 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     private static final int RESTORE_COPY = 7;
     private static final int EDIT = 8;
     private static final int ERROR_DETAILS = 9;
+    private static final int CLEAN_STAGING = 10;
     private static final int CONFIRM_BACKUP_DELETE = 20;
     private static final int CONFIRM_SAFETY_DELETE = 21;
+    private static final int CONFIRM_STAGING_CLEANUP = 22;
     // One serialized daemon for the client process. Screens cancel their Future on
     // close/reload; resizing the active screen only lays it out again.
     private static final ExecutorService VALIDATION_EXECUTOR =
@@ -52,6 +54,9 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     private final BackupManagerService manager = new BackupManagerService();
     private final BackupManagerListLoader listLoader = new BackupManagerListLoader();
     private final SafetyCopyStore safetyStore = new SafetyCopyStore();
+    private final RestoreStagingStore stagingStore = new RestoreStagingStore();
+    private final DateFormat entryDateFormat = DateFormat.getDateTimeInstance(
+        DateFormat.MEDIUM, DateFormat.MEDIUM, Locale.getDefault());
     private final BackupManagerLoadController<BackupListState> loadController =
         new BackupManagerLoadController<>(VALIDATION_EXECUTOR,
             command -> { mc.addScheduledTask(command); });
@@ -66,6 +71,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     private boolean sessionFailed;
     private BackupManagerListLoader.Session backupSession;
     private GuiRestoreConfirm pendingConfirmation;
+    private boolean keepSessionOnClose;
     private boolean resumeOnReturn;
     private boolean returningToSaveMetadata;
     private String restoreAdvice;
@@ -93,6 +99,9 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             I18n.format("gui.worldbackup.restore_copy")));
         buttonList.add(new GuiButton(EDIT, third, firstY, buttonWidth, 20,
             I18n.format("gui.worldbackup.edit_backup")));
+        int cleanWidth = Math.max(1, Math.min(268, 3 * buttonWidth + 2 * gap));
+        buttonList.add(new GuiButton(CLEAN_STAGING, (width - cleanWidth) / 2, firstY, cleanWidth, 20,
+            I18n.format("gui.worldbackup.clean_staging", 0)));
         int secondY = height - 28;
         buttonList.add(new GuiButton(DELETE, left, secondY, buttonWidth, 20,
             I18n.format(safetyMode ? "gui.worldbackup.delete_safety" : "gui.worldbackup.delete")));
@@ -150,8 +159,9 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 Path loadedRepository = ConfigSnapshot.capture(game).getBackupRoot()
                     .resolve(worldFolder);
                 if (requestedSafetyMode) {
-                    return BackupListState.safety(loadedRepository,
-                        safetyStore.list(game, worldFolder, cancellation, progress));
+                    List<Path> copies = safetyStore.list(game, worldFolder, cancellation, progress);
+                    int stagingEntries = stagingStore.list(game, cancellation).size();
+                    return BackupListState.safety(loadedRepository, copies, stagingEntries);
                 }
                 return listLoader.loadBackups(loadedRepository, worldFolder,
                     cancellation, progress, updated, requestedSession);
@@ -201,7 +211,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         screenActive = false;
         viewState.deactivate();
         stopValidation();
-        if (pendingConfirmation == null) backupSession = null;
+        if (pendingConfirmation == null && !keepSessionOnClose) backupSession = null;
+        keepSessionOnClose = false;
         super.onGuiClosed();
     }
 
@@ -226,6 +237,14 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         find(RESTORE_COPY).visible = !safetyMode;
         find(RESTORE_COPY).enabled = find(RESTORE).enabled;
         find(EDIT).visible = !safetyMode;
+        GuiButton cleanStaging = find(CLEAN_STAGING);
+        int stagingCount = listState != null ? listState.getStagingCount() : 0;
+        cleanStaging.visible = safetyMode;
+        cleanStaging.enabled = screenActive && loadSessionActive && safetyMode
+            && loadController.isLoaded() && stagingCount > 0 && !coordinator.isBusy();
+        cleanStaging.displayString = fontRenderer.trimStringToWidth(
+            I18n.format("gui.worldbackup.clean_staging", stagingCount),
+            Math.max(1, cleanStaging.width - 6));
         boolean canManage = screenActive && loadSessionActive && !safetyMode && !sessionFailed
             && backupDestructiveEnabled(entry != null, catalogIdentityValidated,
                 coordinator.isBusy(), loadController.isLoaded());
@@ -275,12 +294,26 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 confirmedVersion, coordinator, button.id == RESTORE_COPY);
             mc.displayGuiScreen(pendingConfirmation);
         } else if (button.id == EDIT && selectedVersion() != null) {
+            keepSessionOnClose = true;
+            resumeOnReturn = true;
             mc.displayGuiScreen(new GuiBackupMetadata(this, repository, selectedVersion()));
         } else if (button.id == ERROR_DETAILS) {
+            keepSessionOnClose = true;
+            resumeOnReturn = true;
             mc.displayGuiScreen(new GuiBackupNotice(this, diagnostic()));
+        } else if (button.id == CLEAN_STAGING && safetyMode && listState != null
+                && listState.getStagingCount() > 0) {
+            String title = I18n.format("gui.worldbackup.confirm_staging_cleanup.title");
+            String message = I18n.format("gui.worldbackup.confirm_staging_cleanup.message",
+                listState.getStagingCount());
+            mc.displayGuiScreen(new GuiYesNo(this, title, message, CONFIRM_STAGING_CLEANUP));
         } else if (button.id == DELETE && viewState.getSelection() >= 0) {
-            String name = safetyMode ? listState.getSafetyCopies().get(viewState.getSelection()).getFileName().toString()
-                : selectedVersion().getId();
+            keepSessionOnClose = !safetyMode;
+            resumeOnReturn = !safetyMode;
+            String name = safetyMode
+                ? BackupErrorFormatter.sanitizeDisplayText(
+                    listState.getSafetyCopies().get(viewState.getSelection()).getFileName().toString())
+                : BackupErrorFormatter.sanitizeDisplayText(selectedVersion().getId());
             String title = I18n.format(safetyMode
                 ? "gui.worldbackup.confirm_safety_delete.title"
                 : "gui.worldbackup.confirm_delete.title");
@@ -319,6 +352,24 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 safetyStore.delete(game, worldFolder, copyName);
                 return new Object();
             }, deleteCallback())) {
+                startLoad(false, "worldbackup.message.busy", new Object[0]);
+            }
+        } else if (id == CONFIRM_STAGING_CLEANUP) {
+            final Path game = mc.gameDir.toPath();
+            beginMaintenance();
+            if (!coordinator.requestMaintenance(() -> stagingStore.deleteAll(game),
+                    new BackupCoordinator.MaintenanceCallback<Integer>() {
+                        @Override public void succeeded(Integer cleaned) {
+                            if (!screenActive) return;
+                            startLoad(false, "gui.worldbackup.status.staging_cleaned",
+                                new Object[] { cleaned == null ? 0 : cleaned.intValue() });
+                        }
+                        @Override public void failed(Throwable failure) {
+                            if (!screenActive) return;
+                            startLoad(false, BackupErrorFormatter.key(failure),
+                                BackupErrorFormatter.arguments(failure));
+                        }
+                    })) {
                 startLoad(false, "worldbackup.message.busy", new Object[0]);
             }
         }
@@ -452,7 +503,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         drawDefaultBackground();
         BackupManagerViewState.Layout layout = layout();
         if (layout.textVisible(12)) drawCenteredString(fontRenderer, fit(I18n.format(safetyMode
-                ? "gui.worldbackup.safety_title" : "gui.worldbackup.title", worldFolder)),
+                ? "gui.worldbackup.safety_title" : "gui.worldbackup.title",
+                BackupErrorFormatter.sanitizeDisplayText(worldFolder))),
             width / 2, 12, 0xFFFFFF);
         int rows = layout.rows;
         int start = viewState.getPage() * rows;
@@ -526,8 +578,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         boolean checked = listState.isChecked(version.getId());
         String errorKey = listState.getErrorKey(version.getId());
         int line = fontRenderer.FONT_HEIGHT + 3;
-        String time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM,
-            Locale.getDefault()).format(new Date(version.getCreatedAt()));
+        String time = entryDateFormat.format(new Date(version.getCreatedAt()));
         String label = version.getLabel();
         String prefix = version.isPinned() ? I18n.format("gui.worldbackup.pinned_marker") + " " : "";
         if (!label.isEmpty()) {

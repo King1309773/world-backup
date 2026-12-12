@@ -205,3 +205,7 @@ worldbackup.error.disk_space_probe_archive=Could not determine available space a
 worldbackup.error.disk_space_probe_restore=Could not determine available space at %s for the restore. Need at least %s bytes. Check that the location is accessible and has enough space.
 worldbackup.error.disk_space_archive_unknown=Could not estimate the space required for the archive at %s. Available and required space are unknown.
 worldbackup.error.disk_space_restore_unknown=Could not estimate the space required to restore at %s. Available and required space are unknown.
+gui.worldbackup.clean_staging=Clean Restore Staging (%s)
+gui.worldbackup.confirm_staging_cleanup.title=Clean Restore Staging
+gui.worldbackup.confirm_staging_cleanup.message=Permanently delete %s retained restore staging folder(s)?
+gui.worldbackup.status.staging_cleaned=Cleaned %s restore staging folder(s).
