@@ -1508,4 +1508,30 @@ public class ArchiveStoreSecurityTest {
 
         @Override public void beforeFallbackMove(Path source) { }
     }
+
+    @Test
+    public void rejectsOversizedManifestBeforeFullAllocation() throws Exception {
+        Path archive = temp.newFile("oversized-manifest.zip").toPath();
+        try (OutputStream file = Files.newOutputStream(archive);
+             ZipOutputStream zip = new ZipOutputStream(file, StandardCharsets.UTF_8)) {
+            zip.setLevel(1);
+            zip.putNextEntry(new ZipEntry("manifest.json"));
+            byte[] prefix = bytes("{\"snapshot\":{\"files\":{}},\"includedPaths\":[],\"deletedPaths\":[]}");
+            zip.write(prefix);
+            byte[] spaces = new byte[65536];
+            Arrays.fill(spaces, (byte) ' ');
+            long remaining = 64L * 1024L * 1024L + 65536L;
+            while (remaining > 0L) {
+                int chunk = (int) Math.min(spaces.length, remaining);
+                zip.write(spaces, 0, chunk);
+                remaining -= chunk;
+            }
+            zip.closeEntry();
+        }
+
+        BackupException error = assertThrows(BackupException.class,
+            () -> new ArchiveStore().readManifest(archive));
+
+        assertEquals("worldbackup.error.archive_corrupt", error.getTranslationKey());
+    }
 }

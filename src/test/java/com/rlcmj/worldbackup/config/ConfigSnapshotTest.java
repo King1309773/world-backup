@@ -367,4 +367,31 @@ public class ConfigSnapshotTest {
         assertEquals("worldbackup.error.backup_path_reserved",
             failure.getTranslationKey());
     }
+
+    @Test
+    public void rejectsReservedSavesRestoreSafetyAndTempDirectories() throws Exception {
+        Path gameDir = temporaryFolder.newFolder("game-all-reserved").toPath();
+        Path activeWorld = Files.createDirectories(gameDir.resolve("saves/active"));
+
+        for (String rel : new String[] {
+                "restore-safety",
+                "restore-safety/nested",
+                "worldbackup-tmp",
+                "worldbackup-tmp/work",
+                "saves",
+                "saves/other-world"
+        }) {
+            WorldBackupConfig.backupPath = rel;
+            BackupException withoutWorld = assertThrows(BackupException.class,
+                () -> ConfigSnapshot.capture(gameDir));
+            assertEquals("worldbackup.error.backup_path_reserved",
+                withoutWorld.getTranslationKey());
+        }
+
+        WorldBackupConfig.backupPath = "saves/other-world";
+        BackupException siblingWorld = assertThrows(BackupException.class,
+            () -> ConfigSnapshot.capture(gameDir, activeWorld));
+        assertEquals("worldbackup.error.backup_path_reserved",
+            siblingWorld.getTranslationKey());
+    }
 }

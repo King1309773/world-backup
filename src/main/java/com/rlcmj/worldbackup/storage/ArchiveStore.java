@@ -20,6 +20,7 @@ import com.rlcmj.worldbackup.core.FileFingerprint;
 import com.rlcmj.worldbackup.core.PortablePaths;
 import com.rlcmj.worldbackup.core.SnapshotManifest;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
@@ -60,6 +61,8 @@ import java.util.zip.ZipOutputStream;
 
 public final class ArchiveStore {
     private static final int BUFFER_SIZE = 8192;
+    private static final int ZIP_WRITE_BUFFER_SIZE = 65536;
+    static final long MAX_MANIFEST_BYTES = 64L * 1024L * 1024L;
     private static final String MANIFEST_NAME = "manifest.json";
     private static final String DATA_PREFIX = "data/";
 
@@ -362,7 +365,8 @@ public final class ArchiveStore {
             throws IOException, BackupException {
         try (OutputStream file = Files.newOutputStream(staging, StandardOpenOption.WRITE,
                 StandardOpenOption.TRUNCATE_EXISTING);
-             ZipOutputStream zip = new ZipOutputStream(file, StandardCharsets.UTF_8)) {
+             BufferedOutputStream buffered = new BufferedOutputStream(file, ZIP_WRITE_BUFFER_SIZE);
+             ZipOutputStream zip = new ZipOutputStream(buffered, StandardCharsets.UTF_8)) {
             zip.setLevel(profile.getLevel());
             byte[] buffer = new byte[BUFFER_SIZE];
             for (String relative : included) {
@@ -693,7 +697,8 @@ public final class ArchiveStore {
                             throw corruptArchive(null);
                         }
                         ByteArrayOutputStream output = new ByteArrayOutputStream();
-                        uncompressedSize = drain(input, buffer, output, cancellation);
+                        uncompressedSize = drain(input, buffer, output, cancellation,
+                            MAX_MANIFEST_BYTES);
                         manifest = output.toByteArray();
                     } else if (name.startsWith(DATA_PREFIX)) {
                         String relative = name.substring(DATA_PREFIX.length());
@@ -707,7 +712,8 @@ public final class ArchiveStore {
                         payloads.put(relative, payload);
                         dataEntries.add(new DataEntry(entry, relative));
                     } else {
-                        uncompressedSize = drain(input, buffer, null, cancellation);
+                        uncompressedSize = drain(input, buffer, null, cancellation,
+                            Long.MAX_VALUE);
                     }
                 }
                 verifyEntryIntegrity(entry, uncompressedSize, crc.getValue());
@@ -739,9 +745,9 @@ public final class ArchiveStore {
         } catch (BackupException failure) {
             closeOnFailure(zip, failure);
             throw failure;
-        } catch (IOException | RuntimeException failure) {
+        } catch (IOException | RuntimeException | OutOfMemoryError failure) {
             closeOnFailure(zip, failure);
-            throw corruptArchive(failure);
+            throw corruptArchive(failure instanceof OutOfMemoryError ? null : failure);
         }
     }
 
@@ -782,8 +788,8 @@ public final class ArchiveStore {
     }
 
     private static long drain(InputStream input, byte[] buffer, OutputStream copy,
-                              BackupCancellation cancellation)
-            throws IOException {
+                              BackupCancellation cancellation, long maxBytes)
+            throws IOException, BackupException {
         long size = 0L;
         while (true) {
             if (cancellation != null) {
@@ -792,6 +798,9 @@ public final class ArchiveStore {
             int count = input.read(buffer);
             if (count == -1) {
                 break;
+            }
+            if (count > maxBytes - size) {
+                throw corruptArchive(null);
             }
             if (copy != null) {
                 copy.write(buffer, 0, count);
@@ -813,6 +822,9 @@ public final class ArchiveStore {
             FileFingerprint expected, PayloadObserver observer, BasicFileAttributes targetIdentity,
             byte[] buffer)
             throws IOException, BackupException {
+        if (expected == null) {
+            throw corruptArchive(null);
+        }
         requireTargetIdentity(targetRoot, targetIdentity);
         Path destination = prepareDestination(targetRoot, dataEntry.relative);
         // Keep payload writes directly below the verified root. A nested parent that is
@@ -828,6 +840,9 @@ public final class ArchiveStore {
                      LinkOption.NOFOLLOW_LINKS)) {
                 int count;
                 while ((count = input.read(buffer)) != -1) {
+                    if (count > expected.getSize() - size) {
+                        throw corruptArchive(null);
+                    }
                     output.write(buffer, 0, count);
                     observer.bytesWritten(count);
                     digest.update(buffer, 0, count);
@@ -835,7 +850,7 @@ public final class ArchiveStore {
                 }
             }
             observer.fileRead();
-            if (expected == null || size != expected.getSize()
+            if (size != expected.getSize()
                     || !lowercaseHex(digest.digest()).equals(expected.getSha256())) {
                 throw corruptArchive(null);
             }
@@ -1081,11 +1096,7 @@ public final class ArchiveStore {
         }
         String original = entry.getName();
         try {
-            String normalized = PortablePaths.normalizeRelativePath(original);
-            if (original.startsWith("/") || original.matches("^[A-Za-z]:.*")) {
-                throw corruptArchive(null);
-            }
-            return normalized;
+            return PortablePaths.normalizeRelativePath(original);
         } catch (IllegalArgumentException | NullPointerException failure) {
             throw corruptArchive(failure);
         }
@@ -1206,13 +1217,13 @@ public final class ArchiveStore {
         }
     }
 
-    private static String lowercaseHex(byte[] bytes) {
-        char[] digits = "0123456789abcdef".toCharArray();
+    static String lowercaseHex(byte[] bytes) {
+        String digits = "0123456789abcdef";
         char[] characters = new char[bytes.length * 2];
         for (int index = 0; index < bytes.length; index++) {
             int value = bytes[index] & 0xff;
-            characters[index * 2] = digits[value >>> 4];
-            characters[index * 2 + 1] = digits[value & 0x0f];
+            characters[index * 2] = digits.charAt(value >>> 4);
+            characters[index * 2 + 1] = digits.charAt(value & 0x0f);
         }
         return new String(characters);
     }
@@ -1284,14 +1295,6 @@ public final class ArchiveStore {
                     + absolute);
             }
             return new PublishFileState(absolute, attributes);
-        }
-
-        private void verifyIdentity() throws IOException {
-            BasicFileAttributes current = currentAttributes();
-            if (fileKey != null && current.fileKey() != null
-                    && !fileKey.equals(current.fileKey())) {
-                throw new IOException("Publish path identity changed: " + path);
-            }
         }
 
         private void verifyUnchanged() throws IOException {

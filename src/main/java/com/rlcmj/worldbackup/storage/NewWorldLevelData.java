@@ -9,6 +9,7 @@ import net.minecraft.nbt.NBTTagCompound;
 import net.minecraftforge.common.util.Constants;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,7 +18,6 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.zip.GZIPInputStream;
@@ -33,10 +33,23 @@ final class NewWorldLevelData {
         Path level = world.resolve(FILE);
         NBTTagCompound root;
         try {
+            if (Files.size(level) > MAX_NBT_BYTES) {
+                throw new IOException("Compressed level.dat exceeds size limit");
+            }
+            NBTSizeTracker tracker = new NBTSizeTracker(MAX_NBT_BYTES) {
+                @Override
+                public void read(long bits) {
+                    if (bits < 0L) {
+                        throw new RuntimeException("NBT size counter overflow");
+                    }
+                    super.read(bits);
+                }
+            };
             try (InputStream compressed = Files.newInputStream(level, LinkOption.NOFOLLOW_LINKS);
-                 DataInputStream input = new DataInputStream(new BufferedInputStream(
-                     new GZIPInputStream(compressed)))) {
-                root = CompressedStreamTools.read(input, new NBTSizeTracker(MAX_NBT_BYTES));
+                 InputStream bounded = new BoundedInputStream(new GZIPInputStream(compressed),
+                     MAX_NBT_BYTES);
+                 DataInputStream input = new DataInputStream(new BufferedInputStream(bounded))) {
+                root = CompressedStreamTools.read(input, tracker);
             }
             if (!root.hasKey("Data", Constants.NBT.TAG_COMPOUND)) {
                 throw new IOException("Missing level.dat Data compound");
@@ -47,34 +60,73 @@ final class NewWorldLevelData {
                 throw new IOException("Unsupported Minecraft save version");
             }
             data.setString("LevelName", displayName);
-        } catch (IOException | RuntimeException failure) {
+        } catch (IOException | RuntimeException | OutOfMemoryError failure) {
             throw new BackupException("worldbackup.error.new_world_level_data", failure);
         }
+        Path update = null;
         try {
-            SizeCounter compressed = new SizeCounter();
-            CompressedStreamTools.writeCompressed(root, compressed);
-            DiskSpaceCheck.require("restore", world, compressed.size);
-            Path update = Files.createTempFile(world, "worldbackup-level-", ".dat");
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            try (OutputStream output = new DigestOutputStream(
-                    Files.newOutputStream(update, LinkOption.NOFOLLOW_LINKS), digest)) {
-                CompressedStreamTools.writeCompressed(root, output);
+            ByteArrayOutputStream encoded = new ByteArrayOutputStream(4096);
+            CompressedStreamTools.writeCompressed(root, encoded);
+            byte[] compressedBytes = encoded.toByteArray();
+            DiskSpaceCheck.require("restore", world, compressedBytes.length);
+            update = Files.createTempFile(world, "worldbackup-level-", ".dat");
+            try (OutputStream output = Files.newOutputStream(update, LinkOption.NOFOLLOW_LINKS)) {
+                output.write(compressedBytes);
             }
-            FileFingerprint expected = new FileFingerprint(compressed.size,
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            FileFingerprint expected = new FileFingerprint(compressedBytes.length,
                 Files.getLastModifiedTime(update, LinkOption.NOFOLLOW_LINKS).toMillis(),
-                BackupRestorer.lowercaseHex(digest.digest()));
+                ArchiveStore.lowercaseHex(digest.digest(compressedBytes)));
             Files.move(update, level, StandardCopyOption.REPLACE_EXISTING);
+            update = null;
             return expected;
         } catch (IOException | NoSuchAlgorithmException | RuntimeException failure) {
             throw new BackupException("worldbackup.error.restore_swap", failure);
+        } finally {
+            if (update != null) {
+                try {
+                    Files.deleteIfExists(update);
+                } catch (IOException suppressed) {
+                    // Best-effort temp file cleanup on failed rename.
+                }
+            }
         }
     }
 
-    private static final class SizeCounter extends OutputStream {
-        private long size;
+    private static final class BoundedInputStream extends InputStream {
+        private final InputStream delegate;
+        private final long maxBytes;
+        private long totalRead;
 
-        @Override public void write(int value) { size++; }
+        BoundedInputStream(InputStream delegate, long maxBytes) {
+            this.delegate = delegate;
+            this.maxBytes = maxBytes;
+        }
 
-        @Override public void write(byte[] buffer, int offset, int length) { size += length; }
+        @Override
+        public int read() throws IOException {
+            int value = delegate.read();
+            if (value >= 0 && ++totalRead > maxBytes) {
+                throw new IOException("Decompressed level.dat exceeds size limit");
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int count = delegate.read(buffer, offset, length);
+            if (count > 0) {
+                totalRead += count;
+                if (totalRead > maxBytes) {
+                    throw new IOException("Decompressed level.dat exceeds size limit");
+                }
+            }
+            return count;
+        }
+
+        @Override
+        public void close() throws IOException {
+            delegate.close();
+        }
     }
 }

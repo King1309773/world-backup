@@ -21,6 +21,8 @@ import com.rlcmj.worldbackup.progress.ProgressUnit;
 import net.minecraft.client.Minecraft;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.text.TextComponentTranslation;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import java.lang.ref.WeakReference;
 import java.nio.file.Path;
@@ -43,6 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class BackupCoordinator {
+    private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final long DEFAULT_TIMEOUT_NANOS = TimeUnit.MINUTES.toNanos(30);
     private static final long DEFAULT_SHUTDOWN_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30);
 
@@ -408,11 +411,14 @@ public final class BackupCoordinator {
                 } else exitProgress.operation.fail();
             }
             if (failure != null) {
+                LOGGER.error("Exit backup failed after {} s", secondsSince(startedNanos), failure);
                 runtime.message("worldbackup.message.failure", secondsSince(startedNanos),
                     errorComponent(failure));
             } else if (exitResult != null && exitResult.isSuccess()) {
                 runtime.message("worldbackup.message.success", secondsSince(startedNanos));
             } else if (exitResult != null) {
+                LOGGER.error("Exit backup failed after {} s: {}", secondsSince(startedNanos),
+                    exitResult.getErrorKey());
                 runtime.message("worldbackup.message.failure", secondsSince(startedNanos),
                     new TextComponentTranslation(exitResult.getErrorKey()));
             }
@@ -726,8 +732,10 @@ public final class BackupCoordinator {
             active.compareAndSet(backup, null);
             String elapsed = secondsSince(backup.startedNanos);
             if (completion.timedOut) {
+                LOGGER.warn("Backup timed out after {} s", elapsed);
                 runtime.message("worldbackup.error.timeout", elapsed);
             } else if (completion.failure != null) {
+                LOGGER.error("Backup failed after {} s", elapsed, completion.failure);
                 runtime.message("worldbackup.message.failure", elapsed,
                     errorComponent(completion.failure));
             } else if (completion.result != null && completion.result.isSuccess()) {
@@ -735,6 +743,7 @@ public final class BackupCoordinator {
             } else {
                 String key = completion.result == null ? "worldbackup.error.archive_write"
                     : completion.result.getErrorKey();
+                LOGGER.error("Backup failed after {} s: {}", elapsed, key);
                 runtime.message("worldbackup.message.failure", elapsed,
                     new TextComponentTranslation(key));
             }
@@ -801,6 +810,7 @@ public final class BackupCoordinator {
             }
         }
         if (lastFailure != null) {
+            LOGGER.warn("Deferred snapshot cleanup failed", lastFailure);
             runtime.message("worldbackup.message.failure",
                 secondsSince(backup.startedNanos), errorComponent(lastFailure));
         }

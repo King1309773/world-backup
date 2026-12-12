@@ -7,13 +7,8 @@ import com.rlcmj.worldbackup.core.CompressionProfile;
 import com.rlcmj.worldbackup.core.PathRelations;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import java.util.Objects;
 
 public final class ConfigSnapshot {
@@ -94,22 +89,37 @@ public final class ConfigSnapshot {
         if (relative && !backupRoot.startsWith(normalizedGameDir)) {
             throw new IllegalArgumentException("relative backupPath must remain below gameDir");
         }
-        if (relative && !resolveExistingSegments(backupRoot)
-                .startsWith(resolveExistingSegments(normalizedGameDir))) {
-            throw new IllegalArgumentException("relative backupPath must remain below gameDir");
-        }
-        Path reservedStaging = normalizedGameDir.resolve(".worldbackup-staging");
         try {
-            if (PathRelations.overlaps(backupRoot, reservedStaging)) {
-                throw new BackupException("worldbackup.error.backup_path_reserved",
-                    backupRoot.toString());
+            if (relative && !PathRelations.resolveExistingSegments(backupRoot)
+                    .startsWith(PathRelations.resolveExistingSegments(normalizedGameDir))) {
+                throw new IllegalArgumentException("relative backupPath must remain below gameDir");
             }
-        } catch (IOException | RuntimeException invalidPath) {
-            throw new BackupException("worldbackup.error.backup_path_reserved",
-                invalidPath, backupRoot.toString());
+        } catch (IOException invalidPath) {
+            throw new IllegalArgumentException("unable to validate path: " + backupRoot,
+                invalidPath);
+        }
+        if (activeWorldRoot != null) {
+            validate(backupRoot, activeWorldRoot);
+        }
+        for (String reservedName : new String[] {
+                ".worldbackup-staging",
+                "restore-safety",
+                "worldbackup-tmp",
+                "saves"
+        }) {
+            Path reserved = normalizedGameDir.resolve(reservedName);
+            try {
+                if (PathRelations.overlaps(backupRoot, reserved)) {
+                    throw new BackupException("worldbackup.error.backup_path_reserved",
+                        backupRoot.toString());
+                }
+            } catch (IOException | RuntimeException invalidPath) {
+                throw new BackupException("worldbackup.error.backup_path_reserved",
+                    invalidPath, backupRoot.toString());
+            }
         }
 
-        ConfigSnapshot snapshot = new ConfigSnapshot(
+        return new ConfigSnapshot(
             WorldBackupConfig.enabled,
             WorldBackupConfig.scheduledEnabled,
             WorldBackupConfig.worldLoadEnabled,
@@ -128,10 +138,6 @@ public final class ConfigSnapshot {
             Math.max(1, WorldBackupConfig.maxVersions),
             Math.max(1, WorldBackupConfig.incrementsPerBase),
             backupRoot);
-        if (activeWorldRoot != null) {
-            snapshot.validate(activeWorldRoot);
-        }
-        return snapshot;
     }
 
     public void validate(Path activeWorldRoot) {
@@ -139,45 +145,21 @@ public final class ConfigSnapshot {
     }
 
     public static void validate(Path backupRoot, Path activeWorldRoot) {
-        Path resolvedBackup = resolveExistingSegments(
-            absolute(backupRoot, "backupRoot"));
-        Path resolvedWorld = resolveExistingSegments(
-            absolute(activeWorldRoot, "activeWorldRoot"));
-        if (resolvedBackup.startsWith(resolvedWorld)
-                || resolvedWorld.startsWith(resolvedBackup)) {
-            throw new IllegalArgumentException(
-                "backup root and active world root must not contain each other");
+        Path normalizedBackup = absolute(backupRoot, "backupRoot");
+        Path normalizedWorld = absolute(activeWorldRoot, "activeWorldRoot");
+        try {
+            if (PathRelations.overlaps(normalizedBackup, normalizedWorld)) {
+                throw new IllegalArgumentException(
+                    "backup root and active world root must not contain each other");
+            }
+        } catch (IOException invalidPath) {
+            throw new IllegalArgumentException("unable to validate path: " + normalizedBackup,
+                invalidPath);
         }
     }
 
     private static Path absolute(Path path, String name) {
         return Objects.requireNonNull(path, name).toAbsolutePath().normalize();
-    }
-
-    private static Path resolveExistingSegments(Path path) {
-        Path cursor = path;
-        List<Path> missing = new ArrayList<Path>();
-        while (cursor != null && !Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
-            Path name = cursor.getFileName();
-            if (name != null) {
-                missing.add(name);
-            }
-            cursor = cursor.getParent();
-        }
-        if (cursor == null) {
-            return path;
-        }
-        try {
-            Path resolved = cursor.toRealPath();
-            Collections.reverse(missing);
-            for (Path name : missing) {
-                resolved = resolved.resolve(name);
-            }
-            return resolved.normalize();
-        } catch (IOException | RuntimeException invalidPath) {
-            throw new IllegalArgumentException("unable to validate path: " + path,
-                invalidPath);
-        }
     }
 
     public boolean isEnabled() {

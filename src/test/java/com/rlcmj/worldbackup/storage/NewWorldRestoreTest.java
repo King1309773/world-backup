@@ -367,4 +367,45 @@ public class NewWorldRestoreTest {
             }
         }
     }
+
+    @Test
+    public void rejectsCraftedLevelDataWithNbtSizeTrackerIntegerOverflow() throws Exception {
+        Path world = folder.newFolder("nbt-overflow-world").toPath();
+        Path level = world.resolve("level.dat");
+        // Craft a complete GZIPped 256 MiB NBT payload (4x MAX_NBT_BYTES = 64 MiB) whose
+        // NBTTagIntArray length (0x04000000 = 67,108,864 ints = 256 MiB) overflows 32-bit
+        // signed arithmetic `32 * length` to Integer.MIN_VALUE inside NBTTagIntArray.read,
+        // driving NBTSizeTracker.read negative and bypassing the 64 MiB cap completely!
+        try (java.io.DataOutputStream out = new java.io.DataOutputStream(
+                new java.util.zip.GZIPOutputStream(Files.newOutputStream(level)))) {
+            out.writeByte(10); // TAG_Compound (root)
+            out.writeUTF("");
+            out.writeByte(10); // TAG_Compound ("Data")
+            out.writeUTF("Data");
+            out.writeByte(3); // TAG_Int ("version")
+            out.writeUTF("version");
+            out.writeInt(19133);
+            out.writeByte(8); // TAG_String ("LevelName")
+            out.writeUTF("LevelName");
+            out.writeUTF("Old");
+            out.writeByte(0); // TAG_End ("Data")
+            out.writeByte(11); // TAG_Int_Array ("overflow")
+            out.writeUTF("overflow");
+            int ints = 0x04000000; // 67,108,864 * 4 bytes = 256 MiB (> 64 MiB limit!)
+            out.writeInt(ints);
+            byte[] zeros = new byte[65536];
+            long remaining = (long) ints * 4L;
+            while (remaining > 0L) {
+                int chunk = (int) Math.min(zeros.length, remaining);
+                out.write(zeros, 0, chunk);
+                remaining -= chunk;
+            }
+            out.writeByte(0); // TAG_End (root)
+        }
+
+        BackupException error = assertThrows(BackupException.class,
+            () -> NewWorldLevelData.rename(world, "SafeWorld"));
+
+        assertEquals("worldbackup.error.new_world_level_data", error.getTranslationKey());
+    }
 }
