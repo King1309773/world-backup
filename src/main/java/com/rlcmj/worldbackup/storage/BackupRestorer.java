@@ -1015,11 +1015,7 @@ public final class BackupRestorer {
     }
 
     static String lowercaseHex(byte[] value) {
-        StringBuilder result = new StringBuilder(value.length * 2);
-        for (byte item : value) {
-            result.append(String.format(Locale.ROOT, "%02x", item & 0xff));
-        }
-        return result.toString();
+        return ArchiveStore.lowercaseHex(value);
     }
 
     private static BackupException newWorldExists(String name) {

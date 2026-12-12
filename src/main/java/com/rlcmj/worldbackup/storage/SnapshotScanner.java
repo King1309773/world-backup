@@ -291,7 +291,7 @@ public final class SnapshotScanner {
                     }
                     expectedState.verify(path);
                 }
-                return lowercaseHex(digest.digest());
+                return ArchiveStore.lowercaseHex(digest.digest());
             }
         };
     }
@@ -299,17 +299,6 @@ public final class SnapshotScanner {
     static InputStreamFactory noFollowInputStreamFactory() {
         return path -> Files.newInputStream(path, StandardOpenOption.READ,
             LinkOption.NOFOLLOW_LINKS);
-    }
-
-    private static String lowercaseHex(byte[] bytes) {
-        char[] characters = new char[bytes.length * 2];
-        char[] digits = "0123456789abcdef".toCharArray();
-        for (int index = 0; index < bytes.length; index++) {
-            int value = bytes[index] & 0xff;
-            characters[index * 2] = digits[value >>> 4];
-            characters[index * 2 + 1] = digits[value & 0x0f];
-        }
-        return new String(characters);
     }
 
     interface FileHasher {

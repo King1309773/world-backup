@@ -34,7 +34,6 @@ public final class SnapshotMetrics {
     public long getReusedFiles() { return reusedFiles; }
     public long getReusedBytes() { return reusedBytes; }
     public long getCopiedFiles() { return files; }
-    public long getCopiedBytes() { return bytes; }
     public long getHousekeepingNanos() { return housekeepingNanos; }
     public long getScanNanos() { return scanNanos; }
     public long getCopyNanos() { return copyNanos; }

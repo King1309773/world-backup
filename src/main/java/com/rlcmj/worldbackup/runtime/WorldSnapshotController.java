@@ -302,10 +302,6 @@ public final class WorldSnapshotController {
             return prepared.sourceWorldDirectory;
         }
 
-        public SnapshotMetrics getMetrics() {
-            return staged.metrics();
-        }
-
         public SnapshotInput getSnapshotInput() { return staged.input(); }
     }
 
