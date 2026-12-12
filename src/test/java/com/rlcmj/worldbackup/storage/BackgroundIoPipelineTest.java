@@ -236,7 +236,7 @@ public class BackgroundIoPipelineTest {
 
     private static String pass() {
         for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
-            if (frame.getClassName().contains("ArchiveStore$ArchiveBaseline")) return "baseline";
+            if (frame.getClassName().contains("$ArchiveBaseline")) return "baseline";
             if (frame.getMethodName().equals("writeZip")) return "compress";
             if (frame.getClassName().contains("SnapshotScanner")) return "hash";
             if (frame.getClassName().endsWith("SnapshotDependency")) return "dependency";
