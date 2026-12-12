@@ -72,8 +72,15 @@ public final class BackupHudDisplayModel {
 
     public static String detailedStage(ProgressSnapshot snapshot, long nowNanos, int availableWidth,
             ToIntFunction<String> pixels, ProgressDisplayModel.Translator translator) {
+        return detailedStage(snapshot, ProgressDisplayModel.text(snapshot, nowNanos, translator),
+            availableWidth, pixels, translator);
+    }
+
+    static String detailedStage(ProgressSnapshot snapshot, ProgressDisplayModel.Text text,
+            int availableWidth, ToIntFunction<String> pixels,
+            ProgressDisplayModel.Translator translator) {
         int width = Math.max(0, availableWidth);
-        String full = ProgressDisplayModel.text(snapshot, nowNanos, translator).getStage();
+        String full = text.getStage();
         if (snapshot.isTerminal()) {
             String status = translator.translate(ProgressDisplayModel.statusKey(snapshot.getStatus()));
             if (pixels.applyAsInt(status) > width) return "";
@@ -82,8 +89,7 @@ public final class BackupHudDisplayModel {
             return pixels.applyAsInt(terminal) <= width ? terminal : status;
         }
         if (pixels.applyAsInt(full) <= width) return full;
-        String phase = translator.translate("worldbackup.progress.current_stage",
-            translator.translate(ProgressDisplayModel.stageKey(snapshot.getStage())));
+        String phase = text.getStageBody();
         String percent = snapshot.getPercent() < 0 ? "" : translator.translate("worldbackup.progress.percent", snapshot.getPercent());
         if (pixels.applyAsInt(percent) > width) percent = "";
         String fitted = ProgressDisplayModel.fitText(phase,
@@ -93,11 +99,16 @@ public final class BackupHudDisplayModel {
 
     public static String detailedDetail(ProgressSnapshot snapshot, long nowNanos, int availableWidth,
             ToIntFunction<String> pixels, ProgressDisplayModel.Translator translator) {
+        return detailedDetail(ProgressDisplayModel.text(snapshot, nowNanos, translator),
+            availableWidth, pixels);
+    }
+
+    static String detailedDetail(ProgressDisplayModel.Text text, int availableWidth,
+            ToIntFunction<String> pixels) {
         int width = Math.max(0, availableWidth);
-        String full = ProgressDisplayModel.text(snapshot, nowNanos, translator).getDetail();
+        String full = text.getDetail();
         if (pixels.applyAsInt(full) <= width) return full;
-        String elapsed = translator.translate("worldbackup.progress.elapsed", String.format(Locale.ROOT,
-            "%.1f", ProgressDisplayModel.elapsedNanos(snapshot, nowNanos) / 1000000000D));
+        String elapsed = text.getElapsed();
         return pixels.applyAsInt(elapsed) <= width ? elapsed : "";
     }
 

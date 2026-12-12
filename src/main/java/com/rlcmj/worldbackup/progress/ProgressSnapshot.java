@@ -1,10 +1,7 @@
 package com.rlcmj.worldbackup.progress;
 
-import java.math.BigInteger;
-
 /** A stable value that can be retained or read from any thread. Times are raw nanoTime values. */
 public final class ProgressSnapshot {
-    private static final BigInteger HUNDRED = BigInteger.valueOf(100);
 
     private final long operationId;
     private final ProgressKind kind;
@@ -56,8 +53,18 @@ public final class ProgressSnapshot {
         if (status == ProgressStatus.SUCCEEDED) return 100;
         if (status != ProgressStatus.RUNNING || total < 0) return -1;
         if (total == 0) return stageCompleted ? 100 : 0;
-        // Integer arithmetic avoids overflow and premature 100% near Long.MAX_VALUE.
-        return BigInteger.valueOf(processed).multiply(HUNDRED)
-            .divide(BigInteger.valueOf(total)).intValue();
+        if (processed <= 0L) return 0;
+        if (processed >= total) return 100;
+        if (processed <= Long.MAX_VALUE / 100L) {
+            return (int) ((processed * 100L) / total);
+        }
+        // Overflow-safe exact floor((processed * 100) / total) without BigInteger allocation.
+        long q = total / 100L;
+        long r = total % 100L;
+        long k = Math.min(99L, processed / q);
+        while (k > 0L && k * q + (k * r + 99L) / 100L > processed) {
+            k--;
+        }
+        return (int) k;
     }
 }

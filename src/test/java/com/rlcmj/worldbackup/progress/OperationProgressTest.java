@@ -539,6 +539,32 @@ public class OperationProgressTest {
         assertSame(fatal, assertThrows(OutOfMemoryError.class, step::complete));
     }
 
+    @Test public void percentNearLongMaxValueMatchesExactIntegerDivision() {
+        long[] totals = {
+            Long.MAX_VALUE,
+            Long.MAX_VALUE - 99L,
+            ((Long.MAX_VALUE / 100L) - 1L) * 100L + 99L,
+            1000000000000000001L
+        };
+        for (long total : totals) {
+            long[] samples = {
+                0L, 1L, total / 100L, total / 100L + 1L,
+                total / 2L, total / 2L + 1L,
+                total - total / 100L, total - 1L, total
+            };
+            for (long processed : samples) {
+                ProgressSnapshot snap = new ProgressSnapshot(1L, ProgressKind.BACKUP,
+                    ProgressStage.ARCHIVE_WRITE, ProgressUnit.BYTES, processed, total,
+                    ProgressStatus.RUNNING, 0L, 0L, 0L, 1L, false);
+                int expected = java.math.BigInteger.valueOf(processed)
+                    .multiply(java.math.BigInteger.valueOf(100))
+                    .divide(java.math.BigInteger.valueOf(total)).intValue();
+                assertEquals("processed=" + processed + " total=" + total,
+                    expected, snap.getPercent());
+            }
+        }
+    }
+
     private static final class LogCounter implements AutoCloseable {
         private final Logger logger = Logger.getLogger(SafeProgressSink.class.getName());
         private final Level previousLevel = logger.getLevel();

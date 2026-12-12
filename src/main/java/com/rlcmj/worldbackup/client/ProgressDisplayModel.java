@@ -142,13 +142,32 @@ public final class ProgressDisplayModel {
     public static String fitText(String text, int availableWidth, ToIntFunction<String> pixels) {
         if (availableWidth <= 0 || text.isEmpty()) return "";
         if (pixels.applyAsInt(text) <= availableWidth) return text;
-        int end = 0;
-        while (end < text.length()) {
-            int next = end + Character.charCount(text.codePointAt(end));
-            if (pixels.applyAsInt(text.substring(0, next)) > availableWidth) break;
-            end = next;
+        int low = 0;
+        int high = text.length();
+        while (low < high) {
+            int mid = (low + high + 1) >>> 1;
+            if (mid < text.length() && Character.isLowSurrogate(text.charAt(mid))
+                    && Character.isHighSurrogate(text.charAt(mid - 1))) {
+                mid--;
+            }
+            if (mid == low) {
+                int next = low + Character.charCount(text.codePointAt(low));
+                if (next <= high && pixels.applyAsInt(text.substring(0, next)) <= availableWidth) {
+                    low = next;
+                }
+                break;
+            }
+            if (pixels.applyAsInt(text.substring(0, mid)) <= availableWidth) {
+                low = mid;
+            } else {
+                high = mid - 1;
+                if (high > low && Character.isLowSurrogate(text.charAt(high))
+                        && Character.isHighSurrogate(text.charAt(high - 1))) {
+                    high--;
+                }
+            }
         }
-        return text.substring(0, end);
+        return text.substring(0, low);
     }
 
     /** Keep phase percentage or failure status visible while shortening only the stage caption. */
@@ -221,6 +240,8 @@ public final class ProgressDisplayModel {
         public String getHeader() { return header; }
         public String getStage() { return stage; }
         public String getDetail() { return detail; }
+        String getStageBody() { return stageBody; }
+        String getElapsed() { return elapsed; }
         public int getPercent() { return percent; }
         public boolean isRolling() { return rolling; }
     }

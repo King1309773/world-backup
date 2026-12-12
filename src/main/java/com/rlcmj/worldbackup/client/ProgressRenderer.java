@@ -86,18 +86,18 @@ public final class ProgressRenderer {
             int left, int top, int width, int height, long nowNanos, int background, boolean hud) {
         ProgressDisplayModel.ContentLayout layout =
             ProgressDisplayModel.contentLayout(width, height, font.FONT_HEIGHT);
-        ProgressDisplayModel.Text text = ProgressDisplayModel.text(snapshot, nowNanos,
-            (key, arguments) -> I18n.format(key, arguments));
+        ProgressDisplayModel.Translator translator = (key, arguments) -> I18n.format(key, arguments);
+        ProgressDisplayModel.Text text = ProgressDisplayModel.text(snapshot, nowNanos, translator);
         int accent = accent(snapshot);
         Gui.drawRect(left, top, left + width, top + height, background);
         int contentLeft = left + layout.getLeft();
         drawLine(font, text.getHeader(), contentLeft, top, layout.getHeaderTop(), layout.getWidth(), 0xDDDDDD);
-        drawLine(font, hud ? BackupHudDisplayModel.detailedStage(snapshot, nowNanos, layout.getWidth(),
-                font::getStringWidth, (key, arguments) -> I18n.format(key, arguments))
+        drawLine(font, hud ? BackupHudDisplayModel.detailedStage(snapshot, text, layout.getWidth(),
+                font::getStringWidth, translator)
                 : ProgressDisplayModel.fitStage(text, layout.getWidth(), font::getStringWidth),
             contentLeft, top, layout.getStageTop(), layout.getWidth(), accent);
-        drawLine(font, hud ? BackupHudDisplayModel.detailedDetail(snapshot, nowNanos, layout.getWidth(),
-                font::getStringWidth, (key, arguments) -> I18n.format(key, arguments))
+        drawLine(font, hud ? BackupHudDisplayModel.detailedDetail(text, layout.getWidth(),
+                font::getStringWidth)
                 : ProgressDisplayModel.fitDetail(text, layout.getWidth(), font::getStringWidth),
             contentLeft, top, layout.getDetailTop(), layout.getWidth(), 0xCCCCCC);
         int barTop = top + layout.getBarTop();

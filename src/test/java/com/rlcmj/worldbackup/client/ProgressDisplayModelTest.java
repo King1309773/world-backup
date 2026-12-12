@@ -301,6 +301,30 @@ public class ProgressDisplayModelTest {
         assertTrue(text(operation.snapshot(), clock.get()).getDetail().contains("8.0 EiB"));
     }
 
+    @Test public void fitTextHandlesSurrogatePairsAndUsesLogarithmicWidthLookups() {
+        String emoji = "\uD83D\uDE00";
+        String sample = "a" + emoji + "b" + emoji + "c";
+        ToIntFunction<String> codePointWidth = value -> value.codePointCount(0, value.length()) * 10;
+        assertEquals("", ProgressDisplayModel.fitText(sample, 0, codePointWidth));
+        assertEquals("", ProgressDisplayModel.fitText(sample, 9, codePointWidth));
+        assertEquals("a", ProgressDisplayModel.fitText(sample, 10, codePointWidth));
+        assertEquals("a", ProgressDisplayModel.fitText(sample, 19, codePointWidth));
+        assertEquals("a" + emoji, ProgressDisplayModel.fitText(sample, 20, codePointWidth));
+        assertEquals("a" + emoji + "b", ProgressDisplayModel.fitText(sample, 30, codePointWidth));
+        assertEquals("a" + emoji + "b" + emoji, ProgressDisplayModel.fitText(sample, 40, codePointWidth));
+        assertEquals(sample, ProgressDisplayModel.fitText(sample, 50, codePointWidth));
+
+        StringBuilder longText = new StringBuilder();
+        for (int i = 0; i < 512; i++) longText.append('x');
+        int[] calls = { 0 };
+        String fitted = ProgressDisplayModel.fitText(longText.toString(), 200, s -> {
+            calls[0]++;
+            return s.length() * 6;
+        });
+        assertEquals(33, fitted.length());
+        assertTrue("Expected binary search (<= 16 calls), got " + calls[0], calls[0] <= 16);
+    }
+
     private static ProgressDisplayModel.Bounds bounds(int width, int height, BackupProgressPosition position) {
         return ProgressDisplayModel.layout(width, height, 232, 50, position);
     }
