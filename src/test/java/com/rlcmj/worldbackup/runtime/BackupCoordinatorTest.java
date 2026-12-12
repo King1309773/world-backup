@@ -397,6 +397,28 @@ public class BackupCoordinatorTest {
     }
 
     @Test
+    public void persistentUnfreezeFailureReleasesCoordinatorAfterBoundedRetries() throws Exception {
+        FakeRuntime runtime = new FakeRuntime();
+        runtime.failUnfreezeAlways = true;
+        BackupCoordinator coordinator = coordinator(runtime, new ManualWatchdog());
+        Object server = new Object();
+
+        coordinator.request(server, BackupTrigger.MANUAL);
+        await(() -> runtime.unfreezeCount == 1);
+        assertTrue(coordinator.isActive());
+
+        for (int retry = 0; retry < 5 && coordinator.isActive(); retry++) {
+            coordinator.retryPending(server);
+        }
+
+        assertFalse("Coordinator must release active slot after bounded cleanup retries",
+            coordinator.isActive());
+        assertEquals(3, runtime.unfreezeCount);
+        assertEquals("worldbackup.message.failure",
+            runtime.messages.get(runtime.messages.size() - 1));
+    }
+
+    @Test
     public void shutdownTimeoutReleasesWorldButRetainsOwnershipUntilWorkerEnds()
             throws Exception {
         FakeRuntime runtime = new FakeRuntime();
@@ -969,6 +991,7 @@ public class BackupCoordinatorTest {
         private BackupException backupFailure;
         private volatile boolean failSecondSchedule;
         private volatile boolean failUnfreezeOnce;
+        private volatile boolean failUnfreezeAlways;
         private volatile boolean blockStagingUntilReleased;
         private volatile boolean deferFirstSchedule;
         private volatile boolean blockPrepareUntilInterrupted;
@@ -1046,6 +1069,9 @@ public class BackupCoordinatorTest {
             activeWasClearDuringUnfreeze = !coordinator.isActive();
             unfreezeCount++;
             events.add("unfreeze");
+            if (failUnfreezeAlways) {
+                throw new IllegalStateException("cleanup failed persistently");
+            }
             if (failUnfreezeOnce) {
                 failUnfreezeOnce = false;
                 throw new IllegalStateException("cleanup failed");

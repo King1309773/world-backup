@@ -314,4 +314,46 @@ public class ClientEventHandlerTest {
         assertFalse(ClientEventHandler.RestoreUiGuard.blocks(false, true));
         assertFalse(ClientEventHandler.RestoreUiGuard.blocks(true, false));
     }
+
+    @Test
+    public void backupTimerFreezesCountdownWhileGameIsPausedAndResumesWithRemainingTime() {
+        ClientEventHandler.BackupTimer timer = new ClientEventHandler.BackupTimer();
+        Object server = new Object();
+        long interval = TimeUnit.SECONDS.toNanos(20L);
+        long second = TimeUnit.SECONDS.toNanos(1L);
+
+        assertFalse(timer.due(server, true, interval, 0L, false));
+        assertFalse(timer.due(server, true, interval, 8L * second, false));
+        // Game paused for 10 hours: countdown must not advance or fire.
+        long pauseEnd = 8L * second + TimeUnit.HOURS.toNanos(10L);
+        assertFalse(timer.due(server, true, interval, 8L * second + 1L, true));
+        assertFalse(timer.due(server, true, interval, pauseEnd, true));
+        // Unpaused: 12 seconds still remain.
+        assertFalse(timer.due(server, true, interval, pauseEnd + 11L * second, false));
+        assertFalse(timer.due(server, true, interval, pauseEnd + 12L * second - 1L, false));
+        assertTrue(timer.due(server, true, interval, pauseEnd + 12L * second, false));
+        assertFalse(timer.due(server, true, interval, pauseEnd + 12L * second, false));
+    }
+
+    @Test
+    public void automaticPolicyDoesNotFireScheduledOrWorldLoadWhilePaused() {
+        ClientEventHandler.AutomaticBackupTickPolicy policy =
+            new ClientEventHandler.AutomaticBackupTickPolicy();
+        RecordingRequester requester = new RecordingRequester();
+        Object server = new Object();
+        long interval = TimeUnit.SECONDS.toNanos(15L);
+
+        policy.tick(server, true, true, interval, 0L, false, requester);
+        policy.tick(server, true, true, interval, TimeUnit.HOURS.toNanos(5L), true, requester);
+        assertEquals(0, requester.requests);
+
+        policy.tick(server, true, true, interval,
+            TimeUnit.HOURS.toNanos(5L) + interval - 1L, false, requester);
+        assertEquals(Arrays.asList(BackupTrigger.WORLD_LOAD), requester.triggers);
+
+        policy.tick(server, true, true, interval,
+            TimeUnit.HOURS.toNanos(5L) + interval, false, requester);
+        assertEquals(Arrays.asList(BackupTrigger.WORLD_LOAD, BackupTrigger.SCHEDULED),
+            requester.triggers);
+    }
 }

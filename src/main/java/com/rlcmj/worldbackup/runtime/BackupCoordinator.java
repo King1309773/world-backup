@@ -48,6 +48,7 @@ public final class BackupCoordinator {
     private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final long DEFAULT_TIMEOUT_NANOS = TimeUnit.MINUTES.toNanos(30);
     private static final long DEFAULT_SHUTDOWN_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final int MAX_FINISH_CLEANUP_ATTEMPTS = 3;
 
     private final Runtime runtime;
     private final ExecutorService worker;
@@ -722,8 +723,12 @@ public final class BackupCoordinator {
                 if (backup.snapshot != null) runtime.unfreeze(backup.snapshot);
             } catch (Throwable cleanupFailure) {
                 if (completion.failure == null) completion.failure = cleanupFailure;
-                backup.finishPending.set(true);
-                return;
+                if (backup.finishCleanupAttempts.incrementAndGet() < MAX_FINISH_CLEANUP_ATTEMPTS) {
+                    backup.finishPending.set(true);
+                    return;
+                }
+                LOGGER.error("Backup cleanup failed after {} attempts; releasing coordinator",
+                    MAX_FINISH_CLEANUP_ATTEMPTS, cleanupFailure);
             }
             if (!backup.finished.compareAndSet(false, true)) return;
             if (!completion.timedOut && completion.failure == null && completion.result != null
@@ -790,7 +795,8 @@ public final class BackupCoordinator {
             });
     }
 
-    private void retryDeferredCleanup(ActiveBackup backup, Object snapshot) {
+    private void retryDeferredCleanup(ActiveBackup backup, Object fallbackSnapshot) {
+        Object snapshot = backup.snapshot != null ? backup.snapshot : fallbackSnapshot;
         Throwable lastFailure = null;
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
@@ -1066,6 +1072,7 @@ public final class BackupCoordinator {
         private final AtomicBoolean finished = new AtomicBoolean();
         private final AtomicBoolean finishRunning = new AtomicBoolean();
         private final AtomicBoolean finishPending = new AtomicBoolean();
+        private final AtomicInteger finishCleanupAttempts = new AtomicInteger();
         private volatile Object snapshot;
         private volatile Object context;
         private volatile Object plan;

@@ -88,7 +88,7 @@ public final class ClientEventHandler {
         long interval = TimeUnit.MINUTES.toNanos(
             Math.max(1, WorldBackupConfig.intervalMinutes));
         automaticBackupPolicy.tick(server, worldLoad, scheduled, interval,
-            System.nanoTime(), automaticBackupRequester);
+            System.nanoTime(), minecraft.isGamePaused(), automaticBackupRequester);
     }
 
     @SubscribeEvent
@@ -105,7 +105,7 @@ public final class ClientEventHandler {
     public void onWorldSelectionDraw(GuiScreenEvent.DrawScreenEvent.Pre event) {
         if (!(event.getGui() instanceof GuiWorldSelection)) return;
         GuiWorldSelection screen = (GuiWorldSelection) event.getGui();
-        if (coordinator.isRestoreActive()) {
+        if (coordinator.isBusy()) {
             GuiButton manager = managerButtons.get(screen);
             if (manager != null) manager.enabled = false;
             return;
@@ -118,7 +118,7 @@ public final class ClientEventHandler {
     public void onWorldSelectionAction(GuiScreenEvent.ActionPerformedEvent.Post event) {
         if (!(event.getGui() instanceof GuiWorldSelection)
                 || event.getButton().id != MANAGE_BACKUPS
-                || coordinator.isRestoreActive()) return;
+                || coordinator.isBusy()) return;
         GuiListWorldSelectionEntry entry = selected((GuiWorldSelection) event.getGui());
         if (entry != null) {
             Minecraft.getMinecraft().displayGuiScreen(new GuiBackupManager(event.getGui(),
@@ -176,11 +176,16 @@ public final class ClientEventHandler {
 
     static final class BackupTimer {
         private Object serverIdentity;
-        private long nextScheduledNanos;
+        private long lastTickNanos;
+        private long remainingNanos;
         private long armedIntervalNanos;
         private boolean armed;
 
         boolean due(Object server, boolean enabled, long intervalNanos, long now) {
+            return due(server, enabled, intervalNanos, now, false);
+        }
+
+        boolean due(Object server, boolean enabled, long intervalNanos, long now, boolean paused) {
             if (server == null || !enabled) {
                 serverIdentity = null;
                 armed = false;
@@ -189,12 +194,17 @@ public final class ClientEventHandler {
             if (server != serverIdentity || !armed || intervalNanos != armedIntervalNanos) {
                 serverIdentity = server;
                 armedIntervalNanos = intervalNanos;
-                nextScheduledNanos = now + intervalNanos;
+                remainingNanos = intervalNanos;
+                lastTickNanos = now;
                 armed = true;
                 return false;
             }
-            if (now - nextScheduledNanos < 0L) return false;
-            nextScheduledNanos = now + intervalNanos;
+            long delta = now - lastTickNanos;
+            lastTickNanos = now;
+            if (paused) return false;
+            if (delta > 0L) remainingNanos -= delta;
+            if (remainingNanos > 0L) return false;
+            remainingNanos = intervalNanos;
             return true;
         }
     }
@@ -257,11 +267,18 @@ public final class ClientEventHandler {
 
         void tick(Object server, boolean worldLoadEnabled, boolean scheduledEnabled,
                   long intervalNanos, long now, TickRequester requester) {
+            tick(server, worldLoadEnabled, scheduledEnabled, intervalNanos, now, false, requester);
+        }
+
+        void tick(Object server, boolean worldLoadEnabled, boolean scheduledEnabled,
+                  long intervalNanos, long now, boolean paused, TickRequester requester) {
             if (scheduledTimer.due(scheduledEnabled ? server : null, scheduledEnabled,
-                    intervalNanos, now)) {
+                    intervalNanos, now, paused)) {
                 requester.request(server, BackupTrigger.SCHEDULED);
             }
-            worldLoadPolicy.tick(server, worldLoadEnabled, now, requester);
+            if (!paused) {
+                worldLoadPolicy.tick(server, worldLoadEnabled, now, requester);
+            }
         }
     }
 
