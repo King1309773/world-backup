@@ -1,6 +1,5 @@
 package com.rlcmj.worldbackup.core;
 
-import java.util.Locale;
 import java.util.Objects;
 
 public final class PortablePaths {
@@ -11,16 +10,22 @@ public final class PortablePaths {
     public static String normalizeRelativePath(String path) {
         Objects.requireNonNull(path, "path");
         String portable = path.replace('\\', '/');
-        if (portable.isEmpty() || portable.startsWith("/")
-            || portable.matches("^[A-Za-z]:.*")) {
+        if (portable.isEmpty() || portable.charAt(0) == '/' || hasDrivePrefix(portable)) {
             throw new IllegalArgumentException("Path must be portable and relative: " + path);
         }
 
-        String[] segments = portable.split("/", -1);
-        for (String segment : segments) {
-            validateSegment(segment, path);
+        int start = 0;
+        int length = portable.length();
+        while (true) {
+            int slash = portable.indexOf('/', start);
+            int end = slash < 0 ? length : slash;
+            validateSegment(portable, start, end, path);
+            if (slash < 0) {
+                break;
+            }
+            start = slash + 1;
         }
-        return String.join("/", segments);
+        return portable;
     }
 
     public static String requireSafeBasename(String name) {
@@ -31,27 +36,66 @@ public final class PortablePaths {
         return normalized;
     }
 
-    private static void validateSegment(String segment, String path) {
-        if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
-            throw new IllegalArgumentException("Path contains an unsafe segment: " + path);
+    private static boolean hasDrivePrefix(String portable) {
+        if (portable.length() < 2 || portable.charAt(1) != ':') {
+            return false;
         }
-        if (segment.endsWith(".") || segment.endsWith(" ")) {
-            throw new IllegalArgumentException("Path segment has an unsafe suffix: " + path);
+        char first = portable.charAt(0);
+        return (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z');
+    }
+
+    private static void validateSegment(String portable, int start, int end, String rawPath) {
+        int len = end - start;
+        if (len == 0
+                || (len == 1 && portable.charAt(start) == '.')
+                || (len == 2 && portable.charAt(start) == '.'
+                    && portable.charAt(start + 1) == '.')) {
+            throw new IllegalArgumentException("Path contains an unsafe segment: " + rawPath);
         }
-        for (int index = 0; index < segment.length(); index++) {
-            char value = segment.charAt(index);
+        char last = portable.charAt(end - 1);
+        if (last == '.' || last == ' ') {
+            throw new IllegalArgumentException("Path segment has an unsafe suffix: " + rawPath);
+        }
+        int dot = -1;
+        for (int index = start; index < end; index++) {
+            char value = portable.charAt(index);
             if (Character.isISOControl(value) || WINDOWS_INVALID.indexOf(value) >= 0) {
-                throw new IllegalArgumentException("Path contains an unsafe character: " + path);
+                throw new IllegalArgumentException("Path contains an unsafe character: " + rawPath);
+            }
+            if (value == '.' && dot < 0) {
+                dot = index;
             }
         }
 
-        String upper = segment.toUpperCase(Locale.ROOT);
-        int extension = upper.indexOf('.');
-        String device = extension < 0 ? upper : upper.substring(0, extension);
-        if ("CON".equals(device) || "PRN".equals(device) || "AUX".equals(device)
-            || "NUL".equals(device) || device.matches("COM[1-9]")
-            || device.matches("LPT[1-9]")) {
-            throw new IllegalArgumentException("Path uses a reserved device name: " + path);
+        int deviceEnd = dot < 0 ? end : dot;
+        if (isReservedDevice(portable, start, deviceEnd - start)) {
+            throw new IllegalArgumentException("Path uses a reserved device name: " + rawPath);
         }
+    }
+
+    private static boolean isReservedDevice(String text, int offset, int length) {
+        if (length == 3) {
+            return matches3(text, offset, 'C', 'O', 'N')
+                || matches3(text, offset, 'P', 'R', 'N')
+                || matches3(text, offset, 'A', 'U', 'X')
+                || matches3(text, offset, 'N', 'U', 'L');
+        }
+        if (length == 4) {
+            char digit = text.charAt(offset + 3);
+            return digit >= '1' && digit <= '9'
+                && (matches3(text, offset, 'C', 'O', 'M')
+                    || matches3(text, offset, 'L', 'P', 'T'));
+        }
+        return false;
+    }
+
+    private static boolean matches3(String text, int offset, char c0, char c1, char c2) {
+        return upperAscii(text.charAt(offset)) == c0
+            && upperAscii(text.charAt(offset + 1)) == c1
+            && upperAscii(text.charAt(offset + 2)) == c2;
+    }
+
+    private static char upperAscii(char value) {
+        return value >= 'a' && value <= 'z' ? (char) (value - ('a' - 'A')) : value;
     }
 }

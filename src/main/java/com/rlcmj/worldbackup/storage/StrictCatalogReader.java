@@ -249,7 +249,22 @@ final class StrictCatalogReader {
         return null;
     }
 
-    private static boolean integer(String encoded) { return encoded.matches("-?(0|[1-9][0-9]*)"); }
+    private static boolean integer(String encoded) {
+        if (encoded == null || encoded.isEmpty()) return false;
+        int index = 0;
+        if (encoded.charAt(0) == '-') {
+            if (encoded.length() == 1) return false;
+            index = 1;
+        }
+        char first = encoded.charAt(index);
+        if (first == '0') return index + 1 == encoded.length();
+        if (first < '1' || first > '9') return false;
+        for (int cursor = index + 1; cursor < encoded.length(); cursor++) {
+            char digit = encoded.charAt(cursor);
+            if (digit < '0' || digit > '9') return false;
+        }
+        return true;
+    }
 
     private String label(String label) {
         if (!BackupVersion.isValidLabel(label)) {

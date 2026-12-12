@@ -7,22 +7,36 @@ import java.util.Objects;
 
 public final class SnapshotManifest {
     private LinkedHashMap<String, FileFingerprint> files;
+    private transient volatile boolean shared;
+    private transient Map<String, FileFingerprint> unmodifiableView;
 
     public SnapshotManifest() {
         this.files = new LinkedHashMap<>();
     }
 
     public SnapshotManifest(Map<String, FileFingerprint> files) {
-        this();
-        Objects.requireNonNull(files, "files").forEach(this::put);
+        Objects.requireNonNull(files, "files");
+        this.files = new LinkedHashMap<>(Math.max(16, (int) (files.size() / 0.75f) + 1));
+        files.forEach(this::put);
     }
 
     public SnapshotManifest(SnapshotManifest source) {
-        this(Objects.requireNonNull(source, "source").files);
+        Objects.requireNonNull(source, "source");
+        source.shared = true;
+        this.files = source.files;
+        this.shared = true;
+        this.unmodifiableView = source.unmodifiableView;
     }
 
     public void put(String path, FileFingerprint fingerprint) {
-        files.put(normalizePath(path), Objects.requireNonNull(fingerprint, "fingerprint"));
+        String normalized = normalizePath(path);
+        FileFingerprint checked = Objects.requireNonNull(fingerprint, "fingerprint");
+        if (shared) {
+            this.files = new LinkedHashMap<>(this.files);
+            this.shared = false;
+        }
+        this.unmodifiableView = null;
+        this.files.put(normalized, checked);
     }
 
     public FileFingerprint get(String path) {
@@ -30,7 +44,12 @@ public final class SnapshotManifest {
     }
 
     public Map<String, FileFingerprint> getFiles() {
-        return Collections.unmodifiableMap(files);
+        Map<String, FileFingerprint> view = unmodifiableView;
+        if (view == null) {
+            view = Collections.unmodifiableMap(files);
+            unmodifiableView = view;
+        }
+        return view;
     }
 
     public int size() {

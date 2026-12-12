@@ -9,6 +9,7 @@ import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 public class SnapshotDiffTest {
     @Test
@@ -75,6 +76,25 @@ public class SnapshotDiffTest {
 
         assertThrows(NullPointerException.class, () -> SnapshotDiff.between(null, manifest));
         assertThrows(NullPointerException.class, () -> SnapshotDiff.between(manifest, null));
+    }
+
+    @Test
+    public void copyOnWriteManifestIsolatesMutationsAndTransientFieldsFromJson() {
+        SnapshotManifest original = manifest(file("level.dat", 10L, 20L, "hash1"));
+        SnapshotManifest copy = new SnapshotManifest(original);
+
+        copy.put("region/r.0.0.mca", new FileFingerprint(30L, 40L, "hash2"));
+        original.put("data/villages.dat", new FileFingerprint(50L, 60L, "hash3"));
+
+        assertEquals(2, original.size());
+        assertEquals(null, original.get("region/r.0.0.mca"));
+        assertEquals(2, copy.size());
+        assertEquals(null, copy.get("data/villages.dat"));
+
+        com.google.gson.JsonObject serialized = new com.google.gson.Gson()
+            .toJsonTree(copy).getAsJsonObject();
+        assertEquals(1, serialized.entrySet().size());
+        assertTrue(serialized.has("files"));
     }
 
     private static SnapshotManifest manifest(Entry... entries) {
