@@ -1,4 +1,4 @@
-package com.rlcmj.worldbackup.client;
+package com.rlcmj.worldbackup.storage;
 
 import com.rlcmj.worldbackup.core.BackupException;
 import org.junit.Rule;

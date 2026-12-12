@@ -18,7 +18,6 @@ import com.rlcmj.worldbackup.progress.ProgressSink;
 import com.rlcmj.worldbackup.progress.ProgressSnapshot;
 import com.rlcmj.worldbackup.progress.ProgressStage;
 import com.rlcmj.worldbackup.progress.ProgressUnit;
-import net.minecraft.client.Minecraft;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.text.TextComponentTranslation;
 import org.apache.logging.log4j.LogManager;
@@ -67,8 +66,26 @@ public final class BackupCoordinator {
     private volatile BackupProgress lastBackupProgress;
     private volatile OperationProgress lastRestoreProgress;
 
+    public interface ClientBridge {
+        Path gameDir();
+        void scheduleClient(Runnable command);
+        void sendMessage(String key, Object... arguments);
+
+        ClientBridge HEADLESS = new ClientBridge() {
+            @Override public Path gameDir() {
+                return java.nio.file.Paths.get(".").toAbsolutePath().normalize();
+            }
+            @Override public void scheduleClient(Runnable command) { command.run(); }
+            @Override public void sendMessage(String key, Object... arguments) { }
+        };
+    }
+
     public BackupCoordinator() {
-        this(new MinecraftRuntime(), newDaemonExecutor("World Backup Worker"),
+        this(ClientBridge.HEADLESS);
+    }
+
+    public BackupCoordinator(ClientBridge clientBridge) {
+        this(new MinecraftRuntime(clientBridge), newDaemonExecutor("World Backup Worker"),
             new ScheduledWatchdog(), System::nanoTime, DEFAULT_TIMEOUT_NANOS,
             DEFAULT_SHUTDOWN_WAIT_NANOS);
     }
@@ -86,6 +103,10 @@ public final class BackupCoordinator {
 
     public boolean request(MinecraftServer server, BackupTrigger trigger) {
         return request((Object) server, trigger);
+    }
+
+    public boolean requestSilently(MinecraftServer server, BackupTrigger trigger) {
+        return requestSilently((Object) server, trigger);
     }
 
     boolean request(Object server, BackupTrigger trigger) {
@@ -437,6 +458,10 @@ public final class BackupCoordinator {
 
     boolean isActive() {
         return active.get() != null;
+    }
+
+    public void retryPending(MinecraftServer server) {
+        retryPending((Object) server);
     }
 
     void retryPending(Object server) {
@@ -1196,9 +1221,14 @@ public final class BackupCoordinator {
     }
 
     private static final class MinecraftRuntime implements Runtime {
-        private final WorldSnapshotController snapshots = new WorldSnapshotController(
-            Minecraft.getMinecraft().gameDir.toPath());
+        private final ClientBridge clientBridge;
+        private final WorldSnapshotController snapshots;
         private final BackupRepository repository = new BackupRepository();
+
+        private MinecraftRuntime(ClientBridge clientBridge) {
+            this.clientBridge = Objects.requireNonNull(clientBridge, "clientBridge");
+            this.snapshots = new WorldSnapshotController(clientBridge.gameDir());
+        }
 
         @Override public boolean normalBackupsEnabled(Object server) {
             return WorldBackupConfig.enabled;
@@ -1217,7 +1247,7 @@ public final class BackupCoordinator {
             }
             Path sourceWorld = minecraftServer.worlds[0].getSaveHandler()
                 .getWorldDirectory().toPath().toAbsolutePath().normalize();
-            Path game = Minecraft.getMinecraft().gameDir.toPath();
+            Path game = clientBridge.gameDir();
             ConfigSnapshot config = ConfigSnapshot.capture(game, sourceWorld);
             String worldId = sourceWorld.getFileName().toString();
             Path repositoryPath = config.getBackupRoot().resolve(worldId);
@@ -1342,10 +1372,10 @@ public final class BackupCoordinator {
             ((MinecraftServer) server).addScheduledTask(command);
         }
         @Override public void scheduleClient(Runnable command) {
-            Minecraft.getMinecraft().addScheduledTask(command);
+            clientBridge.scheduleClient(command);
         }
         @Override public void message(String key, Object... arguments) {
-            ClientMessages.send(key, arguments);
+            clientBridge.sendMessage(key, arguments);
         }
     }
 }

@@ -1,6 +1,5 @@
 package com.rlcmj.worldbackup.client;
 
-import com.rlcmj.worldbackup.WorldBackup;
 import com.rlcmj.worldbackup.config.BackupProgressPosition;
 import com.rlcmj.worldbackup.config.BackupProgressStyle;
 import com.rlcmj.worldbackup.progress.ProgressSnapshot;
@@ -11,6 +10,8 @@ import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.resources.I18n;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL14;
@@ -21,6 +22,7 @@ import java.nio.FloatBuffer;
 /** Shared by the in-world HUD, manager loading and restore confirmation. */
 @SideOnly(Side.CLIENT)
 public final class ProgressRenderer {
+    private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final long DIAGNOSTIC_INTERVAL_NANOS = 30000000000L;
     private static final ThreadLocal<FloatBuffer> COLOR_BUFFER =
         ThreadLocal.withInitial(() -> BufferUtils.createFloatBuffer(4));
@@ -153,7 +155,7 @@ public final class ProgressRenderer {
         diagnosticWritten = true;
         lastDiagnosticNanos = now;
         try {
-            WorldBackup.LOGGER.warn("Unable to draw operation progress", failure);
+            LOGGER.warn("Unable to draw operation progress", failure);
         } catch (RuntimeException ignored) {
             // A diagnostic cannot make display telemetry affect the operation.
         }

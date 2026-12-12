@@ -1,7 +1,9 @@
 package com.rlcmj.worldbackup;
 
+import com.rlcmj.worldbackup.client.ClientEventHandler;
+import com.rlcmj.worldbackup.client.ClientMessages;
 import com.rlcmj.worldbackup.runtime.BackupCoordinator;
-import com.rlcmj.worldbackup.runtime.ClientEventHandler;
+import net.minecraft.client.Minecraft;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.config.Config;
 import net.minecraftforge.common.config.ConfigManager;
@@ -27,7 +29,26 @@ public final class WorldBackup {
     public static final String NAME = "World Backup";
     public static final String VERSION = "1.5.0";
     public static final Logger LOGGER = LogManager.getLogger(NAME);
-    private final BackupCoordinator backupCoordinator = new BackupCoordinator();
+    private final BackupCoordinator backupCoordinator = new BackupCoordinator(clientBridge());
+
+    private static BackupCoordinator.ClientBridge clientBridge() {
+        return new BackupCoordinator.ClientBridge() {
+            @Override
+            public java.nio.file.Path gameDir() {
+                return Minecraft.getMinecraft().gameDir.toPath();
+            }
+
+            @Override
+            public void scheduleClient(Runnable command) {
+                Minecraft.getMinecraft().addScheduledTask(command);
+            }
+
+            @Override
+            public void sendMessage(String key, Object... arguments) {
+                ClientMessages.send(key, arguments);
+            }
+        };
+    }
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {

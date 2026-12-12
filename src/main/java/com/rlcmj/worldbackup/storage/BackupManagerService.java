@@ -1,13 +1,10 @@
-package com.rlcmj.worldbackup.client;
+package com.rlcmj.worldbackup.storage;
 
 import com.rlcmj.worldbackup.core.BackupCatalog;
 import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.PortablePaths;
-import com.rlcmj.worldbackup.storage.BackupRepository;
-import com.rlcmj.worldbackup.storage.CatalogStore;
-import com.rlcmj.worldbackup.storage.RetentionPlanner;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -47,14 +44,14 @@ public final class BackupManagerService {
         return catalog;
     }
 
-    CatalogStore.StampedCatalog loadStamped(Path repository, String expectedWorldId,
+    public CatalogStore.StampedCatalog loadStamped(Path repository, String expectedWorldId,
             BackupCancellation cancellation) throws BackupException {
         CatalogStore.StampedCatalog stamped = catalogs.loadStamped(requireRepository(repository), cancellation);
         validateIdentity(stamped.getCatalog(), expectedWorldId);
         return stamped;
     }
 
-    boolean matchesStamp(Path repository, CatalogStore.StampedCatalog stamped,
+    public boolean matchesStamp(Path repository, CatalogStore.StampedCatalog stamped,
             BackupCancellation cancellation) throws BackupException {
         return catalogs.matchesStamp(requireRepository(repository), stamped, cancellation);
     }

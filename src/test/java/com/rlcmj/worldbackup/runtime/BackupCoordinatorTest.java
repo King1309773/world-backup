@@ -1,5 +1,6 @@
 package com.rlcmj.worldbackup.runtime;
 
+import com.rlcmj.worldbackup.client.ClientEventHandler;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupMode;

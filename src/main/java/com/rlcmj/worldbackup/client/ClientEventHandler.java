@@ -1,17 +1,16 @@
-package com.rlcmj.worldbackup.runtime;
+package com.rlcmj.worldbackup.client;
 
 import com.rlcmj.worldbackup.config.WorldBackupConfig;
-import com.rlcmj.worldbackup.client.GuiBackupManager;
-import com.rlcmj.worldbackup.client.ProgressDisplayModel;
-import com.rlcmj.worldbackup.client.ProgressRenderer;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.progress.ProgressSnapshot;
+import com.rlcmj.worldbackup.runtime.BackupCoordinator;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiListWorldSelectionEntry;
 import net.minecraft.client.gui.GuiWorldSelection;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.integrated.IntegratedServer;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
 import net.minecraftforge.client.event.GuiScreenEvent;
@@ -44,12 +43,12 @@ public final class ClientEventHandler {
             }
 
             @Override public boolean request(Object server, BackupTrigger trigger) {
-                return coordinator.request(server, trigger);
+                return coordinator.request((MinecraftServer) server, trigger);
             }
 
             @Override public boolean tryRequestSilently(Object server,
                                                         BackupTrigger trigger) {
-                return coordinator.requestSilently(server, trigger);
+                return coordinator.requestSilently((MinecraftServer) server, trigger);
             }
         };
         ClientRegistry.registerKeyBinding(manualBackup);
@@ -237,20 +236,20 @@ public final class ClientEventHandler {
         }
     }
 
-    interface BusyRequester {
+    public interface BusyRequester {
         boolean isBusy();
         boolean tryRequestSilently(Object server, BackupTrigger trigger);
     }
 
-    interface TickRequester extends BusyRequester {
+    public interface TickRequester extends BusyRequester {
         boolean request(Object server, BackupTrigger trigger);
     }
 
-    static final class WorldLoadTickPolicy {
+    public static final class WorldLoadTickPolicy {
         private final WorldLoadTimer timer = new WorldLoadTimer();
 
-        boolean tick(Object server, boolean enabled, long now,
-                     BusyRequester requester) {
+        public boolean tick(Object server, boolean enabled, long now,
+                            BusyRequester requester) {
             if (!timer.due(enabled ? server : null, enabled, now)
                     || requester.isBusy()) return false;
             if (!requester.tryRequestSilently(server, BackupTrigger.WORLD_LOAD)) {

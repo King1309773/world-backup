@@ -2,6 +2,7 @@ package com.rlcmj.worldbackup.client;
 
 import com.rlcmj.worldbackup.core.*;
 import com.rlcmj.worldbackup.progress.*;
+import com.rlcmj.worldbackup.storage.BackupManagerService;
 import com.rlcmj.worldbackup.storage.BackupRestorer;
 import com.rlcmj.worldbackup.storage.CatalogStore;
 import com.rlcmj.worldbackup.storage.RepositoryLocks;

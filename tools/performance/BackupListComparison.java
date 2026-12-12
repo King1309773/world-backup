@@ -10,6 +10,7 @@ import com.rlcmj.worldbackup.core.FileFingerprint;
 import com.rlcmj.worldbackup.core.SnapshotManifest;
 import com.rlcmj.worldbackup.storage.ArchiveStore;
 import com.rlcmj.worldbackup.storage.BackupListReaderProbe;
+import com.rlcmj.worldbackup.storage.BackupManagerService;
 import com.rlcmj.worldbackup.storage.BackupRestorer;
 import com.rlcmj.worldbackup.storage.CatalogStore;
 import com.rlcmj.worldbackup.storage.SnapshotDiff;

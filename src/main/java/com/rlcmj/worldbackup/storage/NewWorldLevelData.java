@@ -27,47 +27,35 @@ final class NewWorldLevelData {
     static final String BACKUP_FILE = "level.dat_old";
     private static final long MAX_NBT_BYTES = 64L * 1024L * 1024L;
 
+    interface LevelDataCodec {
+        byte[] renameLevelName(InputStream compressedLevelDat, String displayName, long maxBytes)
+            throws IOException;
+    }
+
+    private static final LevelDataCodec MINECRAFT_NBT_CODEC = NewWorldLevelData::renameMinecraftNbt;
+
     private NewWorldLevelData() { }
 
     static FileFingerprint rename(Path world, String displayName) throws BackupException {
+        return rename(world, displayName, MINECRAFT_NBT_CODEC);
+    }
+
+    static FileFingerprint rename(Path world, String displayName, LevelDataCodec codec)
+            throws BackupException {
         Path level = world.resolve(FILE);
-        NBTTagCompound root;
+        byte[] compressedBytes;
         try {
             if (Files.size(level) > MAX_NBT_BYTES) {
                 throw new IOException("Compressed level.dat exceeds size limit");
             }
-            NBTSizeTracker tracker = new NBTSizeTracker(MAX_NBT_BYTES) {
-                @Override
-                public void read(long bits) {
-                    if (bits < 0L) {
-                        throw new RuntimeException("NBT size counter overflow");
-                    }
-                    super.read(bits);
-                }
-            };
-            try (InputStream compressed = Files.newInputStream(level, LinkOption.NOFOLLOW_LINKS);
-                 InputStream bounded = new BoundedInputStream(new GZIPInputStream(compressed),
-                     MAX_NBT_BYTES);
-                 DataInputStream input = new DataInputStream(new BufferedInputStream(bounded))) {
-                root = CompressedStreamTools.read(input, tracker);
+            try (InputStream compressed = Files.newInputStream(level, LinkOption.NOFOLLOW_LINKS)) {
+                compressedBytes = codec.renameLevelName(compressed, displayName, MAX_NBT_BYTES);
             }
-            if (!root.hasKey("Data", Constants.NBT.TAG_COMPOUND)) {
-                throw new IOException("Missing level.dat Data compound");
-            }
-            NBTTagCompound data = root.getCompoundTag("Data");
-            int saveVersion = data.getInteger("version");
-            if (saveVersion != 19132 && saveVersion != 19133) {
-                throw new IOException("Unsupported Minecraft save version");
-            }
-            data.setString("LevelName", displayName);
         } catch (IOException | RuntimeException | OutOfMemoryError failure) {
             throw new BackupException("worldbackup.error.new_world_level_data", failure);
         }
         Path update = null;
         try {
-            ByteArrayOutputStream encoded = new ByteArrayOutputStream(4096);
-            CompressedStreamTools.writeCompressed(root, encoded);
-            byte[] compressedBytes = encoded.toByteArray();
             DiskSpaceCheck.require("restore", world, compressedBytes.length);
             update = Files.createTempFile(world, "worldbackup-level-", ".dat");
             try (OutputStream output = Files.newOutputStream(update, LinkOption.NOFOLLOW_LINKS)) {
@@ -91,6 +79,37 @@ final class NewWorldLevelData {
                 }
             }
         }
+    }
+
+    private static byte[] renameMinecraftNbt(InputStream compressed, String displayName,
+            long maxBytes) throws IOException {
+        NBTSizeTracker tracker = new NBTSizeTracker(maxBytes) {
+            @Override
+            public void read(long bits) {
+                if (bits < 0L) {
+                    throw new RuntimeException("NBT size counter overflow");
+                }
+                super.read(bits);
+            }
+        };
+        NBTTagCompound root;
+        try (InputStream bounded = new BoundedInputStream(new GZIPInputStream(compressed),
+                 maxBytes);
+             DataInputStream input = new DataInputStream(new BufferedInputStream(bounded))) {
+            root = CompressedStreamTools.read(input, tracker);
+        }
+        if (!root.hasKey("Data", Constants.NBT.TAG_COMPOUND)) {
+            throw new IOException("Missing level.dat Data compound");
+        }
+        NBTTagCompound data = root.getCompoundTag("Data");
+        int saveVersion = data.getInteger("version");
+        if (saveVersion != 19132 && saveVersion != 19133) {
+            throw new IOException("Unsupported Minecraft save version");
+        }
+        data.setString("LevelName", displayName);
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream(4096);
+        CompressedStreamTools.writeCompressed(root, encoded);
+        return encoded.toByteArray();
     }
 
     private static final class BoundedInputStream extends InputStream {

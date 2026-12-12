@@ -1,4 +1,4 @@
-package com.rlcmj.worldbackup.runtime;
+package com.rlcmj.worldbackup.client;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.text.TextComponentTranslation;

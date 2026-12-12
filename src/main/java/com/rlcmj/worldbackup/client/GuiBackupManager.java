@@ -1,10 +1,12 @@
 package com.rlcmj.worldbackup.client;
 
-import com.rlcmj.worldbackup.WorldBackup;
 import com.rlcmj.worldbackup.config.ConfigSnapshot;
 import com.rlcmj.worldbackup.core.BackupCatalog;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.runtime.BackupCoordinator;
+import com.rlcmj.worldbackup.storage.BackupManagerService;
+import com.rlcmj.worldbackup.storage.RestoreStagingStore;
+import com.rlcmj.worldbackup.storage.SafetyCopyStore;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.GuiYesNo;
@@ -13,6 +15,8 @@ import net.minecraft.client.resources.I18n;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -26,6 +30,7 @@ import java.util.concurrent.Executors;
 
 @SideOnly(Side.CLIENT)
 public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallback {
+    private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final int RESTORE = 1;
     private static final int DELETE = 2;
     private static final int SAFETY = 3;
@@ -469,7 +474,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         restoreAdvice = BackupErrorFormatter.adviceKey(errorKey(failure));
         Object recoveryPath = "worldbackup.error.restore_rollback".equals(errorKey(failure))
             && arguments.length > 0 ? arguments[0] : "<not confirmed>";
-        WorldBackup.LOGGER.error("World restore failed; verified recovery path: {}",
+        LOGGER.error("World restore failed; verified recovery path: {}",
             recoveryPath, failure);
         status.completed("worldbackup.message.restore_failure",
             new Object[] { BackupErrorFormatter.format(failure,
