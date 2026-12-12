@@ -617,20 +617,22 @@ public final class BackupRepository {
         Set<String> visited = new HashSet<>();
         BackupVersion current = latest;
         while (current != null && visited.add(current.getId())) {
-            try {
-                SnapshotManifest archived = archiveStore.readDescription(
-                    resolveArchive(repository, current.getArchiveName()), cancellation,
-                    ArchiveStore.PayloadObserver.NONE, backgroundIo).getSnapshot();
-                if (!archived.equals(current.getManifest())) {
+            if (current != latest) {
+                try {
+                    SnapshotManifest archived = archiveStore.readDescription(
+                        resolveArchive(repository, current.getArchiveName()), cancellation,
+                        ArchiveStore.PayloadObserver.NONE, backgroundIo).getSnapshot();
+                    if (!archived.equals(current.getManifest())) {
+                        return ChainState.incompatible();
+                    }
+                } catch (BackupException failure) {
+                    checkCancellation(cancellation);
+                    if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) throw failure;
+                    return ChainState.incompatible();
+                } catch (RuntimeException failure) {
+                    checkCancellation(cancellation);
                     return ChainState.incompatible();
                 }
-            } catch (BackupException failure) {
-                checkCancellation(cancellation);
-                if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) throw failure;
-                return ChainState.incompatible();
-            } catch (RuntimeException failure) {
-                checkCancellation(cancellation);
-                return ChainState.incompatible();
             }
             if (current.getMode() == BackupMode.FULL) {
                 return new ChainState(true, deltas, current.getId());

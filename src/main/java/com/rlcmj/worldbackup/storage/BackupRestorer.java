@@ -915,12 +915,19 @@ public final class BackupRestorer {
     private static java.nio.file.FileVisitor<Path> strictVerificationVisitor(
             Path root, Map<String, FileFingerprint> actual,
             Set<String> actualDirectories, ProgressStep progress, ArchiveStore.PayloadObserver observer) {
+        final byte[] buffer = new byte[8192];
+        final MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 is unavailable", unavailable);
+        }
         return new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path directory,
                                                      BasicFileAttributes attributes)
                     throws IOException {
-                requireStrictNode(root, directory, attributes, true);
+                requireStrictDirectory(root, directory);
                 if (!directory.equals(root)) {
                     actualDirectories.add(PortablePaths.normalizeRelativePath(
                         root.relativize(directory).toString()));
@@ -933,11 +940,11 @@ public final class BackupRestorer {
                     throws IOException {
                 String relative = PortablePaths.normalizeRelativePath(
                     root.relativize(file).toString());
-                BasicFileAttributes stable = requireStrictNode(root, file, attributes, false);
+                requireStrictRegularFile(root, file, attributes);
                 if (SESSION_LOCK.equals(relative)) {
                     return FileVisitResult.CONTINUE;
                 }
-                actual.put(relative, fingerprintStrict(file, stable, progress, observer));
+                actual.put(relative, fingerprintStrict(file, attributes, buffer, digest, progress, observer));
                 observer.fileRead();
                 return FileVisitResult.CONTINUE;
             }
@@ -954,26 +961,29 @@ public final class BackupRestorer {
                 if (failure != null) {
                     throw failure;
                 }
+                requireStrictDirectory(root, directory);
                 return FileVisitResult.CONTINUE;
             }
         };
     }
 
-    private static BasicFileAttributes requireStrictNode(Path root, Path node,
-                                                          BasicFileAttributes observed,
-                                                          boolean directory)
-            throws IOException {
-        BasicFileAttributes current = Files.readAttributes(node, BasicFileAttributes.class,
+    private static void requireStrictDirectory(Path root, Path directory) throws IOException {
+        BasicFileAttributes current = Files.readAttributes(directory, BasicFileAttributes.class,
             LinkOption.NOFOLLOW_LINKS);
-        Path absolute = node.toAbsolutePath().normalize();
-        boolean rightType = directory ? current.isDirectory() : current.isRegularFile();
-        if (!rightType || current.isSymbolicLink() || current.isOther()
-                || Files.isSymbolicLink(node) || isWindowsReparsePoint(node)
-                || !directory && !sameFileState(observed, current)
+        Path absolute = directory.toAbsolutePath().normalize();
+        if (!current.isDirectory() || current.isSymbolicLink() || current.isOther()
                 || !absolute.equals(absolute.toRealPath()) || !absolute.startsWith(root)) {
-            throw new IOException("Unsafe restored node: " + node);
+            throw new IOException("Unsafe restored node: " + directory);
         }
-        return current;
+    }
+
+    private static void requireStrictRegularFile(Path root, Path file, BasicFileAttributes observed)
+            throws IOException {
+        Path absolute = file.toAbsolutePath().normalize();
+        if (!observed.isRegularFile() || observed.isSymbolicLink() || observed.isOther()
+                || !absolute.startsWith(root)) {
+            throw new IOException("Unsafe restored node: " + file);
+        }
     }
 
     private static boolean isWindowsReparsePoint(Path node) throws IOException {
@@ -988,18 +998,14 @@ public final class BackupRestorer {
     }
 
     private static FileFingerprint fingerprintStrict(Path file, BasicFileAttributes before,
+                                                     byte[] buffer, MessageDigest digest,
                                                      ProgressStep progress, ArchiveStore.PayloadObserver observer)
             throws IOException {
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException unavailable) {
-            throw new IOException("SHA-256 is unavailable", unavailable);
-        }
+        digest.reset();
         long size = 0L;
-        byte[] buffer = new byte[8192];
-        try (InputStream input = Files.newInputStream(file, StandardOpenOption.READ,
-                LinkOption.NOFOLLOW_LINKS)) {
+        try (InputStream raw = Files.newInputStream(file, StandardOpenOption.READ,
+                LinkOption.NOFOLLOW_LINKS);
+             InputStream input = new java.io.BufferedInputStream(raw, 65536)) {
             int count;
             while ((count = input.read(buffer)) != -1) {
                 digest.update(buffer, 0, count);
@@ -1010,7 +1016,8 @@ public final class BackupRestorer {
         }
         BasicFileAttributes after = Files.readAttributes(file, BasicFileAttributes.class,
             LinkOption.NOFOLLOW_LINKS);
-        if (!sameFileState(before, after) || size != before.size()) {
+        if (!after.isRegularFile() || after.isSymbolicLink() || after.isOther()
+                || !sameFileState(before, after) || size != before.size()) {
             throw new IOException("Restored file changed during verification: " + file);
         }
         return new FileFingerprint(size, after.lastModifiedTime().toMillis(),

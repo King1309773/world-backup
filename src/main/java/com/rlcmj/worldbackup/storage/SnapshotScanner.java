@@ -90,6 +90,13 @@ public final class SnapshotScanner {
                                       BackupCancellation cancellation,
                                       Map<String, FileFingerprint> files, ProgressStep progress,
                                       BackgroundIoLimiter backgroundIo) {
+        final byte[] sharedBuffer = new byte[HASH_BUFFER_SIZE];
+        final MessageDigest sharedDigest;
+        try {
+            sharedDigest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 is unavailable", unavailable);
+        }
         return new FileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path directory,
@@ -167,10 +174,14 @@ public final class SnapshotScanner {
                 if (oldFingerprint != null && oldFingerprint.getSize() == size
                         && oldFingerprint.getModifiedTimeMillis() == modifiedTimeMillis) {
                     sha256 = oldFingerprint.getSha256();
+                    contentState.verify(contentPath);
+                } else if (hasher instanceof StreamingFileHasher) {
+                    sha256 = ((StreamingFileHasher) hasher).hashReusable(contentPath, contentState,
+                        cancellation, progress, backgroundIo, sharedBuffer, sharedDigest);
                 } else {
                     sha256 = hasher.hash(contentPath, contentState, cancellation, progress, backgroundIo);
+                    contentState.verify(contentPath);
                 }
-                contentState.verify(contentPath);
                 if (refreshedAttributes.isSymbolicLink()) {
                     verifyLinkStillResolvesInside(file, contentPath, resolvedRoot, relativePath);
                 }
@@ -247,53 +258,69 @@ public final class SnapshotScanner {
 
     static FileHasher streamingHasher(InputStreamFactory streams) {
         Objects.requireNonNull(streams, "streams");
-        return new FileHasher() {
-            @Override public String hash(Path path, FileState expectedState,
-                                         BackupCancellation cancellation) throws IOException {
-                return hash(path, expectedState, cancellation, ProgressStep.NONE);
-            }
-            @Override public String hash(Path path, FileState expectedState,
-                                         BackupCancellation cancellation, ProgressStep progress)
-                    throws IOException {
-                return hash(path, expectedState, cancellation, progress, BackgroundIoLimiter.unlimited());
-            }
-            @Override public String hash(Path path, FileState expectedState,
-                    BackupCancellation cancellation, ProgressStep progress,
-                    BackgroundIoLimiter backgroundIo) throws IOException {
-                MessageDigest digest;
-                try {
-                    digest = MessageDigest.getInstance("SHA-256");
-                } catch (NoSuchAlgorithmException unavailable) {
-                    throw new IOException("SHA-256 is unavailable", unavailable);
-                }
+        return new StreamingFileHasher(streams);
+    }
 
-                byte[] buffer = new byte[HASH_BUFFER_SIZE];
-                expectedState.verify(path);
-                InputStream opened;
-                try {
-                    opened = streams.open(path);
-                } catch (IOException failure) {
-                    throw expectedState.classifyOpenFailure(path, failure);
-                }
-                try (InputStream input = opened) {
-                    expectedState.verify(path);
-                    while (true) {
-                        cancellation.check();
-                        int count = input.read(buffer);
-                        if (count < 0) {
-                            break;
-                        }
-                        if (count > 0) {
-                            backgroundIo.acquire(count, cancellation);
-                            digest.update(buffer, 0, count);
-                            progress.advance(count);
-                        }
-                    }
-                    expectedState.verify(path);
-                }
-                return ArchiveStore.lowercaseHex(digest.digest());
+    private static final class StreamingFileHasher implements FileHasher {
+        private final InputStreamFactory streams;
+
+        private StreamingFileHasher(InputStreamFactory streams) {
+            this.streams = streams;
+        }
+
+        @Override public String hash(Path path, FileState expectedState,
+                                     BackupCancellation cancellation) throws IOException {
+            return hash(path, expectedState, cancellation, ProgressStep.NONE);
+        }
+
+        @Override public String hash(Path path, FileState expectedState,
+                                     BackupCancellation cancellation, ProgressStep progress)
+                throws IOException {
+            return hash(path, expectedState, cancellation, progress, BackgroundIoLimiter.unlimited());
+        }
+
+        @Override public String hash(Path path, FileState expectedState,
+                BackupCancellation cancellation, ProgressStep progress,
+                BackgroundIoLimiter backgroundIo) throws IOException {
+            MessageDigest digest;
+            try {
+                digest = MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException unavailable) {
+                throw new IOException("SHA-256 is unavailable", unavailable);
             }
-        };
+            return hashReusable(path, expectedState, cancellation, progress, backgroundIo,
+                new byte[HASH_BUFFER_SIZE], digest);
+        }
+
+        private String hashReusable(Path path, FileState expectedState,
+                BackupCancellation cancellation, ProgressStep progress,
+                BackgroundIoLimiter backgroundIo, byte[] buffer, MessageDigest digest)
+                throws IOException {
+            digest.reset();
+            InputStream opened;
+            try {
+                opened = streams.open(path);
+            } catch (IOException failure) {
+                throw expectedState.classifyOpenFailure(path, failure);
+            }
+            try (InputStream input = opened) {
+                expectedState.verify(path);
+                while (true) {
+                    cancellation.check();
+                    int count = input.read(buffer);
+                    if (count < 0) {
+                        break;
+                    }
+                    if (count > 0) {
+                        backgroundIo.acquire(count, cancellation);
+                        digest.update(buffer, 0, count);
+                        progress.advance(count);
+                    }
+                }
+                expectedState.verify(path);
+            }
+            return ArchiveStore.lowercaseHex(digest.digest());
+        }
     }
 
     static InputStreamFactory noFollowInputStreamFactory() {
@@ -342,21 +369,14 @@ public final class SnapshotScanner {
 
         private static FileState capture(Path path, Path resolvedRoot,
                                          String relativePath) throws IOException {
-            Path beforeRealPath = resolveInsideWorld(path, resolvedRoot, relativePath);
-            BasicFileAttributes before = Files.readAttributes(path,
+            Path realPath = resolveInsideWorld(path, resolvedRoot, relativePath);
+            BasicFileAttributes attributes = Files.readAttributes(path,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            requireLinkTargetInsideWorld(path, before, resolvedRoot, relativePath);
-            if (!before.isRegularFile()) {
+            requireLinkTargetInsideWorld(path, attributes, resolvedRoot, relativePath);
+            if (!attributes.isRegularFile()) {
                 throw new IOException("Hash target is not a regular file: " + path);
             }
-            Path afterRealPath = resolveInsideWorld(path, resolvedRoot, relativePath);
-            BasicFileAttributes after = Files.readAttributes(path,
-                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            requireLinkTargetInsideWorld(path, after, resolvedRoot, relativePath);
-            if (!beforeRealPath.equals(afterRealPath) || !sameObservedFile(before, after)) {
-                throw new IOException("File changed while inspecting: " + path);
-            }
-            return new FileState(afterRealPath, after, resolvedRoot, relativePath);
+            return new FileState(realPath, attributes, resolvedRoot, relativePath);
         }
 
         private void verify(Path path) throws IOException {

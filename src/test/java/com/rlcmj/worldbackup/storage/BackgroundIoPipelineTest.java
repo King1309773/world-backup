@@ -179,8 +179,8 @@ public class BackgroundIoPipelineTest {
         Budget delta = new Budget();
         legacy(BackupMode.INCREMENTAL, BackupTrigger.MANUAL, delta);
         long archive = Files.size(repo.resolve(versions().get(1).getArchiveName()));
-        // Parent is read twice in the legacy parent/chain checks; unchanged scan reuses hash.
-        assertCharged(delta, 2L * SIZE + archive);
+        // Parent is validated once in findParent and reused by inspectChain; unchanged scan reuses hash.
+        assertCharged(delta, SIZE + archive);
         Budget exit = new Budget();
         exit.onWait = () -> { throw new AssertionError("EXIT spent background budget"); };
         legacy(BackupMode.FULL, BackupTrigger.EXIT, exit);

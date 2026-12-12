@@ -299,9 +299,12 @@ public final class ArchiveStore {
         try (ValidatedArchive validated = openValidatedArchive(archive, null, safeObserver)) {
             Path targetRoot = createUnsymbolicTargetRoot(target);
             byte[] buffer = new byte[BUFFER_SIZE];
+            MessageDigest digest = sha256();
+            Set<Path> createdParents = new HashSet<>();
             for (DataEntry dataEntry : validated.dataEntries) {
                 extractEntry(validated.zip, dataEntry, targetRoot,
-                    validated.metadata.snapshot.get(dataEntry.relative), safeObserver, null, buffer);
+                    validated.metadata.snapshot.get(dataEntry.relative), safeObserver, null, buffer,
+                    digest, createdParents);
             }
         } catch (BackupException failure) {
             throw failure;
@@ -342,11 +345,13 @@ public final class ArchiveStore {
                 }
                 requireTargetIdentity(targetRoot, targetIdentity);
                 byte[] buffer = new byte[BUFFER_SIZE];
+                MessageDigest digest = sha256();
+                Set<Path> createdParents = new HashSet<>();
                 for (DataEntry entry : validated.dataEntries) {
                     FileFingerprint expected = wanted.get(entry.relative);
                     if (expected != null) {
                         extractEntry(validated.zip, entry, targetRoot, expected, safeObserver,
-                            targetIdentity, buffer);
+                            targetIdentity, buffer, digest, createdParents);
                     }
                 }
                 requireTargetIdentity(targetRoot, targetIdentity);
@@ -369,15 +374,17 @@ public final class ArchiveStore {
              ZipOutputStream zip = new ZipOutputStream(buffered, StandardCharsets.UTF_8)) {
             zip.setLevel(profile.getLevel());
             byte[] buffer = new byte[BUFFER_SIZE];
+            MessageDigest digest = sha256();
             for (String relative : included) {
                 cancellation.check();
                 SourceState state = SourceState.capture(worldRoot, relative);
                 ZipEntry entry = deterministicEntry(DATA_PREFIX + relative);
                 zip.putNextEntry(entry);
-                MessageDigest digest = sha256();
+                digest.reset();
                 long copied = 0L;
-                try (InputStream input = Files.newInputStream(state.path,
-                        StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+                try (InputStream raw = Files.newInputStream(state.path,
+                        StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+                     InputStream input = new java.io.BufferedInputStream(raw, ZIP_WRITE_BUFFER_SIZE)) {
                     int count;
                     while ((count = input.read(buffer)) != -1) {
                         cancellation.check();
@@ -677,6 +684,8 @@ public final class ArchiveStore {
         try {
             zip = new ZipFile(archive.toFile(), StandardCharsets.UTF_8);
             observer.archiveOpened();
+            CRC32 crc = new CRC32();
+            MessageDigest digest = sha256();
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 if (cancellation != null) {
@@ -688,7 +697,7 @@ public final class ArchiveStore {
                         || !portableNames.add(name.toLowerCase(Locale.ROOT))) {
                     throw corruptArchive(null);
                 }
-                CRC32 crc = new CRC32();
+                crc.reset();
                 long uncompressedSize;
                 try (InputStream input = new CheckedInputStream(
                         zip.getInputStream(entry), crc)) {
@@ -705,8 +714,9 @@ public final class ArchiveStore {
                         if (relative.isEmpty()) {
                             throw corruptArchive(null);
                         }
+                        digest.reset();
                         PayloadFingerprint payload = fingerprint(observeReads(input, observer),
-                            buffer, cancellation, backgroundIo);
+                            buffer, digest, cancellation, backgroundIo);
                         observer.fileRead();
                         uncompressedSize = payload.size;
                         payloads.put(relative, payload);
@@ -759,7 +769,12 @@ public final class ArchiveStore {
 
     private static PayloadFingerprint fingerprint(InputStream input, byte[] buffer,
             BackupCancellation cancellation, BackgroundIoLimiter backgroundIo) throws IOException {
-        MessageDigest digest = sha256();
+        return fingerprint(input, buffer, sha256(), cancellation, backgroundIo);
+    }
+
+    private static PayloadFingerprint fingerprint(InputStream input, byte[] buffer,
+            MessageDigest digest, BackupCancellation cancellation,
+            BackgroundIoLimiter backgroundIo) throws IOException {
         long size = 0L;
         while (true) {
             if (cancellation != null) {
@@ -820,24 +835,25 @@ public final class ArchiveStore {
 
     private static void extractEntry(ZipFile zip, DataEntry dataEntry, Path targetRoot,
             FileFingerprint expected, PayloadObserver observer, BasicFileAttributes targetIdentity,
-            byte[] buffer)
+            byte[] buffer, MessageDigest digest, Set<Path> createdParents)
             throws IOException, BackupException {
         if (expected == null) {
             throw corruptArchive(null);
         }
-        requireTargetIdentity(targetRoot, targetIdentity);
-        Path destination = prepareDestination(targetRoot, dataEntry.relative);
+        requireTargetMetadata(targetRoot, targetIdentity);
+        Path destination = ensureDestinationPrepared(targetRoot, dataEntry.relative, createdParents);
         // Keep payload writes directly below the verified root. A nested parent that is
         // concurrently replaced by a reparse point cannot redirect the staging write.
         Path staging = Files.createTempFile(targetRoot, ".wba-", ".extracting");
         try {
             requireContained(targetRoot, staging, dataEntry.relative);
-            MessageDigest digest = sha256();
+            digest.reset();
             long size = 0L;
             try (InputStream input = observeReads(zip.getInputStream(dataEntry.entry), observer);
-                 OutputStream output = Files.newOutputStream(staging,
+                 OutputStream rawOutput = Files.newOutputStream(staging,
                      StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING,
-                     LinkOption.NOFOLLOW_LINKS)) {
+                     LinkOption.NOFOLLOW_LINKS);
+                 OutputStream output = new BufferedOutputStream(rawOutput, ZIP_WRITE_BUFFER_SIZE)) {
                 int count;
                 while ((count = input.read(buffer)) != -1) {
                     if (count > expected.getSize() - size) {
@@ -855,7 +871,7 @@ public final class ArchiveStore {
                 throw corruptArchive(null);
             }
             verifyExtractedPath(targetRoot, staging, dataEntry.relative, targetIdentity);
-            prepareDestination(targetRoot, dataEntry.relative);
+            verifyDestinationBeforeMove(targetRoot, destination, dataEntry.relative);
             try {
                 Files.move(staging, destination, StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING);
@@ -1109,33 +1125,47 @@ public final class ArchiveStore {
         return requireUnsymbolicDirectory(absolute, "target");
     }
 
-    private static Path prepareDestination(Path targetRoot, String relative)
-            throws IOException, BackupException {
+    private static Path ensureDestinationPrepared(Path targetRoot, String relative,
+            Set<Path> createdParents) throws IOException, BackupException {
         String portable = PortablePaths.normalizeRelativePath(relative);
         Path destination = targetRoot.resolve(portable).normalize();
         requireContained(targetRoot, destination, portable);
         Path parent = destination.getParent();
-        Path current = targetRoot;
-        Path relativeParent = targetRoot.relativize(parent);
-        for (Path segment : relativeParent) {
-            current = current.resolve(segment);
-            BasicFileAttributes attributes = readAttributesIfExists(current);
-            if (attributes == null) {
-                Files.createDirectory(current);
-                attributes = Files.readAttributes(current, BasicFileAttributes.class,
-                    LinkOption.NOFOLLOW_LINKS);
+        if (!parent.equals(targetRoot) && !createdParents.contains(parent)) {
+            Path current = targetRoot;
+            Path relativeParent = targetRoot.relativize(parent);
+            for (Path segment : relativeParent) {
+                current = current.resolve(segment);
+                if (createdParents.contains(current)) continue;
+                BasicFileAttributes attributes = readAttributesIfExists(current);
+                if (attributes == null) {
+                    Files.createDirectory(current);
+                    attributes = Files.readAttributes(current, BasicFileAttributes.class,
+                        LinkOption.NOFOLLOW_LINKS);
+                }
+                requireUnsymbolicDirectory(current, portable, attributes);
+                createdParents.add(current);
             }
-            requireUnsymbolicDirectory(current, portable, attributes);
+        }
+        return destination;
+    }
+
+    private static void verifyDestinationBeforeMove(Path targetRoot, Path destination,
+            String relative) throws IOException, BackupException {
+        Path parent = destination.getParent();
+        if (!parent.equals(targetRoot)) {
+            // Resolving parent.toRealPath() validates every ancestor between targetRoot and parent
+            // in a single canonicalization call, catching any concurrent symlink/junction swap.
+            requireUnsymbolicDirectory(parent, relative);
         }
         BasicFileAttributes attributes = readAttributesIfExists(destination);
         if (attributes != null) {
-            if (!attributes.isRegularFile() || attributes.isSymbolicLink()) {
+            if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()) {
                 throw corruptArchive(null);
             }
             Path real = destination.toRealPath(LinkOption.NOFOLLOW_LINKS);
-            requireContained(targetRoot, real, portable);
+            requireContained(targetRoot, real, relative);
         }
-        return destination;
     }
 
     private static BasicFileAttributes readAttributesIfExists(Path path) throws IOException {
@@ -1152,7 +1182,7 @@ public final class ArchiveStore {
         requireTargetMetadata(targetRoot, targetIdentity);
         BasicFileAttributes attributes = Files.readAttributes(destination,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attributes.isRegularFile() || attributes.isSymbolicLink()) {
+        if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()) {
             throw corruptArchive(null);
         }
         Path real = destination.toRealPath();
@@ -1163,11 +1193,6 @@ public final class ArchiveStore {
         // Resolving the file also resolves its ancestors. Check the root identity on both
         // sides of that lookup so the canonical check cannot authenticate a replacement.
         requireTargetMetadata(targetRoot, targetIdentity);
-        Path current = destination.getParent();
-        while (!current.equals(targetRoot)) {
-            requireUnsymbolicDirectory(current, relative);
-            current = current.getParent();
-        }
     }
 
     private static Path requireUnsymbolicDirectory(Path directory, String description)
