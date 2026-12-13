@@ -24,8 +24,10 @@ import java.nio.FloatBuffer;
 public final class ProgressRenderer {
     private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final long DIAGNOSTIC_INTERVAL_NANOS = 30000000000L;
+    // LWJGL 2 GL11.glGetFloat enforces a minimum buffer capacity of 16 elements regardless of pname.
+    private static final int LWJGL_GL_GET_FLOAT_MIN_ELEMENTS = 16;
     private static final ThreadLocal<FloatBuffer> COLOR_BUFFER =
-        ThreadLocal.withInitial(() -> BufferUtils.createFloatBuffer(4));
+        ThreadLocal.withInitial(() -> BufferUtils.createFloatBuffer(LWJGL_GL_GET_FLOAT_MIN_ELEMENTS));
     private static boolean diagnosticWritten;
     private static long lastDiagnosticNanos;
 

@@ -325,6 +325,19 @@ public class ProgressDisplayModelTest {
         assertTrue("Expected binary search (<= 16 calls), got " + calls[0], calls[0] <= 16);
     }
 
+    @Test
+    public void progressRendererColorBufferSatisfiesLwjgl2GlGetFloatMinimumCapacity() throws Exception {
+        java.lang.reflect.Field field = ProgressRenderer.class.getDeclaredField("COLOR_BUFFER");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        ThreadLocal<java.nio.FloatBuffer> threadLocal =
+            (ThreadLocal<java.nio.FloatBuffer>) field.get(null);
+        java.nio.FloatBuffer buffer = threadLocal.get();
+        buffer.clear();
+        assertTrue("LWJGL 2 GL11.glGetFloat requires >= 16 remaining elements, got " + buffer.remaining(),
+            buffer.remaining() >= 16);
+    }
+
     private static ProgressDisplayModel.Bounds bounds(int width, int height, BackupProgressPosition position) {
         return ProgressDisplayModel.layout(width, height, 232, 50, position);
     }
