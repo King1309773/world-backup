@@ -1,5 +1,5 @@
 package com.rlcmj.worldbackup.progress;
 
 public enum ProgressStatus {
-    RUNNING, SUCCEEDED, FAILED, CANCELLED
+    RUNNING, SUCCEEDED, SKIPPED, FAILED, CANCELLED
 }

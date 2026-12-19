@@ -28,6 +28,8 @@ public final class ConfigSnapshot {
     private final BackupProgressStyle backupProgressStyle;
     private final int backupProgressOffsetX;
     private final int backupProgressOffsetY;
+    private final BackupChatNoticeMode chatNoticeMode;
+    private final boolean showPauseMenuStatus;
     private final int intervalMinutes;
     private final int maxVersions;
     private final int incrementsPerBase;
@@ -42,6 +44,7 @@ public final class ConfigSnapshot {
             int backgroundIoLimitMiBPerSecond,
             boolean showBackupProgress, BackupProgressPosition backupProgressPosition,
             BackupProgressStyle backupProgressStyle, int backupProgressOffsetX, int backupProgressOffsetY,
+            BackupChatNoticeMode chatNoticeMode, boolean showPauseMenuStatus,
             int intervalMinutes, int maxVersions, int incrementsPerBase,
             Path backupRoot) {
         this.enabled = enabled;
@@ -62,6 +65,8 @@ public final class ConfigSnapshot {
         this.backupProgressStyle = backupProgressStyle == null ? BackupProgressStyle.COMPACT : backupProgressStyle;
         this.backupProgressOffsetX = clampDisplayOffset(backupProgressOffsetX);
         this.backupProgressOffsetY = clampDisplayOffset(backupProgressOffsetY);
+        this.chatNoticeMode = chatNoticeMode == null ? BackupChatNoticeMode.HUD_SMART : chatNoticeMode;
+        this.showPauseMenuStatus = showPauseMenuStatus;
         this.intervalMinutes = intervalMinutes;
         this.maxVersions = maxVersions;
         this.incrementsPerBase = incrementsPerBase;
@@ -142,6 +147,8 @@ public final class ConfigSnapshot {
             WorldBackupConfig.backupProgressStyle,
             WorldBackupConfig.backupProgressOffsetX,
             WorldBackupConfig.backupProgressOffsetY,
+            WorldBackupConfig.chatNoticeMode,
+            WorldBackupConfig.showPauseMenuStatus,
             Math.max(1, WorldBackupConfig.intervalMinutes),
             Math.max(1, WorldBackupConfig.maxVersions),
             Math.max(1, WorldBackupConfig.incrementsPerBase),
@@ -230,6 +237,8 @@ public final class ConfigSnapshot {
     public BackupProgressStyle getBackupProgressStyle() { return backupProgressStyle; }
     public int getBackupProgressOffsetX() { return backupProgressOffsetX; }
     public int getBackupProgressOffsetY() { return backupProgressOffsetY; }
+    public BackupChatNoticeMode getChatNoticeMode() { return chatNoticeMode; }
+    public boolean isShowPauseMenuStatus() { return showPauseMenuStatus; }
 
     public static int clampDisplayOffset(int offset) { return Math.max(-10000, Math.min(10000, offset)); }
 

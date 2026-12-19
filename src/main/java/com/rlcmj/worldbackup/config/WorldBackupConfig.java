@@ -58,6 +58,12 @@ public final class WorldBackupConfig {
     @Config.LangKey("worldbackup.config.backup_progress_offset_y")
     public static int backupProgressOffsetY = 0;
 
+    @Config.LangKey("worldbackup.config.chat_notice_mode")
+    public static BackupChatNoticeMode chatNoticeMode = BackupChatNoticeMode.HUD_SMART;
+
+    @Config.LangKey("worldbackup.config.show_pause_menu_status")
+    public static boolean showPauseMenuStatus = true;
+
     @Config.RangeInt(min = 1)
     @Config.LangKey("worldbackup.config.interval_minutes")
     public static int intervalMinutes = 20;

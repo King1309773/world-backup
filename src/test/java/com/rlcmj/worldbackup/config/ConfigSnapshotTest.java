@@ -72,6 +72,8 @@ public class ConfigSnapshotTest {
         WorldBackupConfig.backupProgressStyle = BackupProgressStyle.COMPACT;
         WorldBackupConfig.backupProgressOffsetX = 0;
         WorldBackupConfig.backupProgressOffsetY = 0;
+        WorldBackupConfig.chatNoticeMode = BackupChatNoticeMode.HUD_SMART;
+        WorldBackupConfig.showPauseMenuStatus = true;
         WorldBackupConfig.backgroundIoLimitMiBPerSecond = 0;
         WorldBackupConfig.intervalMinutes = 20;
         WorldBackupConfig.maxVersions = 10;
@@ -99,6 +101,8 @@ public class ConfigSnapshotTest {
         assertEquals(BackupProgressStyle.COMPACT, snapshot.getBackupProgressStyle());
         assertEquals(0, snapshot.getBackupProgressOffsetX());
         assertEquals(0, snapshot.getBackupProgressOffsetY());
+        assertEquals(BackupChatNoticeMode.HUD_SMART, snapshot.getChatNoticeMode());
+        assertTrue(snapshot.isShowPauseMenuStatus());
         assertEquals(0, snapshot.getBackgroundIoLimitMiBPerSecond());
         assertEquals(20, snapshot.getIntervalMinutes());
         assertEquals(10, snapshot.getMaxVersions());
@@ -194,6 +198,22 @@ public class ConfigSnapshotTest {
         assertEquals(BackupProgressPosition.TOP_RIGHT, next.getBackupProgressPosition());
         assertEquals(first.getBackupRoot(), next.getBackupRoot());
         assertEquals(first.getMode(), next.getMode());
+    }
+
+    @Test
+    public void nullChatNoticeModeFallsBackToHudSmartAndCapturesPauseMenuToggle() throws Exception {
+        Path gameDir = temporaryFolder.newFolder("chat-notice-settings").toPath();
+        WorldBackupConfig.chatNoticeMode = null;
+        WorldBackupConfig.showPauseMenuStatus = false;
+        ConfigSnapshot fallback = ConfigSnapshot.capture(gameDir);
+        WorldBackupConfig.chatNoticeMode = BackupChatNoticeMode.ERRORS_ONLY;
+        WorldBackupConfig.showPauseMenuStatus = true;
+        ConfigSnapshot explicit = ConfigSnapshot.capture(gameDir);
+
+        assertEquals(BackupChatNoticeMode.HUD_SMART, fallback.getChatNoticeMode());
+        assertFalse(fallback.isShowPauseMenuStatus());
+        assertEquals(BackupChatNoticeMode.ERRORS_ONLY, explicit.getChatNoticeMode());
+        assertTrue(explicit.isShowPauseMenuStatus());
     }
 
     @Test

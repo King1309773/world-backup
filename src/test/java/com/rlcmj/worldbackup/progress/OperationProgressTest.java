@@ -253,6 +253,41 @@ public class OperationProgressTest {
         assertSame(finished, progress.snapshot());
     }
 
+    @Test public void skipFreezesTerminalSnapshotWithoutExposingOneHundredPercent() {
+        AtomicLong clock = new AtomicLong(10);
+        OperationProgress progress = new OperationProgress(ProgressKind.BACKUP, clock::get);
+        ProgressStep step = progress.begin(ProgressStage.SCAN_FILES, ProgressUnit.FILES, 10);
+        step.complete();
+        assertEquals(100, progress.snapshot().getPercent());
+        long sequence = progress.snapshot().getSequence();
+        clock.set(25);
+        progress.skip();
+        ProgressSnapshot finished = progress.snapshot();
+        assertEquals(ProgressStatus.SKIPPED, finished.getStatus());
+        assertEquals(-1, finished.getPercent());
+        assertEquals(25, finished.getFinishedNanos());
+        assertEquals(sequence + 1, finished.getSequence());
+        assertTrue(finished.isTerminal());
+        progress.succeed();
+        progress.fail();
+        progress.cancel();
+        progress.skip();
+        step.advance(1);
+        step.set(0);
+        step.complete();
+        assertSame(ProgressStep.NONE, progress.begin(ProgressStage.PUBLISH, ProgressUnit.NONE, 0));
+        assertSame(finished, progress.snapshot());
+    }
+
+    @Test public void worldFrozenFlagMarksOnlyServerPausedSnapshotStages() {
+        for (ProgressStage stage : ProgressStage.values()) {
+            boolean expected = stage == ProgressStage.SAVE_WORLD
+                || stage == ProgressStage.SCAN_FILES
+                || stage == ProgressStage.STAGE_FILES;
+            assertEquals("isWorldFrozen for " + stage, expected, stage.isWorldFrozen());
+        }
+    }
+
     @Test public void failureAndCancellationNeverExposeASuccessPercentage() {
         for (ProgressStatus terminal : new ProgressStatus[] {ProgressStatus.FAILED, ProgressStatus.CANCELLED}) {
             AtomicLong clock = new AtomicLong(10);

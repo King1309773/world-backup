@@ -63,6 +63,7 @@ public final class OperationProgress implements ProgressSink {
     }
 
     public void succeed() { finish(ProgressStatus.SUCCEEDED); }
+    public void skip() { finish(ProgressStatus.SKIPPED); }
     public void fail() { finish(ProgressStatus.FAILED); }
     public void cancel() { finish(ProgressStatus.CANCELLED); }
 
