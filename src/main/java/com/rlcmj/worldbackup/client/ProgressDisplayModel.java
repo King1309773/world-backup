@@ -17,7 +17,9 @@ public final class ProgressDisplayModel {
     private static final int PADDING = 5;
     private static final int GAP = 3;
     private static final int BAR_HEIGHT = 4;
-    private static final long RETENTION_NANOS = 3000000000L;
+    private static final long DEFAULT_RETENTION_NANOS = 3000000000L;
+    private static final long SKIPPED_RETENTION_NANOS = 1500000000L;
+    private static final long FAILED_RETENTION_NANOS = 4000000000L;
     private static final long ROLL_NANOS = 1600000000L;
     private static final String[] BYTE_UNITS = {"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"};
 
@@ -72,13 +74,19 @@ public final class ProgressDisplayModel {
             header, stage, detail, barTop, barHeight);
     }
 
+    public static long retentionNanos(ProgressStatus status) {
+        if (status == ProgressStatus.SKIPPED) return SKIPPED_RETENTION_NANOS;
+        if (status == ProgressStatus.FAILED) return FAILED_RETENTION_NANOS;
+        return DEFAULT_RETENTION_NANOS;
+    }
+
     public static boolean showBackup(ProgressSnapshot snapshot, boolean enabled,
             boolean hudHidden, boolean worldLoaded, boolean serverPresent, long nowNanos) {
         if (!enabled || hudHidden || !worldLoaded || !serverPresent || snapshot == null
                 || snapshot.getKind() != ProgressKind.BACKUP) return false;
         if (!snapshot.isTerminal()) return true;
         long age = nowNanos - snapshot.getFinishedNanos();
-        return age >= 0 && age < RETENTION_NANOS;
+        return age >= 0 && age < retentionNanos(snapshot.getStatus());
     }
 
     public static long elapsedNanos(ProgressSnapshot snapshot, long nowNanos) {
@@ -129,6 +137,7 @@ public final class ProgressDisplayModel {
 
     public static Bar bar(ProgressSnapshot snapshot, int trackWidth, long nowNanos) {
         int width = Math.max(0, trackWidth);
+        if (snapshot.getStatus() == ProgressStatus.SKIPPED) return new Bar(0, width);
         int percent = snapshot.getPercent();
         if (percent >= 0) return new Bar(0, (int) ((long) width * Math.min(100, percent) / 100));
         if (snapshot.isTerminal() || width == 0) return new Bar(0, 0);

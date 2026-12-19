@@ -120,18 +120,39 @@ public class ProgressDisplayModelTest {
         }
     }
 
-    @Test public void terminalHudExpiresAtExactlyThreeSecondsForEveryOutcome() {
+    @Test public void terminalHudExpiresAtStatusSpecificRetentionAndHandlesWraparound() {
         for (ProgressStatus status : new ProgressStatus[] {ProgressStatus.SUCCEEDED,
-                ProgressStatus.FAILED, ProgressStatus.CANCELLED}) {
-            AtomicLong clock = new AtomicLong(-5000000000L);
-            OperationProgress operation = new OperationProgress(ProgressKind.BACKUP, clock::get);
-            clock.addAndGet(2000000000L);
-            finish(operation, status);
-            ProgressSnapshot snapshot = operation.snapshot();
-            assertTrue(visible(snapshot, true, false, true, true, clock.get()));
-            assertTrue(visible(snapshot, true, false, true, true, clock.get() + 2999999999L));
-            assertFalse(visible(snapshot, true, false, true, true, clock.get() + 3000000000L));
+                ProgressStatus.SKIPPED, ProgressStatus.FAILED, ProgressStatus.CANCELLED}) {
+            long expectedRetention = status == ProgressStatus.SKIPPED ? 1500000000L
+                : status == ProgressStatus.FAILED ? 4000000000L : 3000000000L;
+            assertEquals(expectedRetention, ProgressDisplayModel.retentionNanos(status));
+            for (long base : new long[] {-5000000000L, Long.MAX_VALUE - 1000000000L}) {
+                AtomicLong clock = new AtomicLong(base);
+                OperationProgress operation = new OperationProgress(ProgressKind.BACKUP, clock::get);
+                clock.addAndGet(500000000L);
+                finish(operation, status);
+                ProgressSnapshot snapshot = operation.snapshot();
+                assertTrue(visible(snapshot, true, false, true, true, clock.get()));
+                assertTrue(visible(snapshot, true, false, true, true, clock.get() + expectedRetention - 1L));
+                assertFalse(visible(snapshot, true, false, true, true, clock.get() + expectedRetention));
+            }
         }
+    }
+
+    @Test public void skippedSnapshotExposesFullMutedBarWithoutOneHundredPercentText() throws Exception {
+        AtomicLong clock = new AtomicLong(0L);
+        OperationProgress operation = new OperationProgress(ProgressKind.BACKUP, clock::get);
+        operation.begin(ProgressStage.SCAN_FILES, ProgressUnit.FILES, 10);
+        clock.set(300000000L);
+        operation.skip();
+        ProgressSnapshot skipped = operation.snapshot();
+        assertEquals(-1, skipped.getPercent());
+        ProgressDisplayModel.Text text = text(skipped, clock.get());
+        assertFalse(text.getStage().contains("100%"));
+        assertTrue(text.getHeader().contains("Skipped"));
+        ProgressDisplayModel.Bar bar = ProgressDisplayModel.bar(skipped, 100, clock.get());
+        assertEquals(0, bar.getLeft());
+        assertEquals(100, bar.getWidth());
     }
 
     @Test public void elapsedAndRetentionUseSignedNanoTimeDifferencesAcrossWrap() {
@@ -351,6 +372,7 @@ public class ProgressDisplayModelTest {
     }
     private static void finish(OperationProgress operation, ProgressStatus status) {
         if (status == ProgressStatus.SUCCEEDED) operation.succeed();
+        else if (status == ProgressStatus.SKIPPED) operation.skip();
         else if (status == ProgressStatus.FAILED) operation.fail();
         else operation.cancel();
     }

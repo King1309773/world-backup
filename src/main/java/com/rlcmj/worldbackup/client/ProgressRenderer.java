@@ -28,6 +28,8 @@ public final class ProgressRenderer {
     private static final int LWJGL_GL_GET_FLOAT_MIN_ELEMENTS = 16;
     private static final ThreadLocal<FloatBuffer> COLOR_BUFFER =
         ThreadLocal.withInitial(() -> BufferUtils.createFloatBuffer(LWJGL_GL_GET_FLOAT_MIN_ELEMENTS));
+    private static final ThreadLocal<HudAnimationState> HUD_ANIMATION =
+        ThreadLocal.withInitial(HudAnimationState::new);
     private static boolean diagnosticWritten;
     private static long lastDiagnosticNanos;
 
@@ -37,17 +39,53 @@ public final class ProgressRenderer {
         return ProgressDisplayModel.height(font.FONT_HEIGHT);
     }
 
+    /** Measures the exact adaptive HUD bounds used by {@link #drawHud} without mutating animation state. */
+    public static BackupHudDisplayModel.Layout measureHudLayout(FontRenderer font,
+            ProgressSnapshot snapshot, int viewportWidth, int viewportHeight,
+            BackupProgressStyle style, BackupProgressPosition position,
+            int offsetX, int offsetY, long nowNanos) {
+        ProgressDisplayModel.Translator translator = (key, arguments) -> I18n.format(key, arguments);
+        String candidateLine = BackupHudDisplayModel.line(snapshot, nowNanos,
+            BackupHudDisplayModel.maxCompactContentWidth(), font::getStringWidth, translator);
+        int compactWidth = BackupHudDisplayModel.quantizeCompactWidth(
+            font.getStringWidth(candidateLine));
+        return BackupHudDisplayModel.adaptiveLayout(viewportWidth, viewportHeight, font.FONT_HEIGHT,
+            style, position, offsetX, offsetY, compactWidth,
+            BackupHudDisplayModel.isMinimalExpanded(snapshot));
+    }
+
     /** The game overlay alone uses HUD sizing, placement and translucent backgrounds. */
     public static void drawHud(FontRenderer font, ProgressSnapshot snapshot,
             int viewportWidth, int viewportHeight, BackupProgressStyle style,
             BackupProgressPosition position, int offsetX, int offsetY, long nowNanos) {
+        drawHud(font, snapshot, viewportWidth, viewportHeight, style, position, offsetX, offsetY,
+            nowNanos, true);
+    }
+
+    public static void drawHud(FontRenderer font, ProgressSnapshot snapshot,
+            int viewportWidth, int viewportHeight, BackupProgressStyle style,
+            BackupProgressPosition position, int offsetX, int offsetY, long nowNanos,
+            boolean smoothAnimation) {
         if (font == null || snapshot == null) return;
         try {
-            BackupHudDisplayModel.Layout layout = BackupHudDisplayModel.layout(viewportWidth,
-                viewportHeight, font.FONT_HEIGHT, style, position, offsetX, offsetY);
+            float opacity = BackupHudDisplayModel.opacity(snapshot, nowNanos);
+            if (!BackupHudDisplayModel.isRenderableOpacity(opacity)) return;
+            ProgressDisplayModel.Translator translator = (key, arguments) -> I18n.format(key, arguments);
+            String candidateLine = BackupHudDisplayModel.line(snapshot, nowNanos,
+                BackupHudDisplayModel.maxCompactContentWidth(), font::getStringWidth, translator);
+            int targetCompactWidth = BackupHudDisplayModel.quantizeCompactWidth(
+                font.getStringWidth(candidateLine));
+            HudAnimationState.Frame frame = smoothAnimation
+                ? HUD_ANIMATION.get().step(snapshot, targetCompactWidth, nowNanos)
+                : new HudAnimationState().step(snapshot, targetCompactWidth, nowNanos);
+            BackupHudDisplayModel.Layout layout = BackupHudDisplayModel.adaptiveLayout(
+                viewportWidth, viewportHeight, font.FONT_HEIGHT, style, position,
+                offsetX, offsetY, frame.getCompactWidth(),
+                BackupHudDisplayModel.isMinimalExpanded(snapshot));
             if (layout.getWidth() <= 0 || layout.getHeight() <= 0) return;
             GlState state = new GlState();
-            drawSafely(() -> paintHud(font, snapshot, layout, nowNanos), state::restore);
+            drawSafely(() -> paintHud(font, snapshot, layout, nowNanos, opacity,
+                frame.getSmoothedRatio(), translator), state::restore);
         } catch (RuntimeException failure) {
             diagnose(failure);
         }
@@ -65,7 +103,7 @@ public final class ProgressRenderer {
         if (font == null || snapshot == null || width <= 0 || height <= 0) return;
         try {
             GlState state = new GlState();
-            drawSafely(() -> paint(font, snapshot, left, top, width, height, nowNanos, 0xB0101820, false),
+            drawSafely(() -> paintModal(font, snapshot, left, top, width, height, nowNanos, 0xB0101820),
                 state::restore);
         } catch (RuntimeException failure) {
             diagnose(failure);
@@ -86,55 +124,84 @@ public final class ProgressRenderer {
         }
     }
 
-    private static void paint(FontRenderer font, ProgressSnapshot snapshot,
-            int left, int top, int width, int height, long nowNanos, int background, boolean hud) {
+    private static void paintModal(FontRenderer font, ProgressSnapshot snapshot,
+            int left, int top, int width, int height, long nowNanos, int background) {
         ProgressDisplayModel.ContentLayout layout =
             ProgressDisplayModel.contentLayout(width, height, font.FONT_HEIGHT);
         ProgressDisplayModel.Translator translator = (key, arguments) -> I18n.format(key, arguments);
         ProgressDisplayModel.Text text = ProgressDisplayModel.text(snapshot, nowNanos, translator);
-        int accent = accent(snapshot);
+        int accent = modalAccent(snapshot);
         Gui.drawRect(left, top, left + width, top + height, background);
         int contentLeft = left + layout.getLeft();
         drawLine(font, text.getHeader(), contentLeft, top, layout.getHeaderTop(), layout.getWidth(), 0xDDDDDD);
-        drawLine(font, hud ? BackupHudDisplayModel.detailedStage(snapshot, text, layout.getWidth(),
-                font::getStringWidth, translator)
-                : ProgressDisplayModel.fitStage(text, layout.getWidth(), font::getStringWidth),
+        drawLine(font, ProgressDisplayModel.fitStage(text, layout.getWidth(), font::getStringWidth),
             contentLeft, top, layout.getStageTop(), layout.getWidth(), accent);
-        drawLine(font, hud ? BackupHudDisplayModel.detailedDetail(text, layout.getWidth(),
-                font::getStringWidth)
-                : ProgressDisplayModel.fitDetail(text, layout.getWidth(), font::getStringWidth),
+        drawLine(font, ProgressDisplayModel.fitDetail(text, layout.getWidth(), font::getStringWidth),
             contentLeft, top, layout.getDetailTop(), layout.getWidth(), 0xCCCCCC);
         int barTop = top + layout.getBarTop();
-        paintBar(snapshot, contentLeft, barTop, layout.getWidth(), layout.getBarHeight(), nowNanos, accent);
+        paintModalBar(snapshot, contentLeft, barTop, layout.getWidth(), layout.getBarHeight(), nowNanos, accent);
     }
 
     private static void paintHud(FontRenderer font, ProgressSnapshot snapshot,
-            BackupHudDisplayModel.Layout layout, long nowNanos) {
+            BackupHudDisplayModel.Layout layout, long nowNanos, float opacity,
+            float smoothedRatio, ProgressDisplayModel.Translator translator) {
         int left = layout.getLeft(), top = layout.getTop();
+        int width = layout.getWidth(), height = layout.getHeight();
+        int bgColor = BackupHudDisplayModel.scaleArgb(layout.getBackgroundColor(), opacity);
+        if (bgColor != 0) {
+            Gui.drawRect(left, top, left + width, top + height, bgColor);
+        }
+        int borderColor = BackupHudDisplayModel.scaleArgb(BackupHudDisplayModel.HUD_BORDER_COLOR, opacity);
+        if (borderColor != 0 && width >= 4 && height >= 4) {
+            Gui.drawRect(left, top, left + width, top + 1, borderColor);
+            Gui.drawRect(left, top + height - 1, left + width, top + height, borderColor);
+            Gui.drawRect(left + width - 1, top + 1, left + width, top + height - 1, borderColor);
+        }
+        int rawAccent = BackupHudDisplayModel.accentColor(snapshot);
+        int stripeColor = BackupHudDisplayModel.scaleArgb(rawAccent, opacity);
+        int stripeWidth = Math.min(BackupHudDisplayModel.STRIPE_WIDTH, width);
+        if (stripeColor != 0 && stripeWidth > 0) {
+            Gui.drawRect(left, top, left + stripeWidth, top + height, stripeColor);
+        }
+
         if (layout.getStyle() == BackupProgressStyle.DETAILED) {
-            paint(font, snapshot, left, top, layout.getWidth(), layout.getHeight(), nowNanos,
-                layout.getBackgroundColor(), true);
+            int inset = width > BackupHudDisplayModel.STRIPE_WIDTH ? BackupHudDisplayModel.STRIPE_WIDTH : 0;
+            ProgressDisplayModel.ContentLayout content =
+                ProgressDisplayModel.contentLayout(width - inset, height, font.FONT_HEIGHT);
+            ProgressDisplayModel.Text text = ProgressDisplayModel.text(snapshot, nowNanos, translator);
+            int contentLeft = left + inset + content.getLeft();
+            drawHudLine(font, text.getHeader(), contentLeft, top, content.getHeaderTop(),
+                content.getWidth(), BackupHudDisplayModel.scaleArgb(0xFFDDDDDD, opacity));
+            drawHudLine(font, BackupHudDisplayModel.detailedStage(snapshot, text, content.getWidth(),
+                    font::getStringWidth, translator),
+                contentLeft, top, content.getStageTop(), content.getWidth(), stripeColor);
+            drawHudLine(font, BackupHudDisplayModel.detailedDetail(text, content.getWidth(),
+                    font::getStringWidth),
+                contentLeft, top, content.getDetailTop(), content.getWidth(),
+                BackupHudDisplayModel.scaleArgb(0xFFCCCCCC, opacity));
+            paintHudBar(snapshot, contentLeft, top + content.getBarTop(), content.getWidth(),
+                content.getBarHeight(), nowNanos, opacity, smoothedRatio);
             return;
         }
-        int accent = accent(snapshot);
-        Gui.drawRect(left, top, left + layout.getWidth(), top + layout.getHeight(), layout.getBackgroundColor());
+
         int contentLeft = left + layout.getContentLeft();
         if (layout.getTextTop() >= 0) {
             String line = BackupHudDisplayModel.line(snapshot, nowNanos, layout.getContentWidth(),
-                font::getStringWidth, (key, arguments) -> I18n.format(key, arguments));
-            drawLine(font, line, contentLeft, top, layout.getTextTop(), layout.getContentWidth(), accent);
+                font::getStringWidth, translator);
+            drawHudLine(font, line, contentLeft, top, layout.getTextTop(), layout.getContentWidth(), stripeColor);
         }
-        paintBar(snapshot, contentLeft, top + layout.getBarTop(), layout.getContentWidth(),
-            layout.getBarHeight(), nowNanos, accent);
+        paintHudBar(snapshot, contentLeft, top + layout.getBarTop(), layout.getContentWidth(),
+            layout.getBarHeight(), nowNanos, opacity, smoothedRatio);
     }
 
-    private static int accent(ProgressSnapshot snapshot) {
+    private static int modalAccent(ProgressSnapshot snapshot) {
         return snapshot.getStatus() == ProgressStatus.SUCCEEDED ? 0xFF77D98B
+            : snapshot.getStatus() == ProgressStatus.SKIPPED ? 0xFF9AAEC4
             : snapshot.getStatus() == ProgressStatus.FAILED ? 0xFFFF8585
             : snapshot.getStatus() == ProgressStatus.CANCELLED ? 0xFFFFCF77 : 0xFF74C9ED;
     }
 
-    private static void paintBar(ProgressSnapshot snapshot, int contentLeft, int barTop,
+    private static void paintModalBar(ProgressSnapshot snapshot, int contentLeft, int barTop,
             int width, int height, long nowNanos, int accent) {
         Gui.drawRect(contentLeft, barTop, contentLeft + width, barTop + height, 0xAA46505C);
         ProgressDisplayModel.Bar bar = ProgressDisplayModel.bar(snapshot, width, nowNanos);
@@ -144,11 +211,43 @@ public final class ProgressRenderer {
         }
     }
 
+    private static void paintHudBar(ProgressSnapshot snapshot, int contentLeft, int barTop,
+            int width, int height, long nowNanos, float opacity, float smoothedRatio) {
+        if (width <= 0 || height <= 0) return;
+        int trackColor = BackupHudDisplayModel.scaleArgb(0xAA46505C, opacity);
+        if (trackColor != 0) {
+            Gui.drawRect(contentLeft, barTop, contentLeft + width, barTop + height, trackColor);
+        }
+        int fillColor = BackupHudDisplayModel.scaleArgb(BackupHudDisplayModel.barColor(snapshot), opacity);
+        if (fillColor == 0) return;
+        if (smoothedRatio >= 0.0f) {
+            int fillWidth = Math.max(0, Math.min(width, Math.round(width * smoothedRatio)));
+            if (fillWidth > 0) {
+                Gui.drawRect(contentLeft, barTop, contentLeft + fillWidth, barTop + height, fillColor);
+            }
+            return;
+        }
+        ProgressDisplayModel.Bar bar = ProgressDisplayModel.bar(snapshot, width, nowNanos);
+        if (bar.getWidth() > 0) {
+            Gui.drawRect(contentLeft + bar.getLeft(), barTop,
+                contentLeft + bar.getLeft() + bar.getWidth(), barTop + height, fillColor);
+        }
+    }
+
     private static void drawLine(FontRenderer font, String text, int left, int panelTop,
             int lineTop, int width, int color) {
         if (lineTop < 0 || width <= 0) return;
         String fitted = ProgressDisplayModel.fitText(text, width, font::getStringWidth);
         if (!fitted.isEmpty()) font.drawString(fitted, left, panelTop + lineTop, color);
+    }
+
+    private static void drawHudLine(FontRenderer font, String text, int left, int panelTop,
+            int lineTop, int width, int argbColor) {
+        if (lineTop < 0 || width <= 0 || (argbColor >>> 24) < 8) return;
+        String fitted = ProgressDisplayModel.fitText(text, width, font::getStringWidth);
+        if (!fitted.isEmpty()) {
+            font.drawStringWithShadow(fitted, (float) left, (float) (panelTop + lineTop), argbColor);
+        }
     }
 
     private static synchronized void diagnose(RuntimeException failure) {

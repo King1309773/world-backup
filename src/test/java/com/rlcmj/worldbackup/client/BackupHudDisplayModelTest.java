@@ -23,12 +23,14 @@ public class BackupHudDisplayModelTest {
         for (String language : new String[] {"en_us", "zh_cn"}) {
             Map<String, String> values = language(language);
             ProgressDisplayModel.Translator translator = (key, args) -> String.format(Locale.ROOT, values.get(key), args);
-            for (ProgressStatus status : new ProgressStatus[] {ProgressStatus.SUCCEEDED, ProgressStatus.FAILED, ProgressStatus.CANCELLED}) {
+            for (ProgressStatus status : new ProgressStatus[] {
+                    ProgressStatus.SUCCEEDED, ProgressStatus.SKIPPED, ProgressStatus.FAILED, ProgressStatus.CANCELLED}) {
                 AtomicLong clock = new AtomicLong(0);
                 OperationProgress operation = new OperationProgress(ProgressKind.BACKUP, clock::get);
                 operation.begin(ProgressStage.PUBLISH, ProgressUnit.NONE, -1);
                 clock.set(8300000000L);
                 if (status == ProgressStatus.SUCCEEDED) operation.succeed();
+                else if (status == ProgressStatus.SKIPPED) operation.skip();
                 else if (status == ProgressStatus.FAILED) operation.fail(); else operation.cancel();
                 String label = values.get(ProgressDisplayModel.statusKey(status));
                 for (int width : new int[] {pixels.applyAsInt(label), tight.getWidth(), 1000}) {
@@ -56,7 +58,7 @@ public class BackupHudDisplayModelTest {
             if (stage.contains("4") || stage.contains("2") || stage.contains("%")) assertTrue(stage.contains("42%"));
             assertTrue(detail.isEmpty() || detail.equals(text.getDetail()) || detail.equals("Elapsed 8.3 s"));
         }
-        assertEquals(text.getStage(), BackupHudDisplayModel.detailedStage( operation.snapshot(), clock.get(), 1000, pixels, translator));
+        assertEquals("[Saving] " + text.getStage(), BackupHudDisplayModel.detailedStage( operation.snapshot(), clock.get(), 1000, pixels, translator));
         assertEquals(text.getDetail(), BackupHudDisplayModel.detailedDetail( operation.snapshot(), clock.get(), 1000, pixels, translator));
     }
 
@@ -64,7 +66,10 @@ public class BackupHudDisplayModelTest {
         assertRect(8, 8, 180, 22, layout(640, 480, 9, BackupProgressStyle.COMPACT, null, 0, 0));
         BackupHudDisplayModel.Layout detailed = layout(640, 480, 9, BackupProgressStyle.DETAILED, null, 0, 0);
         assertRect(8, 8, 232, 50, detailed);
-        assertEquals(0x60101820, detailed.getBackgroundColor());
+        assertEquals(0x78101820, detailed.getBackgroundColor());
+        BackupHudDisplayModel.Layout minimal = layout(640, 480, 9, BackupProgressStyle.MINIMAL, null, 0, 0);
+        assertRect(8, 8, 68, 6, minimal);
+        assertEquals(-1, minimal.getTextTop());
         BackupHudDisplayModel.Layout unicode = layout(640, 480, 13, BackupProgressStyle.COMPACT, null, 0, 0);
         assertEquals(26, unicode.getHeight());
         assertEquals(2, unicode.getBarHeight());
@@ -103,7 +108,7 @@ public class BackupHudDisplayModelTest {
                         assertTrue((long) left + w <= Math.max(0, width));
                         assertTrue((long) top + h <= Math.max(0, height));
                         if (style == BackupProgressStyle.COMPACT) {
-                            assertEquals(0x60101820, panel.getBackgroundColor());
+                            assertEquals(0x78101820, panel.getBackgroundColor());
                             assertTrue(panel.getContentLeft() + panel.getContentWidth() <= w);
                             assertTrue(panel.getBarTop() + panel.getBarHeight() <= h);
                             int textTop = panel.getTextTop();
@@ -125,29 +130,32 @@ public class BackupHudDisplayModelTest {
         ProgressStep step = operation.begin(ProgressStage.STAGE_FILES, ProgressUnit.FILES, 100);
         clock.addAndGet(8300000000L); step.set(42);
         String line = line(operation.snapshot(), clock.get(), 1000, "en_us", value -> value.length());
-        assertEquals("Copying snapshot files · 42% · 8.3 s", line);
+        assertEquals("[Saving] Copying snapshot files · 42% · 8.3 s", line);
         assertFalse(line.contains("Backup")); assertFalse(line.contains("100 files"));
         operation.begin(ProgressStage.ARCHIVE_VERIFY, ProgressUnit.BYTES, -1);
         line = line(operation.snapshot(), clock.get(), 1000, "en_us", value -> value.length());
-        assertEquals("Verifying archive · 8.3 s", line);
+        assertEquals("[BG] Verifying archive · 8.3 s", line);
         assertTrue(ProgressDisplayModel.bar(operation.snapshot(), 100, clock.get()).getWidth() > 0);
     }
 
     @Test public void terminalLineHasExplicitLocalizedOutcomeAndFrozenElapsedWithoutFalseFailurePercent() throws Exception {
         for (String language : new String[] {"en_us", "zh_cn"}) {
             Map<String, String> values = language(language);
-            for (ProgressStatus status : new ProgressStatus[] {ProgressStatus.SUCCEEDED, ProgressStatus.FAILED, ProgressStatus.CANCELLED}) {
+            for (ProgressStatus status : new ProgressStatus[] {
+                    ProgressStatus.SUCCEEDED, ProgressStatus.SKIPPED, ProgressStatus.FAILED, ProgressStatus.CANCELLED}) {
                 AtomicLong clock = new AtomicLong(0);
                 OperationProgress operation = new OperationProgress(ProgressKind.BACKUP, clock::get);
                 operation.begin(ProgressStage.PUBLISH, ProgressUnit.NONE, -1);
                 clock.set(8300000000L);
                 if (status == ProgressStatus.SUCCEEDED) operation.succeed();
+                else if (status == ProgressStatus.SKIPPED) operation.skip();
                 else if (status == ProgressStatus.FAILED) operation.fail(); else operation.cancel();
                 String line = line(operation.snapshot(), 50000000000L, 1000, language, value -> value.length());
                 assertTrue(line.contains(values.get(ProgressDisplayModel.statusKey(status))));
                 assertTrue(line.contains("8.3"));
                 assertEquals(status == ProgressStatus.SUCCEEDED, line.contains("100%"));
-                assertEquals(status == ProgressStatus.SUCCEEDED ? 100 : 0,
+                int expectedBar = (status == ProgressStatus.SUCCEEDED || status == ProgressStatus.SKIPPED) ? 100 : 0;
+                assertEquals(expectedBar,
                     ProgressDisplayModel.bar(operation.snapshot(), 100, clock.get()).getWidth());
             }
         }
@@ -206,6 +214,71 @@ public class BackupHudDisplayModelTest {
         }
         return values;
     }
+    @Test public void adaptiveLayoutQuantizesWidthPinsRightAnchorsAndExpandsMinimalOnFreezeOrFailure() {
+        assertEquals(96, BackupHudDisplayModel.quantizeCompactWidth(10));
+        assertEquals(136, BackupHudDisplayModel.quantizeCompactWidth(118));
+        assertEquals(196, BackupHudDisplayModel.quantizeCompactWidth(500));
+
+        for (int w : new int[] {96, 144, 196}) {
+            BackupHudDisplayModel.Layout topRight = BackupHudDisplayModel.adaptiveLayout(
+                640, 480, 9, BackupProgressStyle.COMPACT, BackupProgressPosition.TOP_RIGHT, 0, 0, w, false);
+            assertEquals(w, topRight.getWidth());
+            assertEquals(640 - 8, topRight.getLeft() + topRight.getWidth());
+            assertEquals(7, topRight.getContentLeft());
+        }
+
+        AtomicLong clock = new AtomicLong(0L);
+        OperationProgress op = new OperationProgress(ProgressKind.BACKUP, clock::get);
+        op.begin(ProgressStage.ARCHIVE_WRITE, ProgressUnit.BYTES, 100);
+        assertFalse(BackupHudDisplayModel.isMinimalExpanded(op.snapshot()));
+        BackupHudDisplayModel.Layout collapsed = BackupHudDisplayModel.adaptiveLayout(
+            640, 480, 9, BackupProgressStyle.MINIMAL, BackupProgressPosition.TOP_LEFT, 0, 0, 128, false);
+        assertRect(8, 8, 68, 6, collapsed);
+        assertEquals(-1, collapsed.getTextTop());
+        assertEquals(60, collapsed.getContentWidth());
+
+        op.begin(ProgressStage.SAVE_WORLD, ProgressUnit.NONE, -1);
+        assertTrue(BackupHudDisplayModel.isMinimalExpanded(op.snapshot()));
+        BackupHudDisplayModel.Layout expanded = BackupHudDisplayModel.adaptiveLayout(
+            640, 480, 9, BackupProgressStyle.MINIMAL, BackupProgressPosition.TOP_LEFT, 0, 0, 128, true);
+        assertRect(8, 8, 128, 22, expanded);
+        assertTrue(expanded.getTextTop() >= 0);
+
+        op.fail();
+        assertTrue(BackupHudDisplayModel.isMinimalExpanded(op.snapshot()));
+
+        OperationProgress skipped = new OperationProgress(ProgressKind.BACKUP, clock::get);
+        skipped.skip();
+        assertFalse(BackupHudDisplayModel.isMinimalExpanded(skipped.snapshot()));
+    }
+
+    @Test public void accentsOpacityAndLowAlphaGuardHandleAllPhasesAndNanoTimeWrap() {
+        long start = Long.MAX_VALUE - 50_000_000L;
+        AtomicLong clock = new AtomicLong(start);
+        OperationProgress op = new OperationProgress(ProgressKind.BACKUP, clock::get);
+        op.begin(ProgressStage.STAGE_FILES, ProgressUnit.FILES, 10);
+        assertEquals(0xFFFFB85C, BackupHudDisplayModel.accentColor(op.snapshot()));
+        assertEquals(0.20f, BackupHudDisplayModel.opacity(op.snapshot(), start), 0.001f);
+        assertEquals(0.60f, BackupHudDisplayModel.opacity(op.snapshot(), start + 75_000_000L), 0.001f);
+        assertEquals(1.0f, BackupHudDisplayModel.opacity(op.snapshot(), start + 150_000_000L), 0.001f);
+
+        op.begin(ProgressStage.ARCHIVE_WRITE, ProgressUnit.BYTES, 10);
+        assertEquals(0xFF74C9ED, BackupHudDisplayModel.accentColor(op.snapshot()));
+
+        clock.set(start + 500_000_000L);
+        op.skip();
+        assertEquals(0xFF9AAEC4, BackupHudDisplayModel.accentColor(op.snapshot()));
+        assertEquals(0x889AAEC4, BackupHudDisplayModel.barColor(op.snapshot()));
+        long finished = op.snapshot().getFinishedNanos();
+        // 1.5s retention with 400ms fade-out: full at +1.1s, 0.5 at +1.3s, 0 at +1.5s
+        assertEquals(1.0f, BackupHudDisplayModel.opacity(op.snapshot(), finished + 1_100_000_000L), 0.001f);
+        assertEquals(0.5f, BackupHudDisplayModel.opacity(op.snapshot(), finished + 1_300_000_000L), 0.001f);
+        float dying = BackupHudDisplayModel.opacity(op.snapshot(), finished + 1_495_000_000L);
+        assertFalse("Must block FontRenderer < 8 alpha flash", BackupHudDisplayModel.isRenderableOpacity(dying));
+        assertEquals(0, BackupHudDisplayModel.scaleArgb(0xFFFFFFFF, dying));
+        assertTrue(BackupHudDisplayModel.isRenderableOpacity(0.10f));
+    }
+
     @Test public void exposesDedicatedHudDisplayModel() {
         try {
             Class.forName("com.rlcmj.worldbackup.client.BackupHudDisplayModel");
