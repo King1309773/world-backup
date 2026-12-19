@@ -81,8 +81,8 @@ final class NewWorldLevelData {
         }
     }
 
-    private static byte[] renameMinecraftNbt(InputStream compressed, String displayName,
-            long maxBytes) throws IOException {
+    static NBTTagCompound readBoundedGzipNbt(InputStream compressed, long maxBytes)
+            throws IOException {
         NBTSizeTracker tracker = new NBTSizeTracker(maxBytes) {
             @Override
             public void read(long bits) {
@@ -92,12 +92,20 @@ final class NewWorldLevelData {
                 super.read(bits);
             }
         };
-        NBTTagCompound root;
         try (InputStream bounded = new BoundedInputStream(new GZIPInputStream(compressed),
                  maxBytes);
              DataInputStream input = new DataInputStream(new BufferedInputStream(bounded))) {
-            root = CompressedStreamTools.read(input, tracker);
+            return CompressedStreamTools.read(input, tracker);
         }
+    }
+
+    static long maxNbtBytes() {
+        return MAX_NBT_BYTES;
+    }
+
+    private static byte[] renameMinecraftNbt(InputStream compressed, String displayName,
+            long maxBytes) throws IOException {
+        NBTTagCompound root = readBoundedGzipNbt(compressed, maxBytes);
         if (!root.hasKey("Data", Constants.NBT.TAG_COMPOUND)) {
             throw new IOException("Missing level.dat Data compound");
         }
