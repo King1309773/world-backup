@@ -246,6 +246,13 @@ public final class ProgressRenderer {
         if (lineTop < 0 || width <= 0 || (argbColor >>> 24) < 8) return;
         String fitted = ProgressDisplayModel.fitText(text, width, font::getStringWidth);
         if (!fitted.isEmpty()) {
+            // Gui.drawRect disables GL_BLEND on exit, and FontRenderer never enables it.
+            GlStateManager.enableBlend();
+            GlStateManager.tryBlendFuncSeparate(
+                GlStateManager.SourceFactor.SRC_ALPHA,
+                GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA,
+                GlStateManager.SourceFactor.ONE,
+                GlStateManager.DestFactor.ZERO);
             font.drawStringWithShadow(fitted, (float) left, (float) (panelTop + lineTop), argbColor);
         }
     }

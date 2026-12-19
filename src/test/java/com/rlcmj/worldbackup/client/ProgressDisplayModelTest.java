@@ -347,6 +347,37 @@ public class ProgressDisplayModelTest {
     }
 
     @Test
+    public void drawHudLineEnablesAlphaBlendingBeforeRenderingShadowedText() throws Exception {
+        java.util.List<String> calls = new java.util.ArrayList<>();
+        org.objectweb.asm.ClassReader reader =
+            new org.objectweb.asm.ClassReader(ProgressRenderer.class.getName());
+        reader.accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM5) {
+            @Override
+            public org.objectweb.asm.MethodVisitor visitMethod(int access, String name,
+                    String descriptor, String signature, String[] exceptions) {
+                if (!"drawHudLine".equals(name)) return null;
+                return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM5) {
+                    @Override
+                    public void visitMethodInsn(int opcode, String owner, String methodName,
+                            String methodDesc, boolean isInterface) {
+                        calls.add(owner + "." + methodName);
+                    }
+                };
+            }
+        }, org.objectweb.asm.ClassReader.SKIP_DEBUG | org.objectweb.asm.ClassReader.SKIP_FRAMES);
+
+        int enableBlendIdx = calls.indexOf("net/minecraft/client/renderer/GlStateManager.enableBlend");
+        int blendFuncIdx = calls.indexOf("net/minecraft/client/renderer/GlStateManager.tryBlendFuncSeparate");
+        int drawIdx = calls.indexOf("net/minecraft/client/gui/FontRenderer.drawStringWithShadow");
+        assertTrue("drawHudLine must call GlStateManager.enableBlend (Gui.drawRect disables it), calls=" + calls,
+            enableBlendIdx >= 0);
+        assertTrue("drawHudLine must configure alpha blend factors, calls=" + calls,
+            blendFuncIdx >= 0);
+        assertTrue("drawHudLine must enable blend before FontRenderer.drawStringWithShadow, calls=" + calls,
+            enableBlendIdx < drawIdx && blendFuncIdx < drawIdx);
+    }
+
+    @Test
     public void progressRendererColorBufferSatisfiesLwjgl2GlGetFloatMinimumCapacity() throws Exception {
         java.lang.reflect.Field field = ProgressRenderer.class.getDeclaredField("COLOR_BUFFER");
         field.setAccessible(true);
