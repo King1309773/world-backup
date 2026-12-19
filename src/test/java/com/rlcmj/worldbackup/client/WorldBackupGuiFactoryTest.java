@@ -16,17 +16,60 @@ import java.util.regex.Pattern;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 
 public class WorldBackupGuiFactoryTest {
     @Test public void decoratesHudStylesWithoutChangingRawOrUnknownValues() {
         RecordingElement raw = new RecordingElement("worldbackup.config.backup_progress_style",
-            new String[] {"COMPACT", "DETAILED", "FUTURE_STYLE"});
+            new String[] {"COMPACT", "DETAILED", "MINIMAL", "FUTURE_STYLE"});
         IConfigElement decorated = WorldBackupGuiFactory.decorate(raw, TRANSLATOR);
         assertArrayEquals(raw.validValues, decorated.getValidValues());
         assertArrayEquals(new String[] {"translated:worldbackup.style.compact",
-            "translated:worldbackup.style.detailed", "FUTURE_STYLE"}, decorated.getValidValuesDisplay());
-        decorated.set("DETAILED");
-        assertEquals("DETAILED", raw.lastSet);
+            "translated:worldbackup.style.detailed", "translated:worldbackup.style.minimal",
+            "FUTURE_STYLE"}, decorated.getValidValuesDisplay());
+        decorated.set("MINIMAL");
+        assertEquals("MINIMAL", raw.lastSet);
+    }
+
+    @Test public void decoratesChatNoticeModesWithoutChangingRawOrUnknownValues() {
+        RecordingElement raw = new RecordingElement("worldbackup.config.chat_notice_mode",
+            new String[] {"HUD_SMART", "ALL", "ERRORS_ONLY", "FUTURE_NOTICE"});
+        IConfigElement decorated = WorldBackupGuiFactory.decorate(raw, TRANSLATOR);
+        assertArrayEquals(raw.validValues, decorated.getValidValues());
+        assertArrayEquals(new String[] {
+            "translated:worldbackup.chat_notice.hud_smart",
+            "translated:worldbackup.chat_notice.all",
+            "translated:worldbackup.chat_notice.errors_only",
+            "FUTURE_NOTICE"
+        }, decorated.getValidValuesDisplay());
+        decorated.set("ERRORS_ONLY");
+        assertEquals("ERRORS_ONLY", raw.lastSet);
+        assertEquals("FUTURE_NOTICE", WorldBackupGuiFactory.chatNoticeTranslationKey("FUTURE_NOTICE"));
+    }
+
+    @Test public void flushAndReopenLifecycleSavesPendingConfigBeforeEditorAndRebuildsConfigOnReturn() {
+        java.util.List<String> order = new java.util.ArrayList<>();
+        WorldBackupGuiFactory.flushAndOpenEditor(
+            () -> order.add("saveElements"),
+            () -> order.add("syncConfig"),
+            () -> order.add("openEditor"));
+        assertEquals(java.util.Arrays.asList("saveElements", "syncConfig", "openEditor"), order);
+
+        boolean[] rebuilt = { false };
+        WorldBackupGuiFactory.closeEditorToFreshConfig(
+            () -> order.add("editorSync"),
+            () -> { rebuilt[0] = true; order.add("rebuildConfig"); },
+            true);
+        assertTrue(rebuilt[0]);
+        assertEquals(java.util.Arrays.asList(
+            "saveElements", "syncConfig", "openEditor", "editorSync", "rebuildConfig"), order);
+
+        java.util.List<String> cancelOrder = new java.util.ArrayList<>();
+        WorldBackupGuiFactory.closeEditorToFreshConfig(
+            () -> cancelOrder.add("editorSync"),
+            () -> cancelOrder.add("rebuildConfig"),
+            false);
+        assertEquals(Collections.singletonList("rebuildConfig"), cancelOrder);
     }
     private static final Function<String, String> TRANSLATOR =
         key -> "translated:" + key;
