@@ -6,7 +6,9 @@ import com.rlcmj.worldbackup.progress.ProgressSnapshot;
 import com.rlcmj.worldbackup.runtime.BackupCoordinator;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.gui.GuiListWorldSelectionEntry;
+import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.GuiWorldSelection;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.client.settings.KeyBinding;
@@ -138,6 +140,28 @@ public final class ClientEventHandler {
     }
 
     @SubscribeEvent
+    public void onPauseMenuDraw(GuiScreenEvent.DrawScreenEvent.Post event) {
+        if (!(event.getGui() instanceof GuiIngameMenu)
+                || !WorldBackupConfig.enabled
+                || !WorldBackupConfig.showPauseMenuStatus) return;
+        Minecraft minecraft = Minecraft.getMinecraft();
+        IntegratedServer server = minecraft.getIntegratedServer();
+        if (server == null || minecraft.world == null || minecraft.fontRenderer == null) return;
+        boolean scheduled = WorldBackupConfig.scheduledEnabled;
+        long remaining = automaticBackupPolicy.remainingScheduledNanos(server, scheduled);
+        ProgressSnapshot lastSnapshot = coordinator.getBackupProgress(server);
+        String line = PauseMenuStatusFormatter.format(scheduled, remaining, lastSnapshot,
+            System.nanoTime(), (key, arguments) -> I18n.format(key, arguments));
+        GuiScreen screen = event.getGui();
+        String fitted = ProgressDisplayModel.fitText(line, Math.max(0, screen.width - 16),
+            minecraft.fontRenderer::getStringWidth);
+        if (!fitted.isEmpty()) {
+            int y = Math.max(2, screen.height - minecraft.fontRenderer.FONT_HEIGHT - 6);
+            minecraft.fontRenderer.drawStringWithShadow(fitted, 8.0f, (float) y, 0xFFB8C2CC);
+        }
+    }
+
+    @SubscribeEvent
     public void onWorldSelectionActionPre(GuiScreenEvent.ActionPerformedEvent.Pre event) {
         if (RestoreUiGuard.blocks(coordinator.isRestoreActive(),
                 event.getGui() instanceof GuiWorldSelection)) {
@@ -205,6 +229,13 @@ public final class ClientEventHandler {
             if (remainingNanos > 0L) return false;
             remainingNanos = intervalNanos;
             return true;
+        }
+
+        long remainingNanos(Object server, boolean enabled) {
+            if (!enabled || server == null || !armed || server != serverIdentity) {
+                return -1L;
+            }
+            return Math.max(0L, remainingNanos);
         }
     }
 
@@ -278,6 +309,10 @@ public final class ClientEventHandler {
             if (!paused) {
                 worldLoadPolicy.tick(server, worldLoadEnabled, now, requester);
             }
+        }
+
+        long remainingScheduledNanos(Object server, boolean scheduledEnabled) {
+            return scheduledTimer.remainingNanos(server, scheduledEnabled);
         }
     }
 

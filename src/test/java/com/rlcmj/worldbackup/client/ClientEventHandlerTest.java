@@ -356,4 +356,35 @@ public class ClientEventHandlerTest {
         assertEquals(Arrays.asList(BackupTrigger.WORLD_LOAD, BackupTrigger.SCHEDULED),
             requester.triggers);
     }
+
+    @Test
+    public void backupTimerExposesReadOnlyRemainingNanosWhilePausedWithoutMutatingState() {
+        ClientEventHandler.AutomaticBackupTickPolicy policy =
+            new ClientEventHandler.AutomaticBackupTickPolicy();
+        RecordingRequester requester = new RecordingRequester();
+        Object server = new Object();
+        long interval = TimeUnit.SECONDS.toNanos(20L);
+        long second = TimeUnit.SECONDS.toNanos(1L);
+
+        assertEquals(-1L, policy.remainingScheduledNanos(server, true));
+        policy.tick(server, false, true, interval, 0L, false, requester);
+        assertEquals(20L * second, policy.remainingScheduledNanos(server, true));
+
+        policy.tick(server, false, true, interval, 8L * second, false, requester);
+        assertEquals(12L * second, policy.remainingScheduledNanos(server, true));
+
+        // Paused ticks and repeated read-only queries must not advance or reset remainingNanos.
+        policy.tick(server, false, true, interval, 100L * second, true, requester);
+        assertEquals(12L * second, policy.remainingScheduledNanos(server, true));
+        assertEquals(12L * second, policy.remainingScheduledNanos(server, true));
+        assertEquals(-1L, policy.remainingScheduledNanos(server, false));
+        assertEquals(-1L, policy.remainingScheduledNanos(new Object(), true));
+        assertEquals(-1L, policy.remainingScheduledNanos(null, true));
+
+        // Resuming after read-only queries fires at exact 12s remaining mark.
+        policy.tick(server, false, true, interval, 112L * second - 1L, false, requester);
+        assertEquals(0, requester.requests);
+        policy.tick(server, false, true, interval, 112L * second, false, requester);
+        assertEquals(1, requester.requests);
+    }
 }
