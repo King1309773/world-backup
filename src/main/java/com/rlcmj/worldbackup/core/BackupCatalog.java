@@ -8,6 +8,7 @@ import java.util.Objects;
 public final class BackupCatalog {
     public static final int FORMAT_VERSION = 1;
     public static final int METADATA_FORMAT_VERSION = 2;
+    public static final int CAS_FORMAT_VERSION = 3;
 
     private int formatVersion;
     private String worldId;
@@ -17,7 +18,8 @@ public final class BackupCatalog {
     private BackupCatalog() { }
 
     private BackupCatalog(String worldId, String displayName, int formatVersion) {
-        if (formatVersion != FORMAT_VERSION && formatVersion != METADATA_FORMAT_VERSION) {
+        if (formatVersion != FORMAT_VERSION && formatVersion != METADATA_FORMAT_VERSION
+                && formatVersion != CAS_FORMAT_VERSION) {
             throw new IllegalArgumentException("Unsupported catalog format: " + formatVersion);
         }
         this.formatVersion = formatVersion;

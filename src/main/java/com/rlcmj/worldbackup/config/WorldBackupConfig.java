@@ -31,6 +31,12 @@ public final class WorldBackupConfig {
     @Config.LangKey("worldbackup.config.incremental_snapshot_enabled")
     public static boolean incrementalSnapshotEnabled = true;
 
+    @Config.LangKey("worldbackup.config.chunk_deduplication_enabled")
+    public static boolean chunkDeduplicationEnabled = true;
+
+    @Config.LangKey("worldbackup.config.skip_unchanged_backups")
+    public static boolean skipUnchangedBackups = true;
+
     @Config.RangeInt(min = 0, max = 1024)
     @Config.LangKey("worldbackup.config.background_io_limit")
     public static int backgroundIoLimitMiBPerSecond = 0;

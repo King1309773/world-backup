@@ -20,6 +20,8 @@ public final class ConfigSnapshot {
     private final CompressionProfile compressionProfile;
     private final boolean exitBackupPreferSpeed;
     private final boolean incrementalSnapshotEnabled;
+    private final boolean chunkDeduplicationEnabled;
+    private final boolean skipUnchangedBackups;
     private final int backgroundIoLimitMiBPerSecond;
     private final boolean showBackupProgress;
     private final BackupProgressPosition backupProgressPosition;
@@ -35,6 +37,8 @@ public final class ConfigSnapshot {
             boolean worldLoadEnabled, boolean exitEnabled, BackupMode mode,
             CompressionProfile compressionProfile, boolean exitBackupPreferSpeed,
             boolean incrementalSnapshotEnabled,
+            boolean chunkDeduplicationEnabled,
+            boolean skipUnchangedBackups,
             int backgroundIoLimitMiBPerSecond,
             boolean showBackupProgress, BackupProgressPosition backupProgressPosition,
             BackupProgressStyle backupProgressStyle, int backupProgressOffsetX, int backupProgressOffsetY,
@@ -49,6 +53,8 @@ public final class ConfigSnapshot {
             "compressionProfile");
         this.exitBackupPreferSpeed = exitBackupPreferSpeed;
         this.incrementalSnapshotEnabled = incrementalSnapshotEnabled;
+        this.chunkDeduplicationEnabled = chunkDeduplicationEnabled;
+        this.skipUnchangedBackups = skipUnchangedBackups;
         this.backgroundIoLimitMiBPerSecond = backgroundIoLimitMiBPerSecond;
         this.showBackupProgress = showBackupProgress;
         this.backupProgressPosition = backupProgressPosition == null
@@ -128,6 +134,8 @@ public final class ConfigSnapshot {
             compressionProfile,
             WorldBackupConfig.exitBackupPreferSpeed,
             incrementalSnapshotEnabled,
+            WorldBackupConfig.chunkDeduplicationEnabled,
+            WorldBackupConfig.skipUnchangedBackups,
             Math.max(0, Math.min(1024, WorldBackupConfig.backgroundIoLimitMiBPerSecond)),
             WorldBackupConfig.showBackupProgress,
             WorldBackupConfig.backupProgressPosition,
@@ -193,6 +201,14 @@ public final class ConfigSnapshot {
 
     public boolean isIncrementalSnapshotEnabled() {
         return incrementalSnapshotEnabled;
+    }
+
+    public boolean isChunkDeduplicationEnabled() {
+        return chunkDeduplicationEnabled;
+    }
+
+    public boolean isSkipUnchangedBackups() {
+        return skipUnchangedBackups;
     }
 
     public int getBackgroundIoLimitMiBPerSecond() {

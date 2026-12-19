@@ -4,15 +4,17 @@ import java.util.Objects;
 
 public final class BackupResult {
     private final boolean success;
+    private final boolean skipped;
     private final String versionId;
     private final long elapsedMillis;
     private final long originalBytes;
     private final long archiveBytes;
     private final String errorKey;
 
-    private BackupResult(boolean success, String versionId, long elapsedMillis,
+    private BackupResult(boolean success, boolean skipped, String versionId, long elapsedMillis,
                          long originalBytes, long archiveBytes, String errorKey) {
         this.success = success;
+        this.skipped = skipped;
         this.versionId = success ? requireText(versionId, "versionId") : versionId;
         this.elapsedMillis = requireNonNegative(elapsedMillis, "elapsedMillis");
         this.originalBytes = requireNonNegative(originalBytes, "originalBytes");
@@ -22,12 +24,17 @@ public final class BackupResult {
 
     public static BackupResult success(String versionId, long elapsedMillis,
                                        long originalBytes, long archiveBytes) {
-        return new BackupResult(true, versionId, elapsedMillis, originalBytes, archiveBytes, null);
+        return new BackupResult(true, false, versionId, elapsedMillis, originalBytes, archiveBytes, null);
+    }
+
+    public static BackupResult skipped(String referenceVersionId, long elapsedMillis,
+                                       long originalBytes) {
+        return new BackupResult(true, true, referenceVersionId, elapsedMillis, originalBytes, 0L, null);
     }
 
     public static BackupResult failure(String errorKey, long elapsedMillis,
                                        long originalBytes, long archiveBytes) {
-        return new BackupResult(false, null, elapsedMillis, originalBytes, archiveBytes,
+        return new BackupResult(false, false, null, elapsedMillis, originalBytes, archiveBytes,
             errorKey);
     }
 
@@ -48,6 +55,10 @@ public final class BackupResult {
 
     public boolean isSuccess() {
         return success;
+    }
+
+    public boolean isSkipped() {
+        return skipped;
     }
 
     public String getVersionId() {
@@ -80,6 +91,7 @@ public final class BackupResult {
         }
         BackupResult that = (BackupResult) other;
         return success == that.success
+            && skipped == that.skipped
             && elapsedMillis == that.elapsedMillis
             && originalBytes == that.originalBytes
             && archiveBytes == that.archiveBytes
@@ -89,7 +101,7 @@ public final class BackupResult {
 
     @Override
     public int hashCode() {
-        return Objects.hash(success, versionId, elapsedMillis, originalBytes, archiveBytes,
+        return Objects.hash(success, skipped, versionId, elapsedMillis, originalBytes, archiveBytes,
             errorKey);
     }
 }

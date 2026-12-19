@@ -65,6 +65,8 @@ public class ConfigSnapshotTest {
         WorldBackupConfig.compressionProfile = CompressionProfile.BALANCED;
         WorldBackupConfig.exitBackupPreferSpeed = false;
         WorldBackupConfig.incrementalSnapshotEnabled = true;
+        WorldBackupConfig.chunkDeduplicationEnabled = true;
+        WorldBackupConfig.skipUnchangedBackups = true;
         WorldBackupConfig.showBackupProgress = true;
         WorldBackupConfig.backupProgressPosition = BackupProgressPosition.TOP_LEFT;
         WorldBackupConfig.backupProgressStyle = BackupProgressStyle.COMPACT;
@@ -90,6 +92,8 @@ public class ConfigSnapshotTest {
         assertEquals(BackupMode.INCREMENTAL, snapshot.getMode());
         assertEquals(CompressionProfile.BALANCED, snapshot.getCompressionProfile());
         assertTrue(snapshot.isIncrementalSnapshotEnabled());
+        assertTrue(snapshot.isChunkDeduplicationEnabled());
+        assertTrue(snapshot.isSkipUnchangedBackups());
         assertTrue(snapshot.isShowBackupProgress());
         assertEquals(BackupProgressPosition.TOP_LEFT, snapshot.getBackupProgressPosition());
         assertEquals(BackupProgressStyle.COMPACT, snapshot.getBackupProgressStyle());
@@ -209,6 +213,8 @@ public class ConfigSnapshotTest {
         ConfigSnapshot first = ConfigSnapshot.capture(gameDir);
         WorldBackupConfig.compressionProfile = CompressionProfile.SMALL;
         WorldBackupConfig.incrementalSnapshotEnabled = true;
+        WorldBackupConfig.chunkDeduplicationEnabled = true;
+        WorldBackupConfig.skipUnchangedBackups = true;
         ConfigSnapshot next = ConfigSnapshot.capture(gameDir);
 
         assertEquals(CompressionProfile.FAST, first.getCompressionProfile());
