@@ -2,6 +2,7 @@ package com.rlcmj.worldbackup;
 
 import com.rlcmj.worldbackup.client.ClientEventHandler;
 import com.rlcmj.worldbackup.client.ClientMessages;
+import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.runtime.BackupCoordinator;
 import net.minecraft.client.Minecraft;
 import net.minecraftforge.common.MinecraftForge;
@@ -46,6 +47,11 @@ public final class WorldBackup {
             @Override
             public void sendMessage(String key, Object... arguments) {
                 ClientMessages.send(key, arguments);
+            }
+
+            @Override
+            public void sendBackupMessage(BackupTrigger trigger, String key, Object... arguments) {
+                ClientMessages.sendBackup(trigger, key, arguments);
             }
         };
     }

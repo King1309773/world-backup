@@ -59,6 +59,9 @@ public final class BackupCoordinator {
         Path gameDir();
         void scheduleClient(Runnable command);
         void sendMessage(String key, Object... arguments);
+        default void sendBackupMessage(BackupTrigger trigger, String key, Object... arguments) {
+            sendMessage(key, arguments);
+        }
 
         ClientBridge HEADLESS = new ClientBridge() {
             @Override public Path gameDir() {
@@ -113,20 +116,20 @@ public final class BackupCoordinator {
         Objects.requireNonNull(server, "server");
         Objects.requireNonNull(trigger, "trigger");
         if (!runtime.normalBackupsEnabled(server)) {
-            runtime.message("worldbackup.message.disabled");
+            runtime.backupMessage(trigger, "worldbackup.message.disabled");
             return false;
         }
         ActiveBackupState candidate = new ActiveBackupState(server, trigger, clock.nanoTime());
         synchronized (arbitration) {
             if (maintenanceArbitrator.isBusy() || shutdownArbitrating.get()
                     || !active.compareAndSet(null, candidate)) {
-                if (notifyBusy) runtime.message("worldbackup.message.busy");
+                if (notifyBusy) runtime.backupMessage(trigger, "worldbackup.message.busy");
                 return false;
             }
             candidate.progress = new ActiveBackupState.BackupProgress(server, clock);
             lastBackupProgress = candidate.progress;
         }
-        runtime.message("worldbackup.message.start");
+        runtime.backupMessage(trigger, "worldbackup.message.start");
         try {
             candidate.watchdog = watchdog.schedule(() -> timeout(candidate), timeoutNanos);
             runtime.schedule(server, () -> captureAndStart(candidate));
@@ -304,24 +307,28 @@ public final class BackupCoordinator {
                 }
             }
             if (exitProgress != null) {
-                if (failure == null && exitResult != null && exitResult.isSuccess()) {
+                if (failure == null && exitResult != null && exitResult.isSkipped()) {
+                    exitProgress.operation.skip();
+                } else if (failure == null && exitResult != null && exitResult.isSuccess()) {
                     exitProgress.operation.succeed();
                 } else exitProgress.operation.fail();
             }
             if (failure != null) {
                 LOGGER.error("Exit backup failed after {} s", secondsSince(startedNanos), failure);
-                runtime.message("worldbackup.message.failure", secondsSince(startedNanos),
-                    errorComponent(failure));
+                runtime.backupMessage(BackupTrigger.EXIT, "worldbackup.message.failure",
+                    secondsSince(startedNanos), errorComponent(failure));
             } else if (exitResult != null && exitResult.isSkipped()) {
                 LOGGER.info("Exit backup skipped after {} s (no substantial changes since {})",
                     secondsSince(startedNanos), exitResult.getVersionId());
-                runtime.message("worldbackup.message.skipped_unchanged");
+                runtime.backupMessage(BackupTrigger.EXIT, "worldbackup.message.skipped_unchanged");
             } else if (exitResult != null && exitResult.isSuccess()) {
-                runtime.message("worldbackup.message.success", secondsSince(startedNanos));
+                runtime.backupMessage(BackupTrigger.EXIT, "worldbackup.message.success",
+                    secondsSince(startedNanos));
             } else if (exitResult != null) {
                 LOGGER.error("Exit backup failed after {} s: {}", secondsSince(startedNanos),
                     exitResult.getErrorKey());
-                runtime.message("worldbackup.message.failure", secondsSince(startedNanos),
+                runtime.backupMessage(BackupTrigger.EXIT, "worldbackup.message.failure",
+                    secondsSince(startedNanos),
                     new TextComponentTranslation(exitResult.getErrorKey()));
             }
         } finally {
@@ -636,28 +643,30 @@ public final class BackupCoordinator {
             }
             if (!backup.finished.compareAndSet(false, true)) return;
             if (!completion.timedOut && completion.failure == null && completion.result != null
+                    && completion.result.isSkipped()) backup.progress.operation.skip();
+            else if (!completion.timedOut && completion.failure == null && completion.result != null
                     && completion.result.isSuccess()) backup.progress.operation.succeed();
             else backup.progress.operation.fail();
             active.compareAndSet(backup, null);
             String elapsed = secondsSince(backup.startedNanos);
             if (completion.timedOut) {
                 LOGGER.warn("Backup timed out after {} s", elapsed);
-                runtime.message("worldbackup.error.timeout", elapsed);
+                runtime.backupMessage(backup.trigger, "worldbackup.error.timeout", elapsed);
             } else if (completion.failure != null) {
                 LOGGER.error("Backup failed after {} s", elapsed, completion.failure);
-                runtime.message("worldbackup.message.failure", elapsed,
+                runtime.backupMessage(backup.trigger, "worldbackup.message.failure", elapsed,
                     errorComponent(completion.failure));
             } else if (completion.result != null && completion.result.isSkipped()) {
                 LOGGER.info("Backup skipped after {} s (no substantial changes since {})",
                     elapsed, completion.result.getVersionId());
-                runtime.message("worldbackup.message.skipped_unchanged");
+                runtime.backupMessage(backup.trigger, "worldbackup.message.skipped_unchanged");
             } else if (completion.result != null && completion.result.isSuccess()) {
-                runtime.message("worldbackup.message.success", elapsed);
+                runtime.backupMessage(backup.trigger, "worldbackup.message.success", elapsed);
             } else {
                 String key = completion.result == null ? "worldbackup.error.archive_write"
                     : completion.result.getErrorKey();
                 LOGGER.error("Backup failed after {} s: {}", elapsed, key);
-                runtime.message("worldbackup.message.failure", elapsed,
+                runtime.backupMessage(backup.trigger, "worldbackup.message.failure", elapsed,
                     new TextComponentTranslation(key));
             }
         } finally {
@@ -694,7 +703,7 @@ public final class BackupCoordinator {
                 try {
                     worker.submit(() -> retryDeferredCleanup(backup, snapshot));
                 } catch (Throwable rejected) {
-                    runtime.message("worldbackup.message.failure",
+                    runtime.backupMessage(backup.trigger, "worldbackup.message.failure",
                         secondsSince(backup.startedNanos), errorComponent(rejected));
                     backup.progress.operation.fail();
                     backup.finished.set(true);
@@ -725,7 +734,7 @@ public final class BackupCoordinator {
         }
         if (lastFailure != null) {
             LOGGER.warn("Deferred snapshot cleanup failed", lastFailure);
-            runtime.message("worldbackup.message.failure",
+            runtime.backupMessage(backup.trigger, "worldbackup.message.failure",
                 secondsSince(backup.startedNanos), errorComponent(lastFailure));
         }
         if (lastFailure == null) backup.progress.operation.cancel();
@@ -966,6 +975,9 @@ public final class BackupCoordinator {
         void schedule(Object server, Runnable command);
         default void scheduleClient(Runnable command) { command.run(); }
         void message(String key, Object... arguments);
+        default void backupMessage(BackupTrigger trigger, String key, Object... arguments) {
+            message(key, arguments);
+        }
     }
 
     interface NanoClock { long nanoTime(); }

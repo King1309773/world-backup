@@ -150,6 +150,29 @@ public class BackupProgressTest {
         assertFalse(coordinator.isRestoreActive());
     }
 
+    @Test public void skippedAutomaticAndExitBackupsPublishSkippedTerminalStatusAndTriggerMessages() throws Exception {
+        QueueWorker worker = new QueueWorker();
+        RecordingRuntime runtime = new RecordingRuntime();
+        runtime.customResult = BackupResult.skipped("v1", 5L, 0L);
+        BackupCoordinator coordinator = coordinator(runtime, worker);
+        Object server = new Object();
+
+        assertTrue(coordinator.request(server, BackupTrigger.SCHEDULED));
+        await(() -> !worker.tasks.isEmpty());
+        worker.runNext();
+        ProgressSnapshot scheduled = coordinator.getBackupProgress(server);
+        assertEquals(ProgressStatus.SKIPPED, scheduled.getStatus());
+        assertEquals(-1, scheduled.getPercent());
+        assertTrue(runtime.triggerMessages.contains("SCHEDULED:worldbackup.message.start"));
+        assertTrue(runtime.triggerMessages.contains("SCHEDULED:worldbackup.message.skipped_unchanged"));
+
+        coordinator.onServerStopping(server);
+        ProgressSnapshot exit = coordinator.getBackupProgress(server);
+        assertEquals(ProgressStatus.SKIPPED, exit.getStatus());
+        assertEquals(-1, exit.getPercent());
+        assertTrue(runtime.triggerMessages.contains("EXIT:worldbackup.message.skipped_unchanged"));
+    }
+
     @Test public void synchronousExitOwnsItsSessionAndSkippedExitLeavesLastResult() {
         QueueWorker worker = new QueueWorker();
         RecordingRuntime runtime = new RecordingRuntime();
@@ -505,6 +528,8 @@ public class BackupProgressTest {
         final CountDownLatch runEntered = new CountDownLatch(1), runRelease = new CountDownLatch(1);
         final List<BackupTrigger> triggers = new CopyOnWriteArrayList<>();
         final List<String> messages = new CopyOnWriteArrayList<>();
+        final List<String> triggerMessages = new CopyOnWriteArrayList<>();
+        BackupResult customResult;
         int cleanupFailures, snapshotCleanupFailures;
         Runnable beforeCleanup = () -> { };
         Runnable beforeExitRun = () -> { };
@@ -543,7 +568,7 @@ public class BackupProgressTest {
                 "world", "World", BackupMode.FULL, trigger, 10, 5, 0);
         }
         @Override public BackupResult run(BackupCoordinator.BackupJob job, BackupCancellation cancel) {
-            return BackupResult.success("version", 0, 0, 0);
+            return customResult != null ? customResult : BackupResult.success("version", 0, 0, 0);
         }
         @Override public BackupResult run(BackupCoordinator.BackupJob job,
                                           BackupCancellation cancel, ProgressSink sink) {
@@ -571,5 +596,9 @@ public class BackupProgressTest {
             clientCallbacks.add(command);
         }
         @Override public void message(String key, Object... args) { messages.add(key); }
+        @Override public void backupMessage(BackupTrigger trigger, String key, Object... args) {
+            triggerMessages.add((trigger == null ? "NULL" : trigger.name()) + ":" + key);
+            message(key, args);
+        }
     }
 }

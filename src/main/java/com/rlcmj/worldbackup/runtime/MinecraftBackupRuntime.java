@@ -192,4 +192,8 @@ final class MinecraftBackupRuntime implements BackupCoordinator.Runtime {
     @Override public void message(String key, Object... arguments) {
         clientBridge.sendMessage(key, arguments);
     }
+
+    @Override public void backupMessage(BackupTrigger trigger, String key, Object... arguments) {
+        clientBridge.sendBackupMessage(trigger, key, arguments);
+    }
 }
