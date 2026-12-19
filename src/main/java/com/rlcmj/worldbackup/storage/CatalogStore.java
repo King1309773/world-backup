@@ -6,6 +6,8 @@ import com.google.gson.JsonIOException;
 import com.rlcmj.worldbackup.core.BackupCatalog;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.BackupException;
+import com.rlcmj.worldbackup.core.BackupMode;
+import com.rlcmj.worldbackup.core.BackupStorageFormat;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.core.FileFingerprint;
 import com.rlcmj.worldbackup.core.PortablePaths;
@@ -372,12 +374,15 @@ public final class CatalogStore {
             if (catalog == null || isBlank(catalog.getWorldId()) || isBlank(catalog.getDisplayName())) {
                 throw corrupt();
             }
-            boolean legacy = catalog.getFormatVersion() == BackupCatalog.FORMAT_VERSION;
-            if (!legacy && catalog.getFormatVersion() != BackupCatalog.METADATA_FORMAT_VERSION) {
+            int formatVersion = catalog.getFormatVersion();
+            boolean legacy = formatVersion == BackupCatalog.FORMAT_VERSION;
+            boolean metadata = formatVersion == BackupCatalog.METADATA_FORMAT_VERSION;
+            boolean cas = formatVersion == BackupCatalog.CAS_FORMAT_VERSION;
+            if (!legacy && !metadata && !cas) {
                 throw corrupt();
             }
             for (BackupVersion version : catalog.getVersions()) {
-                validate(version);
+                validate(version, formatVersion);
                 if (legacy && (!version.getLabel().isEmpty() || version.isPinned())) throw corrupt();
             }
         } catch (BackupException failure) {
@@ -387,7 +392,7 @@ public final class CatalogStore {
         }
     }
 
-    private static void validate(BackupVersion version) throws BackupException {
+    private static void validate(BackupVersion version, int formatVersion) throws BackupException {
         if (version == null || isBlank(version.getId())
             || version.getTrigger() == null || version.getMode() == null
             || isBlank(version.getArchiveName()) || version.getManifest() == null
@@ -397,6 +402,27 @@ public final class CatalogStore {
             || version.getCreatedAt() < 0L || version.getOriginalBytes() < 0L
             || version.getArchiveBytes() < 0L || version.getDurationMillis() < 0L) {
             throw corrupt();
+        }
+        if (formatVersion < BackupCatalog.CAS_FORMAT_VERSION) {
+            if (version.isCas() || version.getRecipeSha256() != null
+                    || version.getSemanticHash() != null) {
+                throw corrupt();
+            }
+        } else {
+            if (version.getSemanticHash() != null
+                    && !BackupVersion.isValidSha256(version.getSemanticHash())) {
+                throw corrupt();
+            }
+            if (version.getStorageFormat() == BackupStorageFormat.CAS_PACK_V1) {
+                if (!BackupVersion.isValidSha256(version.getRecipeSha256())
+                        || version.getParentId() != null || version.getBaseId() != null
+                        || (version.getMode() != BackupMode.INCREMENTAL
+                            && version.getMode() != BackupMode.FULL)) {
+                    throw corrupt();
+                }
+            } else if (version.getRecipeSha256() != null) {
+                throw corrupt();
+            }
         }
         PortablePaths.requireSafeBasename(version.getArchiveName());
         for (Map.Entry<String, FileFingerprint> entry : version.getManifest().getFiles().entrySet()) {

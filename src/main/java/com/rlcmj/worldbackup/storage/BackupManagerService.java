@@ -1,5 +1,6 @@
 package com.rlcmj.worldbackup.storage;
 
+import com.rlcmj.worldbackup.core.BackgroundIoLimiter;
 import com.rlcmj.worldbackup.core.BackupCatalog;
 import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupVersion;
@@ -82,7 +83,8 @@ public final class BackupManagerService {
             if (selected.getLabel().equals(label) && selected.isPinned() == pinned) return source;
 
             BackupCatalog updated = BackupCatalog.empty(source.getWorldId(),
-                source.getDisplayName(), BackupCatalog.METADATA_FORMAT_VERSION);
+                source.getDisplayName(),
+                Math.max(source.getFormatVersion(), BackupCatalog.METADATA_FORMAT_VERSION));
             BackupVersion edited = selected.withMetadata(label, pinned);
             for (BackupVersion version : source.getVersions()) {
                 updated.add(version == selected ? edited : version);
@@ -122,11 +124,26 @@ public final class BackupManagerService {
         catalogs.saveReplacing(repo, original, plan.getCatalog(), cancellation);
 
         List<String> warnings = new ArrayList<>();
+        Set<String> casArchives = new LinkedHashSet<>();
+        for (BackupVersion version : source.getVersions()) {
+            if (version.isCas()) casArchives.add(version.getArchiveName());
+        }
         for (String archiveName : plan.getArchiveNamesToDelete()) {
             try {
                 String safeName = PortablePaths.requireSafeBasename(archiveName);
-                Path archive = repo.resolve(safeName).toAbsolutePath().normalize();
-                if (!archive.getParent().equals(repo)) throw new IOException("archive escaped");
+                boolean isCasRecipe = casArchives.contains(archiveName);
+                Path container = isCasRecipe ? repo.resolve("snapshots").toAbsolutePath().normalize() : repo;
+                if (isCasRecipe && !Files.exists(container, LinkOption.NOFOLLOW_LINKS)) continue;
+                if (isCasRecipe) {
+                    BasicFileAttributes containerAttr = Files.readAttributes(container,
+                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (!containerAttr.isDirectory() || containerAttr.isOther()
+                            || Files.isSymbolicLink(container) || !container.equals(container.toRealPath())) {
+                        throw new IOException("unsafe snapshots directory");
+                    }
+                }
+                Path archive = container.resolve(safeName).toAbsolutePath().normalize();
+                if (!archive.getParent().equals(container)) throw new IOException("archive escaped");
                 if (!Files.exists(archive, LinkOption.NOFOLLOW_LINKS)) continue;
                 BasicFileAttributes attributes = Files.readAttributes(archive,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
@@ -137,6 +154,14 @@ public final class BackupManagerService {
                 Files.delete(archive);
             } catch (IOException | RuntimeException failure) {
                 warnings.add(archiveName);
+            }
+        }
+        if (!casArchives.isEmpty() || Files.exists(repo.resolve(PackStore.PACKS_DIR), LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                new PackCompactor().collectAndCompact(repo, plan.getCatalog(), true,
+                    cancellation, BackgroundIoLimiter.unlimited());
+            } catch (BackupException | RuntimeException ignored) {
+                // Catalog is already committed; compaction retries on the next backup or delete.
             }
         }
         return new DeleteResult(plan.getCatalog(), warnings);

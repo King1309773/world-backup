@@ -58,7 +58,12 @@ final class RestoreChainPlanner {
             throw chainError("Cycle at version: " + current.getId());
         }
         List<BackupVersion> chain;
-        if (current.getMode() == BackupMode.FULL || current.getMode() == BackupMode.OVERWRITE) {
+        if (current.isCas()) {
+            if (current.getParentId() != null || current.getBaseId() != null) {
+                throw chainError("Independent CAS backup has dependencies: " + current.getId());
+            }
+            chain = Collections.singletonList(current);
+        } else if (current.getMode() == BackupMode.FULL || current.getMode() == BackupMode.OVERWRITE) {
             if (current.getParentId() != null || current.getBaseId() != null) {
                 throw chainError("Independent backup has dependencies: " + current.getId());
             }

@@ -104,9 +104,12 @@ public final class BackupRepository {
             String displayName, ConfigSnapshot config, BackupCancellation cancellation,
             ProgressSink progress, BackgroundIoLimiter backgroundIo) throws BackupException {
         ProgressStep step = ProgressSink.safe(progress).begin(ProgressStage.PREFLIGHT, ProgressUnit.NONE, -1);
+        boolean useCas = config.getMode() == BackupMode.INCREMENTAL && config.isChunkDeduplicationEnabled();
+        boolean skipUnchanged = config.isSkipUnchangedBackups();
         SnapshotPlan plan = preflight(world, repository, worldId, displayName, config.getMode(),
             config.isIncrementalSnapshotEnabled(), config.getMaxVersions(),
-            config.getIncrementsPerBase(), config.getCompressionProfile(), config, cancellation, backgroundIo);
+            config.getIncrementsPerBase(), config.getCompressionProfile(), config,
+            useCas, skipUnchanged, cancellation, backgroundIo);
         step.complete();
         return plan;
     }
@@ -124,13 +127,24 @@ public final class BackupRepository {
             int maxVersions, int incrementsPerBase, CompressionProfile profile,
             BackupCancellation cancellation, BackgroundIoLimiter backgroundIo) throws BackupException {
         return preflight(world, repository, worldId, displayName, mode, incrementalEnabled,
-            maxVersions, incrementsPerBase, profile, null, cancellation, backgroundIo);
+            maxVersions, incrementsPerBase, profile, null, false, false, cancellation, backgroundIo);
+    }
+
+    SnapshotPlan preflight(Path world, Path repository, String worldId,
+            String displayName, BackupMode mode, boolean incrementalEnabled,
+            int maxVersions, int incrementsPerBase, CompressionProfile profile,
+            boolean useCas, boolean skipUnchanged, BackupCancellation cancellation,
+            BackgroundIoLimiter backgroundIo) throws BackupException {
+        return preflight(world, repository, worldId, displayName, mode, incrementalEnabled,
+            maxVersions, incrementsPerBase, profile, null, useCas, skipUnchanged,
+            cancellation, backgroundIo);
     }
 
     private SnapshotPlan preflight(Path worldRoot, Path repoRoot, String worldId,
             String displayName, BackupMode mode, boolean incrementalEnabled,
             int maxVersions, int incrementsPerBase, CompressionProfile profile,
-            ConfigSnapshot config, BackupCancellation cancellation, BackgroundIoLimiter backgroundIo)
+            ConfigSnapshot config, boolean useCas, boolean skipUnchanged,
+            BackupCancellation cancellation, BackgroundIoLimiter backgroundIo)
             throws BackupException {
         validateArguments(worldRoot, repoRoot, worldId, displayName, mode,
             BackupTrigger.MANUAL, maxVersions, incrementsPerBase, 0L, cancellation);
@@ -142,7 +156,7 @@ public final class BackupRepository {
             try {
                 return preflightLocked(worldRoot, repoRoot, worldId, displayName, mode,
                     incrementalEnabled, maxVersions, incrementsPerBase, profile, config,
-                    cancellation, backgroundIo);
+                    useCas, skipUnchanged, cancellation, backgroundIo);
             } finally {
                 repoLock.unlock();
             }
@@ -152,7 +166,8 @@ public final class BackupRepository {
     private SnapshotPlan preflightLocked(Path worldRoot, Path repoRoot, String worldId,
             String displayName, BackupMode mode, boolean incrementalEnabled,
             int maxVersions, int incrementsPerBase, CompressionProfile profile,
-            ConfigSnapshot config, BackupCancellation cancellation, BackgroundIoLimiter backgroundIo)
+            ConfigSnapshot config, boolean useCas, boolean skipUnchanged,
+            BackupCancellation cancellation, BackgroundIoLimiter backgroundIo)
             throws BackupException {
         {
             checkCancellation(cancellation);
@@ -170,8 +185,46 @@ public final class BackupRepository {
                 List<BackupVersion> chain = Collections.emptyList();
                 Map<String, SnapshotDependency> dependencies = new java.util.LinkedHashMap<>();
                 BackupVersion latest = latest(catalog.getVersions());
+                CasRecipeStore.CasRecipe parentCasRecipe = null;
+                PackStore.PackIndex healthyPackIndex = null;
+                if (useCas && mode == BackupMode.INCREMENTAL) {
+                    healthyPackIndex = PackStore.openIndex(repository, cancellation);
+                    if (latest != null && latest.isCas()) {
+                        try {
+                            CasRecipeStore.CasRecipe loaded = CasRecipeStore.readVerified(
+                                repository, latest.getArchiveName(), latest.getRecipeSha256(),
+                                cancellation);
+                            boolean allPresent = true;
+                            for (String blobSha : CasRecipeStore.collectReferencedBlobs(loaded)) {
+                                if (!healthyPackIndex.contains(blobSha)) {
+                                    allPresent = false;
+                                    break;
+                                }
+                            }
+                            if (allPresent) {
+                                parent = latest;
+                                parentCasRecipe = loaded;
+                                chain = Collections.singletonList(latest);
+                            }
+                        } catch (BackupException failure) {
+                            checkCancellation(cancellation);
+                            if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
+                                throw failure;
+                            }
+                            // Corrupt parent recipe or missing pack blob -> disable sparse reuse so backup self-heals.
+                        }
+                    }
+                    checkCancellation(cancellation);
+                    return new SnapshotPlan(world, repository, worldId, displayName, mode,
+                        maxVersions, incrementsPerBase, profile, config, catalog, parent, chain,
+                        dependencies, indexStamp, Files.readAttributes(repository,
+                            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey(),
+                        Files.readAttributes(world, BasicFileAttributes.class,
+                            LinkOption.NOFOLLOW_LINKS).fileKey(), incrementalEnabled && parent != null,
+                        true, skipUnchanged, parentCasRecipe, healthyPackIndex);
+                }
                 if (mode == BackupMode.INCREMENTAL && latest != null
-                        && latest.getMode() != BackupMode.OVERWRITE) {
+                        && latest.getMode() != BackupMode.OVERWRITE && !latest.isCas()) {
                     try {
                         List<BackupVersion> selected = SnapshotChain.resolve(catalog, latest);
                         if (selected.size() - 1 < incrementsPerBase) {
@@ -204,7 +257,8 @@ public final class BackupRepository {
                     dependencies, indexStamp, Files.readAttributes(repository,
                         BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey(),
                     Files.readAttributes(world, BasicFileAttributes.class,
-                        LinkOption.NOFOLLOW_LINKS).fileKey(), incrementalEnabled && parent != null);
+                        LinkOption.NOFOLLOW_LINKS).fileKey(), incrementalEnabled && parent != null,
+                    false, skipUnchanged, null, null);
             } catch (InterruptedIOException failure) {
                 throw new BackupException("worldbackup.error.cancelled", failure);
             } catch (IOException failure) {
@@ -288,11 +342,25 @@ public final class BackupRepository {
                 }
                 SnapshotManifest merged = new SnapshotManifest(inherited);
                 candidates.getFiles().forEach(merged::put);
+                if (plan.useCas && plan.mode == BackupMode.INCREMENTAL) {
+                    return publishCas(staged, plan.repository, plan.catalog, plan.displayName,
+                        trigger, plan.maxVersions, startedAtMillis, cancellation,
+                        plan.compressionProfile, merged, input.getInherited().getFiles().keySet(),
+                        plan.parentCasRecipe, plan.healthyPackIndex, plan.skipUnchanged, plan,
+                        progress, backgroundIo);
+                }
                 ParentState parent = plan.parent == null ? ParentState.none()
                     : new ParentState(plan.parent, previous, plan.chain.get(0).getId());
                 Creation creation = planCreation(plan.mode, parent, merged);
                 if (!input.getStagedPaths().containsAll(creation.includedPaths)) {
                     throw SnapshotChain.invalid("Archive payload is not detached");
+                }
+                if (shouldSkipLegacy(staged, plan.catalog, merged, trigger, plan.skipUnchanged, cancellation)) {
+                    BackupVersion latestVis = latestVisible(plan.catalog.getVersions());
+                    long duration = Math.max(0L, clock.currentTimeMillis() - startedAtMillis);
+                    long origBytes = sumIncludedBytes(plan.repository, merged,
+                        new ArrayList<>(merged.getFiles().keySet()));
+                    return BackupResult.skipped(latestVis.getId(), duration, origBytes);
                 }
                 requireSpace(plan.repository, sumIncludedBytes(plan.repository, merged,
                     creation.includedPaths));
@@ -448,6 +516,17 @@ public final class BackupRepository {
             int maxVisibleVersions, int incrementsPerBase, long startedAtMillis,
             BackupCancellation cancellation, CompressionProfile profile, ProgressSink progress,
             BackgroundIoLimiter backgroundIo) throws BackupException {
+        return createBackup(worldRoot, repoRoot, worldId, displayName, mode, trigger,
+            maxVisibleVersions, incrementsPerBase, startedAtMillis, cancellation, profile,
+            false, false, progress, backgroundIo);
+    }
+
+    public synchronized BackupResult createBackup(Path worldRoot, Path repoRoot,
+            String worldId, String displayName, BackupMode mode, BackupTrigger trigger,
+            int maxVisibleVersions, int incrementsPerBase, long startedAtMillis,
+            BackupCancellation cancellation, CompressionProfile profile,
+            boolean useCas, boolean skipUnchanged, ProgressSink progress,
+            BackgroundIoLimiter backgroundIo) throws BackupException {
         Objects.requireNonNull(backgroundIo, "backgroundIo");
         if (trigger == BackupTrigger.EXIT) backgroundIo = BackgroundIoLimiter.unlimited();
         synchronized (BACKUP_LOCK) {
@@ -456,7 +535,8 @@ public final class BackupRepository {
             try {
                 return createBackupLocked(worldRoot, repoRoot, worldId, displayName, mode,
                     trigger, maxVisibleVersions, incrementsPerBase, startedAtMillis,
-                    cancellation, Objects.requireNonNull(profile, "profile"), ProgressSink.safe(progress), backgroundIo);
+                    cancellation, Objects.requireNonNull(profile, "profile"),
+                    useCas, skipUnchanged, ProgressSink.safe(progress), backgroundIo);
             } finally {
                 repoLock.unlock();
             }
@@ -470,7 +550,9 @@ public final class BackupRepository {
                                              int incrementsPerBase,
                                              long startedAtMillis,
                                              BackupCancellation cancellation,
-                                             CompressionProfile profile, ProgressSink progress,
+                                             CompressionProfile profile,
+                                             boolean useCas, boolean skipUnchanged,
+                                             ProgressSink progress,
                                              BackgroundIoLimiter backgroundIo)
             throws BackupException {
         validateArguments(worldRoot, repoRoot, worldId, displayName, mode, trigger,
@@ -483,6 +565,22 @@ public final class BackupRepository {
         SnapshotChain.requireUniqueIds(current);
         cleanupUnreferencedArchives(repository, current, Collections.emptyList());
 
+        if (useCas && mode == BackupMode.INCREMENTAL) {
+            PackStore.PackIndex packIndex = PackStore.openIndex(repository, cancellation);
+            BackupVersion latest = latest(current.getVersions());
+            SnapshotManifest previousManifest = (latest != null && latest.isCas())
+                ? latest.getManifest() : null;
+            SnapshotManifest snapshot;
+            try {
+                snapshot = scanner.scan(world, previousManifest, null, cancellation, progress, backgroundIo);
+            } catch (InterruptedIOException failure) {
+                throw new BackupException("worldbackup.error.cancelled", failure);
+            }
+            return publishCas(world, repository, current, displayName, trigger, maxVisibleVersions,
+                startedAtMillis, cancellation, profile, snapshot, Collections.emptySet(),
+                null, packIndex, skipUnchanged, null, progress, backgroundIo);
+        }
+
         ParentState parent = mode == BackupMode.INCREMENTAL
             ? findParent(repository, current, incrementsPerBase, cancellation, backgroundIo) : ParentState.none();
         SnapshotManifest snapshot;
@@ -492,12 +590,295 @@ public final class BackupRepository {
             throw new BackupException("worldbackup.error.cancelled", failure);
         }
 
+        if (shouldSkipLegacy(world, current, snapshot, trigger, skipUnchanged, cancellation)) {
+            BackupVersion latestVis = latestVisible(current.getVersions());
+            long duration = Math.max(0L, clock.currentTimeMillis() - startedAtMillis);
+            long origBytes = sumIncludedBytes(repository, snapshot,
+                new ArrayList<>(snapshot.getFiles().keySet()));
+            return BackupResult.skipped(latestVis.getId(), duration, origBytes);
+        }
+
         Creation creation = planCreation(mode, parent, snapshot);
         long includedBytes = sumIncludedBytes(repository, snapshot, creation.includedPaths);
         requireSpace(repository, includedBytes);
 
         return publish(world, repository, current, displayName, trigger, maxVisibleVersions,
             startedAtMillis, cancellation, profile, snapshot, creation, null, progress, backgroundIo);
+    }
+
+    private BackupResult publishCas(Path world, Path repository, BackupCatalog current,
+            String displayName, BackupTrigger trigger, int maxVisibleVersions,
+            long startedAtMillis, BackupCancellation cancellation, CompressionProfile profile,
+            SnapshotManifest snapshot, Set<String> inheritedPaths,
+            CasRecipeStore.CasRecipe parentRecipe, PackStore.PackIndex existingIndex,
+            boolean skipUnchanged, SnapshotPlan plan, ProgressSink progress,
+            BackgroundIoLimiter backgroundIo) throws BackupException {
+        try {
+            long originalBytes = sumIncludedBytes(repository, snapshot,
+                new ArrayList<>(snapshot.getFiles().keySet()));
+            Map<String, CasRecipeStore.RecipeEntry> entries = new java.util.TreeMap<>();
+            Map<String, String> semanticDigests = new java.util.TreeMap<>();
+            List<PendingBlob> pendingBlobs = new ArrayList<>();
+            long newRawEstimate = 0L;
+
+            PackStore.PackIndex index = existingIndex != null
+                ? existingIndex : PackStore.openIndex(repository, cancellation);
+            Set<String> seenHashes = new HashSet<>();
+
+            for (Map.Entry<String, FileFingerprint> item : snapshot.getFiles().entrySet()) {
+                checkCancellation(cancellation);
+                String path = item.getKey();
+                FileFingerprint fp = item.getValue();
+                if (inheritedPaths.contains(path) && parentRecipe != null) {
+                    CasRecipeStore.RecipeEntry reused = parentRecipe.entries.get(path);
+                    if (reused == null || reused.size != fp.getSize()
+                            || !reused.sha256.equals(fp.getSha256())) {
+                        throw SnapshotChain.invalid("Inherited CAS recipe entry missing for " + path);
+                    }
+                    entries.put(path, reused);
+                    if (!ChangeDetector.isIgnoredPath(path) && reused.semanticDigest != null) {
+                        semanticDigests.put(path, reused.semanticDigest);
+                    }
+                    continue;
+                }
+
+                Path file = world.resolve(path);
+                if (AnvilRegionCodec.isCandidatePath(path)) {
+                    AnvilRegionCodec.SplitRegion split = AnvilRegionCodec.split(file, cancellation);
+                    if (split != null) {
+                        newRawEstimate += queuePending(pendingBlobs, index, seenHashes,
+                            split.headerSha256, split.headerBytes, PackStore.KIND_HEADER, true);
+                        for (AnvilRegionCodec.ChunkSlice chunk : split.chunks) {
+                            newRawEstimate += queuePending(pendingBlobs, index, seenHashes,
+                                chunk.sha256, chunk.bytes, PackStore.KIND_CHUNK, false);
+                        }
+                        for (AnvilRegionCodec.GapSlice gap : split.gaps) {
+                            newRawEstimate += queuePending(pendingBlobs, index, seenHashes,
+                                gap.sha256, gap.bytes, PackStore.KIND_GAP, true);
+                        }
+                        CasRecipeStore.RecipeEntry recipeEntry = CasRecipeStore.RecipeEntry.mcaRegion(
+                            fp.getSize(), fp.getSha256(), split.chunkContentHash, split.toRecipe());
+                        entries.put(path, recipeEntry);
+                        semanticDigests.put(path, split.chunkContentHash);
+                        continue;
+                    }
+                }
+
+                String fileSemantic = ChangeDetector.isIgnoredPath(path) ? null
+                    : ChangeDetector.fileSemanticDigest(path, file, fp.getSha256(), null, cancellation);
+                if (fileSemantic != null) {
+                    semanticDigests.put(path, fileSemantic);
+                }
+
+                if (fp.getSize() > PackStore.LARGE_FILE_THRESHOLD) {
+                    List<CasRecipeStore.BlockRef> blocks = new ArrayList<>();
+                    try (java.io.InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                        byte[] buf = new byte[PackStore.LARGE_FILE_BLOCK_SIZE];
+                        long remaining = fp.getSize();
+                        boolean firstBlock = true;
+                        boolean compressible = true;
+                        while (remaining > 0L) {
+                            checkCancellation(cancellation);
+                            int want = (int) Math.min(buf.length, remaining);
+                            int filled = 0;
+                            while (filled < want) {
+                                int n = in.read(buf, filled, want - filled);
+                                if (n < 0) throw new IOException("Unexpected EOF: " + path);
+                                filled += n;
+                            }
+                            byte[] blockBytes = filled == buf.length ? buf.clone()
+                                : java.util.Arrays.copyOf(buf, filled);
+                            if (firstBlock) {
+                                compressible = PackStore.shouldCompress(path, blockBytes);
+                                firstBlock = false;
+                            }
+                            String blockSha = PackStore.sha256Hex(blockBytes);
+                            blocks.add(new CasRecipeStore.BlockRef(filled, blockSha));
+                            newRawEstimate += queuePending(pendingBlobs, index, seenHashes,
+                                blockSha, blockBytes, PackStore.KIND_FILE, compressible);
+                            remaining -= filled;
+                        }
+                    }
+                    entries.put(path, CasRecipeStore.RecipeEntry.blobList(
+                        fp.getSize(), fp.getSha256(), fileSemantic, blocks));
+                } else {
+                    byte[] raw = Files.readAllBytes(file);
+                    if (raw.length != fp.getSize()) {
+                        throw new IOException("File size changed while packing: " + path);
+                    }
+                    boolean compressible = PackStore.shouldCompress(path, raw);
+                    newRawEstimate += queuePending(pendingBlobs, index, seenHashes,
+                        fp.getSha256(), raw, PackStore.KIND_FILE, compressible);
+                    entries.put(path, CasRecipeStore.RecipeEntry.fileBlob(
+                        fp.getSize(), fp.getSha256(), fileSemantic));
+                }
+            }
+
+            String semanticHash = ChangeDetector.combineManifestHash(snapshot, semanticDigests);
+            BackupVersion latestVis = latestVisible(current.getVersions());
+            if (trigger != BackupTrigger.MANUAL && skipUnchanged && latestVis != null
+                    && semanticHash != null && semanticHash.equals(latestVis.getSemanticHash())) {
+                long duration = Math.max(0L, clock.currentTimeMillis() - startedAtMillis);
+                return BackupResult.skipped(latestVis.getId(), duration, originalBytes);
+            }
+
+            requireSpace(repository, newRawEstimate);
+
+            long createdAt = nextCreatedAt(current, clock.currentTimeMillis());
+            String id = uniqueCasId(current, createdAt, repository);
+            String archiveName = id + CasRecipeStore.RECIPE_EXT;
+
+            ProgressStep writing = progress.begin(ProgressStage.ARCHIVE_WRITE,
+                ProgressUnit.BYTES, Math.max(0L, newRawEstimate));
+            long newPackBytes;
+            List<Path> committedPacks = Collections.emptyList();
+            try (PackStore.PackWriteSession writer = PackStore.openWriter(
+                    repository, index, profile, cancellation, backgroundIo)) {
+                for (PendingBlob blob : pendingBlobs) {
+                    writer.putIfAbsent(blob.sha256, blob.bytes, blob.kind, blob.compressible);
+                    writing.advance(blob.bytes.length);
+                }
+                newPackBytes = writer.getTotalWrittenBytes();
+                committedPacks = writer.commit();
+            }
+            writing.complete();
+
+            CasRecipeStore.CasRecipe recipe = new CasRecipeStore.CasRecipe(
+                current.getWorldId(), id, entries);
+            CasRecipeStore.WrittenRecipe writtenRecipe = null;
+            boolean catalogSaved = false;
+            try {
+                writtenRecipe = CasRecipeStore.write(repository, archiveName, recipe, cancellation);
+                ProgressStep publication = progress.begin(ProgressStage.PUBLISH, ProgressUnit.NONE, -1);
+                checkCancellation(cancellation);
+                long duration = Math.max(0L, clock.currentTimeMillis() - startedAtMillis);
+                long archiveBytes = newPackBytes + writtenRecipe.bytes;
+                BackupVersion created = BackupVersion.cas(id, createdAt, trigger, archiveName,
+                    originalBytes, archiveBytes, duration, snapshot,
+                    writtenRecipe.sha256, semanticHash);
+
+                BackupCatalog candidate = appendCandidateWithFormat(current, displayName, created,
+                    BackupCatalog.CAS_FORMAT_VERSION);
+                RetentionPlanner.Plan retention = retentionPlanner.plan(candidate, maxVisibleVersions);
+                if (plan == null) {
+                    catalogStore.save(repository, retention.getCatalog(), cancellation);
+                } else {
+                    catalogStore.save(repository, retention.getCatalog(), cancellation,
+                        () -> revalidatePlan(plan, cancellation, BackgroundIoLimiter.unlimited()));
+                }
+                catalogSaved = true;
+                cleanupUnreferencedArchives(repository, retention.getCatalog(),
+                    retention.getArchiveNamesToDelete());
+                try {
+                    new PackCompactor().collectAndCompact(repository, retention.getCatalog(),
+                        trigger != BackupTrigger.EXIT, cancellation, backgroundIo);
+                } catch (BackupException | RuntimeException ignored) {
+                    // Best-effort post-commit GC; retries on the next backup or delete.
+                }
+                publication.complete();
+                return BackupResult.success(id, duration, originalBytes, archiveBytes);
+            } catch (BackupException | RuntimeException failure) {
+                if (!catalogSaved) {
+                    if (writtenRecipe != null) {
+                        try { Files.deleteIfExists(writtenRecipe.path); } catch (IOException ignored) { }
+                    }
+                    for (Path pack : committedPacks) {
+                        try { Files.deleteIfExists(pack); } catch (IOException ignored) { }
+                    }
+                }
+                if (failure instanceof BackupException) throw (BackupException) failure;
+                throw new BackupException("worldbackup.error.archive_write", failure);
+            }
+        } catch (BackupException failure) {
+            throw failure;
+        } catch (InterruptedIOException interrupted) {
+            throw new BackupException("worldbackup.error.cancelled", interrupted);
+        } catch (IOException | RuntimeException failure) {
+            throw new BackupException("worldbackup.error.archive_write", failure);
+        }
+    }
+
+    private static long queuePending(List<PendingBlob> out, PackStore.PackIndex index,
+            Set<String> seenHashes, String sha256, byte[] bytes, byte kind, boolean compressible) {
+        if (index.contains(sha256) || !seenHashes.add(sha256)) {
+            return 0L;
+        }
+        out.add(new PendingBlob(sha256, bytes, kind, compressible));
+        return bytes.length;
+    }
+
+    private static boolean shouldSkipLegacy(Path world, BackupCatalog catalog,
+            SnapshotManifest snapshot, BackupTrigger trigger, boolean skipUnchanged,
+            BackupCancellation cancellation) {
+        if (trigger == BackupTrigger.MANUAL || !skipUnchanged) {
+            return false;
+        }
+        BackupVersion latestVis = latestVisible(catalog.getVersions());
+        if (latestVis == null || latestVis.getSemanticHash() == null) {
+            return false;
+        }
+        String semanticHash = ChangeDetector.computeSemanticHash(world, snapshot, null, cancellation);
+        return semanticHash != null && semanticHash.equals(latestVis.getSemanticHash());
+    }
+
+    private String uniqueCasId(BackupCatalog catalog, long createdAt, Path repository)
+            throws BackupException {
+        Set<String> existingIds = new HashSet<>();
+        for (BackupVersion version : catalog.getVersions()) {
+            existingIds.add(version.getId());
+        }
+        Path snapshotsDir = repository.resolve(CasRecipeStore.SNAPSHOTS_DIR);
+        String timestamp = UTC_TIMESTAMP.format(Instant.ofEpochMilli(createdAt));
+        for (int attempt = 0; attempt < 100; attempt++) {
+            String random = Objects.requireNonNull(idSource.nextEightHex(), "id")
+                .toLowerCase(Locale.ROOT);
+            if (!random.matches("[0-9a-f]{8}")) {
+                throw new IllegalArgumentException("id source must return eight hex characters");
+            }
+            String id = timestamp + "-" + random;
+            if (!existingIds.contains(id)
+                    && !Files.exists(snapshotsDir.resolve(id + CasRecipeStore.RECIPE_EXT),
+                        LinkOption.NOFOLLOW_LINKS)) {
+                return id;
+            }
+        }
+        throw new BackupException("worldbackup.error.archive_write");
+    }
+
+    private static BackupCatalog appendCandidateWithFormat(BackupCatalog current,
+            String displayName, BackupVersion created, int formatVersion) {
+        int targetFormat = Math.max(current.getFormatVersion(), formatVersion);
+        BackupCatalog candidate = BackupCatalog.empty(current.getWorldId(), displayName, targetFormat);
+        for (BackupVersion existing : current.getVersions()) {
+            candidate.add(existing);
+        }
+        candidate.add(created);
+        return candidate;
+    }
+
+    private static BackupVersion latestVisible(List<BackupVersion> versions) {
+        BackupVersion latest = null;
+        for (BackupVersion version : versions) {
+            if (version.isVisible()
+                    && (latest == null || version.getCreatedAt() >= latest.getCreatedAt())) {
+                latest = version;
+            }
+        }
+        return latest;
+    }
+
+    private static final class PendingBlob {
+        final String sha256;
+        final byte[] bytes;
+        final byte kind;
+        final boolean compressible;
+
+        PendingBlob(String sha256, byte[] bytes, byte kind, boolean compressible) {
+            this.sha256 = sha256;
+            this.bytes = bytes;
+            this.kind = kind;
+            this.compressible = compressible;
+        }
     }
 
     private BackupResult publish(Path world, Path repository, BackupCatalog current,

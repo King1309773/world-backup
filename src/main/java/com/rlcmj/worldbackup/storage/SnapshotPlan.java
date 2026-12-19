@@ -24,6 +24,10 @@ public final class SnapshotPlan {
     final Object repositoryKey;
     final Object worldKey;
     final boolean sparse;
+    final boolean useCas;
+    final boolean skipUnchanged;
+    final CasRecipeStore.CasRecipe parentCasRecipe;
+    final PackStore.PackIndex healthyPackIndex;
 
     SnapshotPlan(Path sourceWorld, Path repository, String worldId, String displayName,
                  BackupMode mode, int maxVersions, int incrementsPerBase,
@@ -32,6 +36,19 @@ public final class SnapshotPlan {
                  Map<String, SnapshotDependency> dependencies,
                  SnapshotDependency catalogIdentity, Object repositoryKey, Object worldKey,
                  boolean sparse) {
+        this(sourceWorld, repository, worldId, displayName, mode, maxVersions, incrementsPerBase,
+            compressionProfile, config, catalog, parent, chain, dependencies, catalogIdentity,
+            repositoryKey, worldKey, sparse, false, false, null, null);
+    }
+
+    SnapshotPlan(Path sourceWorld, Path repository, String worldId, String displayName,
+                 BackupMode mode, int maxVersions, int incrementsPerBase,
+                 CompressionProfile compressionProfile, ConfigSnapshot config,
+                 BackupCatalog catalog, BackupVersion parent, List<BackupVersion> chain,
+                 Map<String, SnapshotDependency> dependencies,
+                 SnapshotDependency catalogIdentity, Object repositoryKey, Object worldKey,
+                 boolean sparse, boolean useCas, boolean skipUnchanged,
+                 CasRecipeStore.CasRecipe parentCasRecipe, PackStore.PackIndex healthyPackIndex) {
         this.sourceWorld = sourceWorld;
         this.repository = repository;
         this.worldId = worldId;
@@ -51,6 +68,10 @@ public final class SnapshotPlan {
         this.repositoryKey = repositoryKey;
         this.worldKey = worldKey;
         this.sparse = sparse;
+        this.useCas = useCas;
+        this.skipUnchanged = skipUnchanged;
+        this.parentCasRecipe = parentCasRecipe;
+        this.healthyPackIndex = healthyPackIndex;
     }
 
     public boolean isSparse() { return sparse; }

@@ -7,6 +7,7 @@ import com.rlcmj.worldbackup.core.BackupCatalog;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupMode;
+import com.rlcmj.worldbackup.core.BackupStorageFormat;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.core.FileFingerprint;
@@ -28,17 +29,19 @@ import java.util.Set;
 final class StrictCatalogReader {
     private enum Kind {
         CATALOG, VERSION, MANIFEST, FILES, FINGERPRINT, VERSIONS, PATHS,
-        STRING, OPTIONAL_STRING, LONG, BOOLEAN, FORMAT, LABEL, PINNED, UNKNOWN
+        STRING, OPTIONAL_STRING, LONG, BOOLEAN, FORMAT, LABEL, PINNED,
+        STORAGE_FORMAT, OPTIONAL_SHA256, UNKNOWN
     }
 
     private static final String[] CATALOG_FIELDS = {"formatVersion", "worldId", "displayName", "versions"};
     private static final Kind[] CATALOG_KINDS = {Kind.FORMAT, Kind.STRING, Kind.STRING, Kind.VERSIONS};
     private static final String[] VERSION_FIELDS = {"id", "createdAt", "trigger", "mode", "archiveName",
         "parentId", "baseId", "visible", "originalBytes", "archiveBytes", "durationMillis", "manifest",
-        "changedPaths", "deletedPaths", "label", "pinned"};
+        "changedPaths", "deletedPaths", "label", "pinned", "storageFormat", "recipeSha256", "semanticHash"};
     private static final Kind[] VERSION_KINDS = {Kind.STRING, Kind.LONG, Kind.STRING, Kind.STRING,
         Kind.STRING, Kind.OPTIONAL_STRING, Kind.OPTIONAL_STRING, Kind.BOOLEAN, Kind.LONG, Kind.LONG,
-        Kind.LONG, Kind.MANIFEST, Kind.PATHS, Kind.PATHS, Kind.LABEL, Kind.PINNED};
+        Kind.LONG, Kind.MANIFEST, Kind.PATHS, Kind.PATHS, Kind.LABEL, Kind.PINNED,
+        Kind.STORAGE_FORMAT, Kind.OPTIONAL_SHA256, Kind.OPTIONAL_SHA256};
     private static final String[] MANIFEST_FIELDS = {"files"};
     private static final Kind[] MANIFEST_KINDS = {Kind.FILES};
     private static final String[] FINGERPRINT_FIELDS = {"size", "modifiedTimeMillis", "sha256"};
@@ -52,6 +55,9 @@ final class StrictCatalogReader {
     // These keys were unknown in format 1. Only valid non-default metadata is ambiguous there.
     private boolean invalidMetadata;
     private boolean effectiveMetadata;
+    // CAS fields were introduced in format 3 and must not appear in format 1 or 2.
+    private boolean hasCasFields;
+    private boolean invalidCasMetadata;
 
     private StrictCatalogReader(Reader source, int limit, BackupCancellation cancellation,
                                 CatalogStore.ParseObserver observer) {
@@ -107,15 +113,20 @@ final class StrictCatalogReader {
             throw new StrictJsonInput.SyntaxException("JSON nesting exceeds " + CatalogStore.MAX_JSON_DEPTH);
         }
         JsonToken token = reader.peek();
+        if (kind == Kind.STORAGE_FORMAT || kind == Kind.OPTIONAL_SHA256) {
+            hasCasFields = true;
+        }
         Object result;
         if (kind == Kind.UNKNOWN) {
             unknown(token, depth);
             result = null;
-        } else if (kind == Kind.OPTIONAL_STRING && token == JsonToken.NULL) {
+        } else if ((kind == Kind.OPTIONAL_STRING || kind == Kind.OPTIONAL_SHA256)
+                && token == JsonToken.NULL) {
             reader.nextNull();
             result = null;
         } else if (token != tokenFor(kind)) {
             if (kind == Kind.LABEL || kind == Kind.PINNED) invalidMetadata = true;
+            else if (kind == Kind.STORAGE_FORMAT || kind == Kind.OPTIONAL_SHA256) invalidCasMetadata = true;
             else invalid = true;
             unknown(token, depth);
             result = null;
@@ -139,6 +150,8 @@ final class StrictCatalogReader {
                     effectiveMetadata |= pinned;
                     result = pinned;
                     break;
+                case STORAGE_FORMAT: result = storageFormat(reader.nextString()); break;
+                case OPTIONAL_SHA256: result = optionalSha256(reader.nextString()); break;
                 default: throw new AssertionError(kind);
             }
         }
@@ -151,7 +164,8 @@ final class StrictCatalogReader {
             case CATALOG: case VERSION: case MANIFEST: case FILES: case FINGERPRINT:
                 return JsonToken.BEGIN_OBJECT;
             case VERSIONS: case PATHS: return JsonToken.BEGIN_ARRAY;
-            case STRING: case OPTIONAL_STRING: case LABEL: return JsonToken.STRING;
+            case STRING: case OPTIONAL_STRING: case LABEL: case STORAGE_FORMAT: case OPTIONAL_SHA256:
+                return JsonToken.STRING;
             case LONG: case FORMAT: return JsonToken.NUMBER;
             case BOOLEAN: case PINNED: return JsonToken.BOOLEAN;
             default: throw new AssertionError(kind);
@@ -273,6 +287,23 @@ final class StrictCatalogReader {
         return true;
     }
 
+    private BackupStorageFormat storageFormat(String value) {
+        try {
+            return BackupStorageFormat.valueOf(value);
+        } catch (IllegalArgumentException failure) {
+            invalidCasMetadata = true;
+            return null;
+        }
+    }
+
+    private String optionalSha256(String value) {
+        if (!BackupVersion.isValidSha256(value)) {
+            invalidCasMetadata = true;
+            return null;
+        }
+        return value;
+    }
+
     private String label(String label) {
         if (!BackupVersion.isValidLabel(label)) {
             invalidMetadata = true;
@@ -316,7 +347,26 @@ final class StrictCatalogReader {
                 invalidMetadata = true;
                 return version;
             }
-            return label.isEmpty() && !pinned ? version : version.withMetadata(label, pinned);
+            BackupVersion result = label.isEmpty() && !pinned ? version : version.withMetadata(label, pinned);
+            BackupStorageFormat storageFormat = (BackupStorageFormat) fields[16];
+            String recipeSha256 = (String) fields[17];
+            String semanticHash = (String) fields[18];
+            if (storageFormat != null || recipeSha256 != null || semanticHash != null) {
+                BackupStorageFormat effectiveFormat = storageFormat == null
+                    ? BackupStorageFormat.ZIP : storageFormat;
+                if (effectiveFormat == BackupStorageFormat.CAS_PACK_V1) {
+                    if (recipeSha256 == null || result.getParentId() != null || result.getBaseId() != null
+                            || (result.getMode() != BackupMode.INCREMENTAL && result.getMode() != BackupMode.FULL)) {
+                        invalidCasMetadata = true;
+                        return result;
+                    }
+                } else if (recipeSha256 != null) {
+                    invalidCasMetadata = true;
+                    return result;
+                }
+                result = result.withCasMetadata(effectiveFormat, recipeSha256, semanticHash);
+            }
+            return result;
         } catch (RuntimeException failure) { invalid = true; return null; }
     }
 
@@ -324,7 +374,8 @@ final class StrictCatalogReader {
         for (int index = 0; index < fields.length; index++) {
             Kind kind = kinds[index];
             if (fields[index] == null && kind != Kind.OPTIONAL_STRING
-                    && kind != Kind.LABEL && kind != Kind.PINNED) return true;
+                    && kind != Kind.LABEL && kind != Kind.PINNED
+                    && kind != Kind.STORAGE_FORMAT && kind != Kind.OPTIONAL_SHA256) return true;
         }
         return false;
     }
@@ -337,11 +388,17 @@ final class StrictCatalogReader {
         }
         BigInteger format = (BigInteger) fields[0];
         boolean legacy = BigInteger.valueOf(BackupCatalog.FORMAT_VERSION).equals(format);
-        if (!legacy && !BigInteger.valueOf(BackupCatalog.METADATA_FORMAT_VERSION).equals(format)) {
+        boolean metadata = BigInteger.valueOf(BackupCatalog.METADATA_FORMAT_VERSION).equals(format);
+        boolean cas = BigInteger.valueOf(BackupCatalog.CAS_FORMAT_VERSION).equals(format);
+        if (!legacy && !metadata && !cas) {
             Object argument = format.bitLength() < Integer.SIZE - 1 ? format.intValue() : format.toString();
             throw new BackupException("worldbackup.error.catalog_version", argument);
         }
-        if (invalid || (legacy ? effectiveMetadata : invalidMetadata)) throw corrupt();
+        if (invalid || (legacy ? (effectiveMetadata || hasCasFields)
+                : metadata ? (invalidMetadata || hasCasFields)
+                : (invalidMetadata || invalidCasMetadata))) {
+            throw corrupt();
+        }
         BackupCatalog catalog = BackupCatalog.empty((String) fields[1], (String) fields[2],
             format.intValue());
         for (BackupVersion version : (List<BackupVersion>) fields[3]) catalog.add(version);

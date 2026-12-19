@@ -111,7 +111,7 @@ public final class RetentionPlanner {
                 return;
             }
             reachable.add(currentId);
-            if (current.getMode() != BackupMode.INCREMENTAL) {
+            if (current.isCas() || current.getMode() != BackupMode.INCREMENTAL) {
                 return;
             }
             currentId = current.getParentId();

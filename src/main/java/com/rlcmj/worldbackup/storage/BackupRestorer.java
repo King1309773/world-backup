@@ -1,5 +1,6 @@
 package com.rlcmj.worldbackup.storage;
 
+import com.rlcmj.worldbackup.core.BackgroundIoLimiter;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.BackupCatalog;
 import com.rlcmj.worldbackup.core.BackupException;
@@ -196,15 +197,24 @@ public final class BackupRestorer {
             List<BackupVersion> chain = RestoreChainPlanner.resolveChain(catalog, targetVersionId);
             preparation.succeed();
             preparation.close();
-            List<ArchiveStore.ArchiveDescription> descriptions;
-            List<Map<String, FileFingerprint>> selected;
+            List<ArchiveStore.ArchiveDescription> descriptions = null;
+            List<Map<String, FileFingerprint>> selected = null;
+            CasRecipeStore.CasRecipe casRecipe = null;
+            PackStore.PackIndex casPackIndex = null;
+            BackupVersion targetVersion = chain.get(chain.size() - 1);
             try (RestoreMetrics.Attempt source = metrics.begin(RestoreMetrics.Phase.SOURCE_VALIDATE)) {
-                descriptions = validateArchives(repo, chain, source.archiveObserver());
-                selected = RestoreChainPlanner.planSelectedPayloads(descriptions);
+                if (targetVersion.isCas()) {
+                    casPackIndex = PackStore.openIndex(repo, null);
+                    casRecipe = validateCasSource(repo, targetVersion, casPackIndex,
+                        new HashSet<>(), null, source.archiveObserver());
+                } else {
+                    descriptions = validateArchives(repo, chain, source.archiveObserver());
+                    selected = RestoreChainPlanner.planSelectedPayloads(descriptions);
+                }
                 source.succeed();
             }
             validation.complete();
-            SnapshotManifest targetManifest = chain.get(chain.size() - 1).getManifest();
+            SnapshotManifest targetManifest = targetVersion.getManifest();
             BasicFileAttributes stagingRootIdentity = null;
 
             try (RestoreMetrics.Attempt rebuild = metrics.begin(RestoreMetrics.Phase.REBUILD)) {
@@ -231,8 +241,13 @@ public final class BackupRestorer {
                     : Files.createTempDirectory(temporaryRoot, "restore-");
                 temporaryIdentity = Files.readAttributes(temporary,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                reconstruct(repo, temporary, temporaryIdentity, chain, descriptions, selected,
-                    progress, rebuild.archiveObserver());
+                if (targetVersion.isCas()) {
+                    reconstructCas(repo, temporary, temporaryIdentity, casRecipe, casPackIndex,
+                        progress, rebuild.archiveObserver());
+                } else {
+                    reconstruct(repo, temporary, temporaryIdentity, chain, descriptions, selected,
+                        progress, rebuild.archiveObserver());
+                }
                 rebuild.succeed();
             }
             RestoredTreeVerifier.verifyMeasuredTree(temporary, targetManifest, progress,
@@ -309,8 +324,14 @@ public final class BackupRestorer {
             if (!safeWorldId.equals(catalog.getWorldId())) {
                 throw new BackupException("worldbackup.error.catalog_mismatch");
             }
-            validateArchives(repo, RestoreChainPlanner.resolveChain(catalog, targetVersionId),
-                ArchiveStore.PayloadObserver.NONE);
+            List<BackupVersion> chain = RestoreChainPlanner.resolveChain(catalog, targetVersionId);
+            if (chain.size() == 1 && chain.get(0).isCas()) {
+                PackStore.PackIndex packIndex = PackStore.openIndex(repo, null);
+                validateCasSource(repo, chain.get(0), packIndex, new HashSet<>(), null,
+                    ArchiveStore.PayloadObserver.NONE);
+            } else {
+                validateArchives(repo, chain, ArchiveStore.PayloadObserver.NONE);
+            }
         } catch (BackupException failure) {
             throw failure;
         } catch (IllegalArgumentException | NullPointerException failure) {
@@ -364,6 +385,8 @@ public final class BackupRestorer {
         private final Map<String, List<BackupVersion>> chains = new HashMap<>();
         private final Set<String> checked = new HashSet<>();
         private final Set<String> validatedLinks = new HashSet<>();
+        private final Set<String> verifiedCasBlobs = new HashSet<>();
+        private PackStore.PackIndex casPackIndex;
         private int finishedArchiveCount;
         private Path repository;
         private BackupCatalog catalog;
@@ -376,6 +399,8 @@ public final class BackupRestorer {
             archiveErrors.clear();
             chains.clear();
             validatedLinks.clear();
+            verifiedCasBlobs.clear();
+            casPackIndex = null;
         }
 
         private void bind(Path requestedRepository, BackupCatalog requestedCatalog)
@@ -437,53 +462,84 @@ public final class BackupRestorer {
                 try {
                     List<BackupVersion> chain = RestoreChainPlanner.resolveChainCached(
                         byId, target.getId(), chainCache);
-                    for (int index = 0; index < chain.size(); index++) {
-                        checkCancellation(cancellation);
-                        BackupVersion version = chain.get(index);
-                        String archiveName = version.getArchiveName();
-                        if (archiveErrors.containsKey(archiveName)) {
-                            throw archiveErrors.get(archiveName);
+                    if (chain.size() == 1 && chain.get(0).isCas()) {
+                        BackupVersion casVersion = chain.get(0);
+                        String recipeName = casVersion.getArchiveName();
+                        if (archiveErrors.containsKey(recipeName)) {
+                            throw archiveErrors.get(recipeName);
                         }
-                        RestoreChainPlanner.ArchiveInspection inspection = inspections.get(archiveName);
-                        if (inspection == null) {
-                            Lock readLock = RepositoryLocks.readLock(repo);
-                            readLock.lock();
-                            try {
-                                Path archive = RestoredTreeVerifier.resolveArchive(repo, archiveName);
-                                ArchiveStore.ArchiveDescription description =
-                                    availabilityReader.read(archive, cancellation);
-                                checkCancellation(cancellation);
-                                inspection = new RestoreChainPlanner.ArchiveInspection(
-                                    description.getSnapshot(),
-                                    new RestoreChainPlanner.ArchiveMetadata(
-                                        new TreeSet<>(description.getIncluded()),
-                                        new TreeSet<>(description.getDeleted())));
-                                checkCancellation(cancellation);
-                                inspections.put(archiveName, inspection);
-                            } catch (BackupException failure) {
-                                checkCancellation(cancellation);
-                                if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
-                                    throw failure;
-                                }
-                                BackupException archiveFailure =
-                                    RestoredTreeVerifier.withArchiveName(failure, archiveName);
-                                archiveErrors.put(archiveName, archiveFailure);
-                                throw archiveFailure;
-                            } finally {
-                                readLock.unlock();
+                        Lock readLock = RepositoryLocks.readLock(repo);
+                        readLock.lock();
+                        try {
+                            if (session.casPackIndex == null) {
+                                session.casPackIndex = PackStore.openIndex(repo, cancellation);
                             }
-                        }
-                        if (session.validatedLinks.add(version.getId())) {
-                            try {
-                                RestoreChainPlanner.validateArchiveInspection(
-                                    chain, index, version, inspection);
-                            } catch (BackupException failure) {
-                                session.validatedLinks.remove(version.getId());
+                            validateCasSource(repo, casVersion, session.casPackIndex,
+                                session.verifiedCasBlobs, cancellation,
+                                ArchiveStore.PayloadObserver.NONE);
+                            session.inspections.putIfAbsent(recipeName, null);
+                        } catch (BackupException failure) {
+                            checkCancellation(cancellation);
+                            if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
                                 throw failure;
                             }
+                            BackupException archiveFailure =
+                                RestoredTreeVerifier.withArchiveName(failure, recipeName);
+                            archiveErrors.put(recipeName, archiveFailure);
+                            throw archiveFailure;
+                        } finally {
+                            readLock.unlock();
                         }
+                        result = AvailabilityResult.success(target.getId());
+                    } else {
+                        for (int index = 0; index < chain.size(); index++) {
+                            checkCancellation(cancellation);
+                            BackupVersion version = chain.get(index);
+                            String archiveName = version.getArchiveName();
+                            if (archiveErrors.containsKey(archiveName)) {
+                                throw archiveErrors.get(archiveName);
+                            }
+                            RestoreChainPlanner.ArchiveInspection inspection = inspections.get(archiveName);
+                            if (inspection == null) {
+                                Lock readLock = RepositoryLocks.readLock(repo);
+                                readLock.lock();
+                                try {
+                                    Path archive = RestoredTreeVerifier.resolveArchive(repo, archiveName);
+                                    ArchiveStore.ArchiveDescription description =
+                                        availabilityReader.read(archive, cancellation);
+                                    checkCancellation(cancellation);
+                                    inspection = new RestoreChainPlanner.ArchiveInspection(
+                                        description.getSnapshot(),
+                                        new RestoreChainPlanner.ArchiveMetadata(
+                                            new TreeSet<>(description.getIncluded()),
+                                            new TreeSet<>(description.getDeleted())));
+                                    checkCancellation(cancellation);
+                                    inspections.put(archiveName, inspection);
+                                } catch (BackupException failure) {
+                                    checkCancellation(cancellation);
+                                    if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
+                                        throw failure;
+                                    }
+                                    BackupException archiveFailure =
+                                        RestoredTreeVerifier.withArchiveName(failure, archiveName);
+                                    archiveErrors.put(archiveName, archiveFailure);
+                                    throw archiveFailure;
+                                } finally {
+                                    readLock.unlock();
+                                }
+                            }
+                            if (session.validatedLinks.add(version.getId())) {
+                                try {
+                                    RestoreChainPlanner.validateArchiveInspection(
+                                        chain, index, version, inspection);
+                                } catch (BackupException failure) {
+                                    session.validatedLinks.remove(version.getId());
+                                    throw failure;
+                                }
+                            }
+                        }
+                        result = AvailabilityResult.success(target.getId());
                     }
-                    result = AvailabilityResult.success(target.getId());
                 } catch (BackupException failure) {
                     checkCancellation(cancellation);
                     if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
@@ -530,6 +586,122 @@ public final class BackupRestorer {
             descriptions.add(description);
         }
         return descriptions;
+    }
+
+    private CasRecipeStore.CasRecipe validateCasSource(Path repository, BackupVersion version,
+            PackStore.PackIndex packIndex, Set<String> verifiedBlobs,
+            BackupCancellation cancellation, ArchiveStore.PayloadObserver observer)
+            throws BackupException {
+        ArchiveStore.PayloadObserver safeObserver = ArchiveStore.PayloadObserver.safe(observer);
+        BackupCancellation effectiveCancel = cancellation != null ? cancellation : new BackupCancellation();
+        CasRecipeStore.CasRecipe recipe;
+        try {
+            recipe = CasRecipeStore.readVerified(repository, version.getArchiveName(),
+                version.getRecipeSha256(), effectiveCancel);
+        } catch (BackupException failure) {
+            throw RestoredTreeVerifier.withArchiveName(failure, version.getArchiveName());
+        }
+        safeObserver.archiveOpened();
+        Map<String, FileFingerprint> expectedFiles = version.getManifest().getFiles();
+        if (!recipe.entries.keySet().equals(expectedFiles.keySet())) {
+            throw RestoredTreeVerifier.withArchiveName(
+                new BackupException("worldbackup.error.archive_corrupt"), version.getArchiveName());
+        }
+        for (Map.Entry<String, FileFingerprint> file : expectedFiles.entrySet()) {
+            CasRecipeStore.RecipeEntry entry = recipe.entries.get(file.getKey());
+            FileFingerprint expected = file.getValue();
+            if (entry == null || entry.size != expected.getSize()
+                    || !entry.sha256.equals(expected.getSha256())) {
+                throw RestoredTreeVerifier.withArchiveName(
+                    new BackupException("worldbackup.error.archive_corrupt"), version.getArchiveName());
+            }
+        }
+        for (String blobSha : CasRecipeStore.collectReferencedBlobs(recipe)) {
+            if (verifiedBlobs.contains(blobSha)) {
+                continue;
+            }
+            PackStore.PackLocation loc = packIndex.locate(blobSha);
+            if (loc == null) {
+                throw RestoredTreeVerifier.withArchiveName(
+                    new BackupException("worldbackup.error.archive_corrupt"), version.getArchiveName());
+            }
+            byte[] verified = PackStore.readBlob(repository, loc, blobSha, effectiveCancel,
+                BackgroundIoLimiter.unlimited());
+            safeObserver.bytesRead(verified.length);
+            safeObserver.fileRead();
+            verifiedBlobs.add(blobSha);
+        }
+        safeObserver.archiveValidated();
+        return recipe;
+    }
+
+    private void reconstructCas(Path repository, Path temporary, BasicFileAttributes temporaryIdentity,
+            CasRecipeStore.CasRecipe recipe, PackStore.PackIndex packIndex,
+            ProgressSink progress, ArchiveStore.PayloadObserver observer)
+            throws BackupException, IOException {
+        ArchiveStore.PayloadObserver safeObserver = ArchiveStore.PayloadObserver.safe(observer);
+        BackupCancellation cancellation = new BackupCancellation();
+        ProgressStep rebuilt = progress.begin(ProgressStage.RESTORE_REBUILD, ProgressUnit.FILES,
+            recipe.entries.size());
+        AnvilRegionCodec.BlobFetcher fetcher = sha -> {
+            PackStore.PackLocation loc = packIndex.locate(sha);
+            if (loc == null) {
+                throw new IOException("Missing CAS blob: " + sha);
+            }
+            try {
+                byte[] data = PackStore.readBlob(repository, loc, sha, cancellation,
+                    BackgroundIoLimiter.unlimited());
+                safeObserver.bytesRead(data.length);
+                return data;
+            } catch (BackupException failure) {
+                throw new IOException("Failed reading CAS blob: " + sha, failure);
+            }
+        };
+        for (Map.Entry<String, CasRecipeStore.RecipeEntry> pair : recipe.entries.entrySet()) {
+            String relative = pair.getKey();
+            if (RestoreChainPlanner.SESSION_LOCK.equals(relative)) {
+                rebuilt.advance(1);
+                continue;
+            }
+            RestoredTreeVerifier.requireSameDirectory(temporary, temporaryIdentity);
+            Path target = temporary.resolve(relative).normalize();
+            if (!target.startsWith(temporary)) {
+                throw RestoredTreeVerifier.pathEscape(target);
+            }
+            Path parent = target.getParent();
+            if (parent != null && !Files.exists(parent, LinkOption.NOFOLLOW_LINKS)) {
+                Files.createDirectories(parent);
+            }
+            CasRecipeStore.RecipeEntry entry = pair.getValue();
+            if (CasRecipeStore.TYPE_MCA_REGION.equals(entry.type)) {
+                AnvilRegionCodec.reconstruct(entry.region, fetcher, target, cancellation);
+                safeObserver.bytesWritten(entry.size);
+                safeObserver.fileWritten();
+            } else if (CasRecipeStore.TYPE_FILE_BLOB.equals(entry.type)) {
+                byte[] data = fetcher.fetch(entry.sha256);
+                Files.write(target, data, java.nio.file.StandardOpenOption.CREATE_NEW,
+                    java.nio.file.StandardOpenOption.WRITE);
+                safeObserver.bytesWritten(data.length);
+                safeObserver.fileWritten();
+            } else if (CasRecipeStore.TYPE_BLOB_LIST.equals(entry.type)) {
+                try (java.io.OutputStream out = Files.newOutputStream(target,
+                        java.nio.file.StandardOpenOption.CREATE_NEW,
+                        java.nio.file.StandardOpenOption.WRITE)) {
+                    for (CasRecipeStore.BlockRef block : entry.blocks) {
+                        byte[] data = fetcher.fetch(block.sha256);
+                        out.write(data);
+                        safeObserver.bytesWritten(data.length);
+                    }
+                }
+                safeObserver.fileWritten();
+            } else {
+                throw new BackupException("worldbackup.error.archive_corrupt");
+            }
+            rebuilt.advance(1);
+        }
+        Files.deleteIfExists(temporary.resolve(RestoreChainPlanner.SESSION_LOCK));
+        rebuilt.complete();
+        RestoredTreeVerifier.requireSameDirectory(temporary, temporaryIdentity);
     }
 
     private void reconstruct(Path repository, Path temporary, BasicFileAttributes temporaryIdentity,

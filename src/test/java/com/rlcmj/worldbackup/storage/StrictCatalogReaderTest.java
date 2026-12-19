@@ -148,7 +148,7 @@ public class StrictCatalogReaderTest {
     }
 
     @Test public void unsupportedVersionWinsSemanticsButLosesToSyntax() throws Exception {
-        for (String version : Arrays.asList("3", "-2", "1073741823", "1073741824", "-1073741824", "-1073741825",
+        for (String version : Arrays.asList("4", "-2", "1073741823", "1073741824", "-1073741824", "-1073741825",
                 "99999999999999999999999999999999999999999", "1.0", "1e0", "\"2\"", "null", "true")) {
             for (String json : Arrays.asList("{\"formatVersion\":" + version + "}",
                     FULL.replace("\"formatVersion\":1", "\"formatVersion\":" + version).replace("MANUAL", "bad"),
@@ -173,6 +173,27 @@ public class StrictCatalogReaderTest {
         final String v2 = json;
         assertEquals("worldbackup.error.catalog_version", assertThrows(BackupException.class,
             () -> loadLegacy(v2)).getTranslationKey());
+    }
+
+    @Test public void acceptsValidFormat3CasFieldsAndRejectsThemInFormat1And2() throws Exception {
+        String sha = String.join("", java.util.Collections.nCopies(64, "a"));
+        String v3 = FULL.replace("\"formatVersion\":1", "\"formatVersion\":3")
+            .replace("\"mode\":\"FULL\"", "\"mode\":\"INCREMENTAL\"")
+            .replace("\"archiveName\":\"v1.zip\"",
+                "\"archiveName\":\"v1.wbsnap.gz\",\"storageFormat\":\"CAS_PACK_V1\",\"recipeSha256\":\""
+                    + sha + "\",\"semanticHash\":\"" + sha + "\"");
+        BackupCatalog parsed = read(new StringReader(v3), CatalogStore.MAX_INDEX_CHARS, null, null);
+        assertEquals(3, parsed.getFormatVersion());
+        assertTrue(parsed.getVersions().get(0).isCas());
+        assertEquals(sha, parsed.getVersions().get(0).getRecipeSha256());
+        assertEquals(sha, parsed.getVersions().get(0).getSemanticHash());
+
+        String inV1 = v3.replace("\"formatVersion\":3", "\"formatVersion\":1");
+        String inV2 = v3.replace("\"formatVersion\":3", "\"formatVersion\":2");
+        assertEquals("worldbackup.error.catalog_corrupt", assertThrows(BackupException.class,
+            () -> read(new StringReader(inV1), CatalogStore.MAX_INDEX_CHARS, null, null)).getTranslationKey());
+        assertEquals("worldbackup.error.catalog_corrupt", assertThrows(BackupException.class,
+            () -> read(new StringReader(inV2), CatalogStore.MAX_INDEX_CHARS, null, null)).getTranslationKey());
     }
 
     @Test public void keepsV1UnknownFieldCompatibilityWithoutAcceptingEffectiveMetadata() throws Exception {

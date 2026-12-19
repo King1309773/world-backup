@@ -312,6 +312,10 @@ public final class BackupCoordinator {
                 LOGGER.error("Exit backup failed after {} s", secondsSince(startedNanos), failure);
                 runtime.message("worldbackup.message.failure", secondsSince(startedNanos),
                     errorComponent(failure));
+            } else if (exitResult != null && exitResult.isSkipped()) {
+                LOGGER.info("Exit backup skipped after {} s (no substantial changes since {})",
+                    secondsSince(startedNanos), exitResult.getVersionId());
+                runtime.message("worldbackup.message.skipped_unchanged");
             } else if (exitResult != null && exitResult.isSuccess()) {
                 runtime.message("worldbackup.message.success", secondsSince(startedNanos));
             } else if (exitResult != null) {
@@ -643,6 +647,10 @@ public final class BackupCoordinator {
                 LOGGER.error("Backup failed after {} s", elapsed, completion.failure);
                 runtime.message("worldbackup.message.failure", elapsed,
                     errorComponent(completion.failure));
+            } else if (completion.result != null && completion.result.isSkipped()) {
+                LOGGER.info("Backup skipped after {} s (no substantial changes since {})",
+                    elapsed, completion.result.getVersionId());
+                runtime.message("worldbackup.message.skipped_unchanged");
             } else if (completion.result != null && completion.result.isSuccess()) {
                 runtime.message("worldbackup.message.success", elapsed);
             } else {
@@ -762,6 +770,8 @@ public final class BackupCoordinator {
         final SnapshotInput snapshotInput;
         final SnapshotPlan snapshotPlan;
         final BackgroundIoLimiter backgroundIo;
+        final boolean useCas;
+        final boolean skipUnchanged;
 
         BackupJob(Path worldRoot, Path repository, String worldId, String displayName,
                   BackupMode mode, BackupTrigger trigger, int maxVersions,
@@ -785,6 +795,17 @@ public final class BackupCoordinator {
                   int incrementsPerBase, long startedAtMillis,
                   CompressionProfile compressionProfile, SnapshotInput snapshotInput,
                   SnapshotPlan snapshotPlan, BackgroundIoLimiter backgroundIo) {
+            this(worldRoot, repository, worldId, displayName, mode, trigger, maxVersions,
+                incrementsPerBase, startedAtMillis, compressionProfile, snapshotInput, snapshotPlan,
+                backgroundIo, false, false);
+        }
+
+        BackupJob(Path worldRoot, Path repository, String worldId, String displayName,
+                  BackupMode mode, BackupTrigger trigger, int maxVersions,
+                  int incrementsPerBase, long startedAtMillis,
+                  CompressionProfile compressionProfile, SnapshotInput snapshotInput,
+                  SnapshotPlan snapshotPlan, BackgroundIoLimiter backgroundIo,
+                  boolean useCas, boolean skipUnchanged) {
             this.worldRoot = worldRoot;
             this.repository = repository;
             this.worldId = worldId;
@@ -800,6 +821,8 @@ public final class BackupCoordinator {
             this.snapshotPlan = snapshotPlan;
             this.backgroundIo = trigger == BackupTrigger.EXIT ? BackgroundIoLimiter.unlimited()
                 : Objects.requireNonNull(backgroundIo, "backgroundIo");
+            this.useCas = useCas;
+            this.skipUnchanged = skipUnchanged;
         }
 
         BackupResult run(BackupRepository backups, BackupCancellation cancellation,
@@ -810,7 +833,7 @@ public final class BackupCoordinator {
             }
             return backups.createBackup(worldRoot, repository, worldId, displayName, mode, trigger,
                 maxVersions, incrementsPerBase, startedAtMillis, cancellation, compressionProfile,
-                progress, backgroundIo);
+                useCas, skipUnchanged, progress, backgroundIo);
         }
     }
 
@@ -862,7 +885,9 @@ public final class BackupCoordinator {
                             BackupTrigger trigger) {
             return new BackupJob(detachedWorld, repository, worldId, displayName, config.getMode(),
                 trigger, config.getMaxVersions(), config.getIncrementsPerBase(), startedAtMillis,
-                config.getCompressionProfile(trigger), input, plan, backgroundIo);
+                config.getCompressionProfile(trigger), input, plan, backgroundIo,
+                config.getMode() == BackupMode.INCREMENTAL && config.isChunkDeduplicationEnabled(),
+                config.isSkipUnchangedBackups());
         }
     }
 

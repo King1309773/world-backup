@@ -509,13 +509,13 @@ public class CatalogStoreTest {
     public void rejectsUnsupportedCatalogVersion() throws Exception {
         Path repo = temp.newFolder("unsupported").toPath();
         Files.write(repo.resolve("index.json"),
-            "{\"formatVersion\":3}".getBytes(StandardCharsets.UTF_8));
+            "{\"formatVersion\":4}".getBytes(StandardCharsets.UTF_8));
 
         BackupException error = assertThrows(BackupException.class,
             () -> new CatalogStore().load(repo));
 
         assertEquals("worldbackup.error.catalog_version", error.getTranslationKey());
-        assertEquals(3, error.getArguments()[0]);
+        assertEquals(4, error.getArguments()[0]);
     }
 
     @Test

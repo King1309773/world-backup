@@ -17,8 +17,15 @@ import static org.junit.Assert.*;
 public class BackgroundIoRuntimeTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
     private int previousRate;
-    @Before public void remember() { previousRate = WorldBackupConfig.backgroundIoLimitMiBPerSecond; }
-    @After public void restore() { WorldBackupConfig.backgroundIoLimitMiBPerSecond = previousRate; }
+    private boolean previousDedup;
+    @Before public void remember() {
+        previousRate = WorldBackupConfig.backgroundIoLimitMiBPerSecond;
+        previousDedup = WorldBackupConfig.chunkDeduplicationEnabled;
+    }
+    @After public void restore() {
+        WorldBackupConfig.backgroundIoLimitMiBPerSecond = previousRate;
+        WorldBackupConfig.chunkDeduplicationEnabled = previousDedup;
+    }
 
     @Test public void capturedConfigControlsBudgetAndOldContextDefaultsUnlimited() throws Exception {
         Path game = temp.newFolder("game").toPath();
@@ -48,6 +55,7 @@ public class BackgroundIoRuntimeTest {
         BackupRepository repository = new BackupRepository();
         repository.createBackup(world, repo, "world", "World", BackupMode.FULL, BackupTrigger.MANUAL, 10, 5, 0L);
         WorldBackupConfig.backgroundIoLimitMiBPerSecond = 1;
+        WorldBackupConfig.chunkDeduplicationEnabled = false;
         ConfigSnapshot config = ConfigSnapshot.capture(game, world);
         Budget tracked = new Budget();
         BackupCoordinator.BackupContext context = new BackupCoordinator.BackupContext(world, repo,
