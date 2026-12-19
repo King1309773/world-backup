@@ -1,5 +1,12 @@
 # 更新日志
 
+## 1.6.0（2026-12-19）
+
+- **格式 3 区块级 Packfile CAS 存储**：新增 `packs/*.wbpk` 自索引包文件与 `snapshots/*.wbsnap.gz` SHA-256 校验快照清单（`AnvilRegionCodec`、`PackStore`、`CasRecipeStore`），对 `.mca` 区域文件进行区块级去重存储；新增 `PackCompactor` 崩溃安全标记-清扫 GC 与冷包合并压缩。新增配置开关 `chunkDeduplicationEnabled`（默认 `true`），保留格式 1/2 ZIP 仓库完全向后兼容。
+- **无实质变动自动跳过备份**：新增 `ChangeDetector`，自动备份时忽略 `session.lock`、`level.dat_old`、`level.dat` 易变时钟/天气字段、`.mca` 仅扇区偏移/时间戳变化及 `stats/*.json` 中的 `stat.playOneMinute`/`stat.timeSinceDeath`；解析异常时安全回退（fail-closed），手动备份始终执行。新增配置开关 `skipUnchangedBackups`（默认 `true`）。
+- **稳定性、安全性与可用性**：修复 LWJGL 2 下 `ProgressRenderer` 的 `glGetFloat` 缓冲尺寸不足（16 元素下限）问题；在 Esc 暂停界面冻结备份倒计时并限制延迟清理重试次数；备份管理器新增恢复暂存目录清理入口与行日期缓存；加强保留路径拦截、清单与 NBT 解压上限、单仓库读写锁、符号链接校验、大小写重命名回退及 UI 文本净化。
+- **性能与架构**：消除热路径逐路径正则编译与 `BigInteger` 百分比分配，引入写时复制 `SnapshotManifest`、可复用散列器/缓冲区与 `fitText` 二分查找；拆分 `ArchiveStore`、`BackupRestorer`、`BackupCoordinator` 模块边界并新增字节码架构边界测试 `ArchitectureBoundaryTest`。
+
 ## 1.5.0 — 本地测试版（2026-11-28）
 
 - 退出备份新增可选的「速度优先」。默认沿用普通归档压缩档位，开启后仅退出备份使用快速压缩。

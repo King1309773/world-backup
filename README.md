@@ -16,11 +16,11 @@ $env:Path = "$env:JAVA_HOME\bin;$env:JAVA_HOME\jre\bin;$env:Path"
 .\gradlew.bat clean test build --offline --no-daemon --max-workers=1
 ```
 
-本地 1.5.0 测试包位于 `build/libs/worldbackup-1.5.0.jar`，同目录有 `.jar.sha256` 校验文件。历史发布包和更新日志见 [GitHub Releases](https://github.com/King1309773/world-backup/releases) 和 [v1.0.1 更新日志](releases/v1.0.1/更新日志.md)。
+本地 1.6.0 发布包位于 `build/libs/worldbackup-1.6.0.jar`，同目录有 `.jar.sha256` 校验文件。历史发布包和更新日志见 [GitHub Releases](https://github.com/King1309773/world-backup/releases) 和 [v1.0.1 更新日志](releases/v1.0.1/更新日志.md)。
 
 ## 配置
 
-Forge 的 Mod Options 可修改以下 18 项设置。
+Forge 的 Mod Options 可修改以下 20 项设置。
 
 | 设置 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -33,6 +33,8 @@ Forge 的 Mod Options 可修改以下 18 项设置。
 | `exitBackupPreferSpeed` | `false` | 开启后，退出世界时的备份使用快速 ZIP 压缩。其他备份沿用 `compressionProfile`。快速压缩可能增大归档 |
 | `backgroundIoLimitMiBPerSecond` | `0` | 非退出备份的后台批量读取限速，0 为不限速，范围 0～1024 MiB/s；1 MiB 为 1048576 字节。世界暂停暂存、退出备份、列表、恢复、提交/回滚和清理不限速 |
 | `incrementalSnapshotEnabled` | `true` | 有可用增量链时只暂存新增和元数据变化的文件；关闭后恢复完整暂存，不会关闭增量归档模式 |
+| `chunkDeduplicationEnabled` | `true` | 开启后使用格式 3 Packfile CAS 对 `.mca` 区域文件进行区块级去重并定期回收/合并包文件；关闭后使用传统 ZIP 归档 |
+| `skipUnchangedBackups` | `true` | 开启后自动备份（含定时、进入世界与退出备份）在未检测到实质世界改动时跳过写入；手动备份始终执行 |
 | `showBackupProgress` | `true` | 显示游戏内备份进度面板；关闭不会停止备份，也不会隐藏管理界面或恢复界面的进度 |
 | `backupProgressPosition` | `TOP_LEFT` | 备份面板位置：`TOP_LEFT`、`TOP_RIGHT`、`BOTTOM_LEFT`、`BOTTOM_RIGHT`；配置界面提供本地化名称 |
 | `backupProgressStyle` | `COMPACT` | 游戏内 HUD 默认紧凑；选 `DETAILED` 恢复三行详细 HUD。管理和恢复界面不受此配置影响 |
@@ -71,23 +73,28 @@ Forge 的 Mod Options 可修改以下 18 项设置。
 
 ## 备份格式与保留策略
 
-默认仓库布局如下：
+默认仓库布局（格式 3，开启区块级去重后）：
 
 ```text
 <游戏目录>/backups/<世界文件夹>/
 ├── index.json
-├── <版本 ID>-full.zip
-├── <版本 ID>-delta.zip
-└── <版本 ID>-latest.zip
+├── packs/
+│   └── pack-<id>.wbpk
+└── snapshots/
+    └── <版本 ID>.wbsnap.gz
 ```
 
-每个 ZIP 内有 `manifest.json`，文件内容位于 `data/<世界内相对路径>`。全量基线使用 `-full.zip`，增量使用 `-delta.zip`，覆写模式使用 `-latest.zip`。索引记录触发来源、父版本、基线、快照清单、变更和删除路径；进入世界触发在索引中记为 `WORLD_LOAD`，并在备份管理器中显示为“进入世界”。
+格式 1/2 仓库使用的历史 ZIP 归档布局（`<版本 ID>-full.zip`、`<版本 ID>-delta.zip`、`<版本 ID>-latest.zip`，内含 `manifest.json` 与 `data/<世界内相对路径>`）完全兼容，1.6.0 可直接打开、校验并恢复旧格式仓库。
 
-智能增量会比较文件大小、修改时间和 SHA-256；内容未变的文件不会重复写入增量包。为避免每次备份都重新读取并散列整个世界，扫描器在文件大小和修改时间都与上一份清单相同时会复用历史 SHA-256。若外部工具改写了文件内容、同时刻意保留相同大小和相同修改时间，该变化可能无法被识别；对这类工具处理过的世界，应先创建新的全量基线或确保修改时间发生变化。达到 `incrementsPerBase` 后自动创建新的全量基线。Minecraft region 文件（`.mca`）按普通文件处理：只要内容变化，就把整个 `.mca` 写入归档，不进行区块级差分。
+在格式 3 中，`.mca` 区域文件经 `AnvilRegionCodec` 按区块切片存入带 `indexSha256` 页脚自校验的 `.wbpk` 包文件（软上限 64 MiB），每个恢复点在 `snapshots/<版本 ID>.wbsnap.gz` 保存经 SHA-256 校验的快照配方；删除恢复点后，`PackCompactor` 会执行崩溃安全的标记-清扫 GC 并在满足碎片/小包阈值时自动合并压缩（非退出备份路径）。
+
+开启 `skipUnchangedBackups` 时，自动备份会通过 `ChangeDetector` 忽略 `session.lock`、`level.dat_old`、`level.dat` 的易变时钟/天气字段、`.mca` 仅扇区偏移/时间戳变化，以及 `stats/*.json` 中的 `stat.playOneMinute`/`stat.timeSinceDeath`；若检测到解析异常则按安全策略回退执行备份。手动备份始终创建新恢复点。
+
+传统 ZIP 模式下，智能增量比较文件大小、修改时间和 SHA-256；内容未变的文件不会重复写入增量包。为避免每次备份都重新读取并散列整个世界，扫描器在文件大小和修改时间都与上一份清单相同时会复用历史 SHA-256。若外部工具改写了文件内容、同时刻意保留相同大小和相同修改时间，该变化可能无法被识别；对这类工具处理过的世界，应先创建新的全量基线或确保修改时间发生变化。达到 `incrementsPerBase` 后自动创建新的全量基线。
 
 `maxVersions` 限制可见的普通恢复点数。锁定的恢复点及其增量依赖免于自动清理，删除前须先解锁。其他可见增量也可能依赖以 `visible=false` 保留的旧归档。管理器显示普通和锁定数量，以及按索引中归档大小估算的锁定额外占用。普通恢复点已经依赖的归档不会重复计入。
 
-选中全量或增量恢复点后，点击「编辑恢复点」可填写名称或切换锁定状态。首次有效保存名称或锁定会把这个世界的索引升级到格式 2，清除名称或解锁后仍保留格式 2。1.5.0 可打开格式 1 的仓库，旧版模组会拒绝打开已升级的索引。
+选中全量或增量恢复点后，点击「编辑恢复点」可填写名称或切换锁定状态。首次有效保存名称或锁定会将格式 1 索引升级到格式 2（格式 3 索引保持格式 3），清除名称或解锁后保留当前格式版本。1.6.0 可打开格式 1/2/3 的仓库，旧版模组会拒绝打开已升级的索引。
 
 ## 管理、恢复与删除
 
