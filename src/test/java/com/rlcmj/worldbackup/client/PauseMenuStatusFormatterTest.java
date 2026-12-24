@@ -38,8 +38,14 @@ public class PauseMenuStatusFormatterTest {
         String enOff = PauseMenuStatusFormatter.format(false, fourteenMinTwentyFourPointOneSec, null, 0L, en);
         assertEquals("World Backup · Scheduled off · No backup this session", enOff);
 
+        String zhOff = PauseMenuStatusFormatter.format(false, -1L, null, 0L, zh);
+        assertEquals("世界备份 · 定时备份已关闭 · 本次会话尚未备份", zhOff);
+
         String zhUnarmed = PauseMenuStatusFormatter.format(true, -1L, null, 0L, zh);
-        assertEquals("世界备份 · 定时备份已关闭 · 本次会话尚未备份", zhUnarmed);
+        assertEquals("世界备份 · 定时备份准备中 · 本次会话尚未备份", zhUnarmed);
+
+        String enUnarmed = PauseMenuStatusFormatter.format(true, -1L, null, 0L, en);
+        assertEquals("World Backup · Scheduled ready · No backup this session", enUnarmed);
     }
 
     @Test

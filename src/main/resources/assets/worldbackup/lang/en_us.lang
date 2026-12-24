@@ -239,6 +239,7 @@ gui.worldbackup.hud_editor.preview.skipped=Skipped
 gui.worldbackup.hud_editor.preview.failed=Failed
 gui.worldbackup.pause_status.line=World Backup · %s · %s
 gui.worldbackup.pause_status.next_paused=Next in %s (paused)
+gui.worldbackup.pause_status.scheduled_pending=Scheduled ready
 gui.worldbackup.pause_status.scheduled_off=Scheduled off
 gui.worldbackup.pause_status.last_none=No backup this session
 gui.worldbackup.pause_status.last_running=Backup running…

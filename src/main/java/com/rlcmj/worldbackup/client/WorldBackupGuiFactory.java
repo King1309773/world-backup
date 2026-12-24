@@ -65,6 +65,18 @@ public final class WorldBackupGuiFactory implements IModGuiFactory {
         openFreshConfig.run();
     }
 
+    static void withTemporaryTitle(java.util.function.Consumer<String> titleSetter,
+                                   String baseTitle,
+                                   String temporaryTitle,
+                                   Runnable drawAction) {
+        titleSetter.accept(temporaryTitle);
+        try {
+            drawAction.run();
+        } finally {
+            titleSetter.accept(baseTitle);
+        }
+    }
+
     static List<IConfigElement> decorate(List<IConfigElement> elements,
             Function<String, String> translator) {
         List<IConfigElement> decorated = new ArrayList<IConfigElement>(elements.size());
@@ -154,14 +166,14 @@ public final class WorldBackupGuiFactory implements IModGuiFactory {
             int titleWidth = fontRenderer.getStringWidth(baseTitle);
             int rightLimit = hudEditorButton != null ? hudEditorButton.x - 8 : width - 8;
             boolean collides = (width / 2 + titleWidth / 2) > rightLimit;
-            this.title = collides ? "" : baseTitle;
-            super.drawScreen(mouseX, mouseY, partialTicks);
-            if (collides && rightLimit > 16) {
-                String fitted = ProgressDisplayModel.fitText(baseTitle, rightLimit - 8,
-                    fontRenderer::getStringWidth);
-                fontRenderer.drawStringWithShadow(fitted, 8.0f, 12.0f, 0xFFFFFFFF);
-            }
-            this.title = baseTitle;
+            withTemporaryTitle(value -> this.title = value, baseTitle, collides ? "" : baseTitle, () -> {
+                super.drawScreen(mouseX, mouseY, partialTicks);
+                if (collides && rightLimit > 16) {
+                    String fitted = ProgressDisplayModel.fitText(baseTitle, rightLimit - 8,
+                        fontRenderer::getStringWidth);
+                    fontRenderer.drawStringWithShadow(fitted, 8.0f, 12.0f, 0xFFFFFFFF);
+                }
+            });
         }
 
         @Override

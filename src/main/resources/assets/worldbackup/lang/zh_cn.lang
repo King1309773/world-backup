@@ -239,6 +239,7 @@ gui.worldbackup.hud_editor.preview.skipped=无变动跳过
 gui.worldbackup.hud_editor.preview.failed=失败
 gui.worldbackup.pause_status.line=世界备份 · %s · %s
 gui.worldbackup.pause_status.next_paused=下次定时 %s（已暂停）
+gui.worldbackup.pause_status.scheduled_pending=定时备份准备中
 gui.worldbackup.pause_status.scheduled_off=定时备份已关闭
 gui.worldbackup.pause_status.last_none=本次会话尚未备份
 gui.worldbackup.pause_status.last_running=当前正在备份…
