@@ -3,9 +3,17 @@ package com.rlcmj.worldbackup.runtime;
 import com.rlcmj.worldbackup.client.ClientEventHandler;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.BackupException;
+import com.rlcmj.worldbackup.core.BackupMetadataRequest;
 import com.rlcmj.worldbackup.core.BackupMode;
+import com.rlcmj.worldbackup.core.BackupQuotaWarning;
 import com.rlcmj.worldbackup.core.BackupResult;
 import com.rlcmj.worldbackup.core.BackupTrigger;
+import com.rlcmj.worldbackup.progress.ProgressKind;
+import com.rlcmj.worldbackup.progress.ProgressSnapshot;
+import com.rlcmj.worldbackup.progress.ProgressStage;
+import com.rlcmj.worldbackup.progress.ProgressStatus;
+import com.rlcmj.worldbackup.progress.ProgressUnit;
+import com.rlcmj.worldbackup.storage.WorldZipExporter;
 import net.minecraft.util.text.TextComponentTranslation;
 import org.junit.After;
 import org.junit.Test;
@@ -1012,6 +1020,8 @@ public class BackupCoordinatorTest {
         private volatile int cleanupSnapshotCount;
         private volatile int stageCalls;
         private volatile boolean activeWasClearDuringUnfreeze;
+        private volatile BackupResult customResult;
+        private volatile BackupMetadataRequest capturedMetadata = BackupMetadataRequest.none();
         private BackupCoordinator coordinator;
 
         @Override public boolean normalBackupsEnabled(Object server) { return backupsEnabled; }
@@ -1095,6 +1105,12 @@ public class BackupCoordinatorTest {
             return new BackupCoordinator.BackupJob(Paths.get("world"), Paths.get("repo"),
                 "world", "World", BackupMode.FULL, trigger, 10, 5, 0L);
         }
+        @Override public Object captureBackupContext(Object server, BackupTrigger trigger,
+                BackupMetadataRequest metadata, com.rlcmj.worldbackup.progress.ProgressSink progress)
+                throws Exception {
+            capturedMetadata = metadata == null ? BackupMetadataRequest.none() : metadata;
+            return null;
+        }
         @Override public BackupResult run(BackupCoordinator.BackupJob job,
                                           BackupCancellation cancellation) throws Exception {
             beforeBackup.run();
@@ -1127,6 +1143,7 @@ public class BackupCoordinatorTest {
                     events.add("worker-cleaned");
                 }
             }
+            if (customResult != null) return customResult;
             return BackupResult.success("version", 0L, 0L, 0L);
         }
         @Override public void schedule(Object server, Runnable command) {
@@ -1162,5 +1179,114 @@ public class BackupCoordinatorTest {
             messages.add(key);
             messageArguments.add(arguments);
         }
+    }
+
+    @Test
+    public void requestMilestonePassesMetadataAndEmitsNamedUnnamedAndQuotaWarningMessages()
+            throws Exception {
+        FakeRuntime namedRuntime = new FakeRuntime();
+        AtomicLong nanos = new AtomicLong();
+        namedRuntime.beforeBackup = () -> nanos.set(TimeUnit.SECONDS.toNanos(2));
+        namedRuntime.customResult = BackupResult.success("v-ms-1", 2000L, 100L, 50L)
+            .withMetadataAndQuota("打末影龙前", true,
+                BackupQuotaWarning.EXCEEDED_BY_PROTECTED_BACKUPS);
+        BackupCoordinator namedCoord = coordinator(namedRuntime, new ManualWatchdog(), nanos::get);
+
+        assertTrue(namedCoord.requestMilestone(new Object(), "打末影龙前"));
+        await(() -> !namedCoord.isActive() && namedRuntime.messages.size() >= 3);
+
+        assertTrue(namedRuntime.capturedMetadata.isPinned());
+        assertEquals("打末影龙前", namedRuntime.capturedMetadata.getLabel());
+        assertEquals("worldbackup.message.start", namedRuntime.messages.get(0));
+        assertEquals("worldbackup.message.milestone_success", namedRuntime.messages.get(1));
+        assertEquals("2.0", namedRuntime.messageArguments.get(1)[0]);
+        assertEquals("打末影龙前", namedRuntime.messageArguments.get(1)[1]);
+        assertEquals("worldbackup.message.quota_exceeded_protected", namedRuntime.messages.get(2));
+
+        FakeRuntime unnamedRuntime = new FakeRuntime();
+        unnamedRuntime.customResult = BackupResult.success("v-ms-2", 1000L, 100L, 50L)
+            .withMetadataAndQuota("", true, BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE);
+        BackupCoordinator unnamedCoord = coordinator(unnamedRuntime, new ManualWatchdog());
+
+        assertTrue(unnamedCoord.requestMilestone(new Object(), ""));
+        await(() -> !unnamedCoord.isActive() && unnamedRuntime.messages.size() >= 3);
+
+        assertEquals("worldbackup.message.milestone_success_unnamed", unnamedRuntime.messages.get(1));
+        assertEquals("worldbackup.message.quota_blocked_corrupt", unnamedRuntime.messages.get(2));
+    }
+
+    @Test
+    public void requestExportArbitratesBusySupportsCancelAndCancelsCleanlyOnServerStopping()
+            throws Exception {
+        FakeRuntime runtime = new FakeRuntime();
+        AtomicLong nanos = new AtomicLong();
+        BackupCoordinator coordinator = coordinator(runtime, new ManualWatchdog(), nanos::get);
+        CountDownLatch exportStarted = new CountDownLatch(1);
+
+        AtomicBoolean wasCancelled = new AtomicBoolean();
+        AtomicReference<Throwable> unexpectedFailure = new AtomicReference<>();
+        assertTrue(coordinator.requestExport((cancellation, progress) -> {
+            com.rlcmj.worldbackup.progress.ProgressStep step =
+                progress.begin(ProgressStage.ARCHIVE_WRITE, ProgressUnit.BYTES, 100L);
+            nanos.addAndGet(300_000_000L);
+            step.set(45L);
+            exportStarted.countDown();
+            while (!cancellation.isCancelled()) {
+                Thread.sleep(5L);
+            }
+            cancellation.check();
+            throw new AssertionError("unreachable");
+        }, new BackupCoordinator.ExportCallback() {
+            @Override public void succeeded(WorldZipExporter.ExportResult result) {
+                unexpectedFailure.set(new AssertionError("expected cancellation"));
+            }
+            @Override public void cancelled() {
+                wasCancelled.set(true);
+            }
+            @Override public void failed(Throwable failure) {
+                unexpectedFailure.set(failure);
+            }
+        }));
+
+        assertTrue(exportStarted.await(2, TimeUnit.SECONDS));
+        assertTrue(coordinator.isBusy());
+        assertTrue(coordinator.isExportActive());
+        ProgressSnapshot activeSnap = coordinator.getExportProgress();
+        assertEquals(ProgressKind.EXPORT, activeSnap.getKind());
+        assertEquals(ProgressStatus.RUNNING, activeSnap.getStatus());
+        assertEquals(45, activeSnap.getPercent());
+
+        // Single-flight busy rejection while export is running
+        assertFalse(coordinator.request(new Object(), BackupTrigger.MANUAL));
+        assertEquals("worldbackup.message.busy", runtime.messages.get(runtime.messages.size() - 1));
+
+        // User cancellation via cancelExport()
+        assertTrue(coordinator.cancelExport());
+        await(() -> !coordinator.isExportActive() && wasCancelled.get());
+        if (unexpectedFailure.get() != null) {
+            throw new AssertionError(unexpectedFailure.get());
+        }
+        assertEquals(ProgressStatus.CANCELLED, coordinator.getExportProgress().getStatus());
+        assertFalse(coordinator.isBusy());
+
+        // Shutdown cancellation during onServerStopping allows EXIT backup to proceed cleanly
+        CountDownLatch secondExportStarted = new CountDownLatch(1);
+        assertTrue(coordinator.requestExport((cancellation, progress) -> {
+            secondExportStarted.countDown();
+            while (!cancellation.isCancelled()) {
+                Thread.sleep(5L);
+            }
+            cancellation.check();
+            throw new AssertionError("unreachable");
+        }, new BackupCoordinator.ExportCallback() {
+            @Override public void succeeded(WorldZipExporter.ExportResult result) { }
+            @Override public void failed(Throwable failure) { }
+        }));
+        assertTrue(secondExportStarted.await(2, TimeUnit.SECONDS));
+
+        coordinator.onServerStopping(new Object());
+        assertFalse(coordinator.isExportActive());
+        assertTrue("EXIT backup should run after active export cancels on shutdown",
+            runtime.triggers.contains(BackupTrigger.EXIT));
     }
 }
