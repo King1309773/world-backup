@@ -28,6 +28,8 @@ public final class SnapshotPlan {
     final boolean skipUnchanged;
     final CasRecipeStore.CasRecipe parentCasRecipe;
     final PackStore.PackIndex healthyPackIndex;
+    final RetentionPolicy retentionPolicy;
+    final BackupMetadataRequest metadataRequest;
 
     SnapshotPlan(Path sourceWorld, Path repository, String worldId, String displayName,
                  BackupMode mode, int maxVersions, int incrementsPerBase,
@@ -38,7 +40,9 @@ public final class SnapshotPlan {
                  boolean sparse) {
         this(sourceWorld, repository, worldId, displayName, mode, maxVersions, incrementsPerBase,
             compressionProfile, config, catalog, parent, chain, dependencies, catalogIdentity,
-            repositoryKey, worldKey, sparse, false, false, null, null);
+            repositoryKey, worldKey, sparse, false, false, null, null,
+            config != null ? config.getRetentionPolicy() : RetentionPolicy.recentOnly(maxVersions),
+            BackupMetadataRequest.none());
     }
 
     SnapshotPlan(Path sourceWorld, Path repository, String worldId, String displayName,
@@ -49,6 +53,22 @@ public final class SnapshotPlan {
                  SnapshotDependency catalogIdentity, Object repositoryKey, Object worldKey,
                  boolean sparse, boolean useCas, boolean skipUnchanged,
                  CasRecipeStore.CasRecipe parentCasRecipe, PackStore.PackIndex healthyPackIndex) {
+        this(sourceWorld, repository, worldId, displayName, mode, maxVersions, incrementsPerBase,
+            compressionProfile, config, catalog, parent, chain, dependencies, catalogIdentity,
+            repositoryKey, worldKey, sparse, useCas, skipUnchanged, parentCasRecipe, healthyPackIndex,
+            config != null ? config.getRetentionPolicy() : RetentionPolicy.recentOnly(maxVersions),
+            BackupMetadataRequest.none());
+    }
+
+    SnapshotPlan(Path sourceWorld, Path repository, String worldId, String displayName,
+                 BackupMode mode, int maxVersions, int incrementsPerBase,
+                 CompressionProfile compressionProfile, ConfigSnapshot config,
+                 BackupCatalog catalog, BackupVersion parent, List<BackupVersion> chain,
+                 Map<String, SnapshotDependency> dependencies,
+                 SnapshotDependency catalogIdentity, Object repositoryKey, Object worldKey,
+                 boolean sparse, boolean useCas, boolean skipUnchanged,
+                 CasRecipeStore.CasRecipe parentCasRecipe, PackStore.PackIndex healthyPackIndex,
+                 RetentionPolicy retentionPolicy, BackupMetadataRequest metadataRequest) {
         this.sourceWorld = sourceWorld;
         this.repository = repository;
         this.worldId = worldId;
@@ -72,6 +92,10 @@ public final class SnapshotPlan {
         this.skipUnchanged = skipUnchanged;
         this.parentCasRecipe = parentCasRecipe;
         this.healthyPackIndex = healthyPackIndex;
+        this.retentionPolicy = retentionPolicy != null
+            ? retentionPolicy : RetentionPolicy.recentOnly(maxVersions);
+        this.metadataRequest = metadataRequest != null
+            ? metadataRequest : BackupMetadataRequest.none();
     }
 
     public boolean isSparse() { return sparse; }

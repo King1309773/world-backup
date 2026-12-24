@@ -77,6 +77,9 @@ public class ConfigSnapshotTest {
         WorldBackupConfig.backgroundIoLimitMiBPerSecond = 0;
         WorldBackupConfig.intervalMinutes = 20;
         WorldBackupConfig.maxVersions = 10;
+        WorldBackupConfig.dailyRetentionCount = 0;
+        WorldBackupConfig.weeklyRetentionCount = 0;
+        WorldBackupConfig.maxRepositorySizeMiB = 0;
         WorldBackupConfig.incrementsPerBase = 5;
         WorldBackupConfig.backupPath = "backups";
     }
@@ -404,6 +407,8 @@ public class ConfigSnapshotTest {
                 "restore-safety/nested",
                 "worldbackup-tmp",
                 "worldbackup-tmp/work",
+                "worldbackup-exports",
+                "worldbackup-exports/zip",
                 "saves",
                 "saves/other-world"
         }) {
@@ -419,5 +424,35 @@ public class ConfigSnapshotTest {
             () -> ConfigSnapshot.capture(gameDir, activeWorld));
         assertEquals("worldbackup.error.backup_path_reserved",
             siblingWorld.getTranslationKey());
+    }
+
+    @Test
+    public void capturesAndClampsGfsRetentionAndDiskQuotaDefaultsAndRanges() throws Exception {
+        Path gameDir = temporaryFolder.newFolder("gfs-quota-settings").toPath();
+        ConfigSnapshot defaults = ConfigSnapshot.capture(gameDir);
+        assertEquals(0, defaults.getDailyRetentionCount());
+        assertEquals(0, defaults.getWeeklyRetentionCount());
+        assertEquals(0, defaults.getMaxRepositorySizeMiB());
+        assertEquals(0L, defaults.getRetentionPolicy().getMaxRepositoryBytes());
+        assertEquals(gameDir.resolve("worldbackup-exports").toAbsolutePath().normalize(),
+            defaults.getExportsRoot());
+
+        WorldBackupConfig.dailyRetentionCount = 7;
+        WorldBackupConfig.weeklyRetentionCount = 4;
+        WorldBackupConfig.maxRepositorySizeMiB = 512;
+        ConfigSnapshot custom = ConfigSnapshot.capture(gameDir);
+        assertEquals(7, custom.getDailyRetentionCount());
+        assertEquals(4, custom.getWeeklyRetentionCount());
+        assertEquals(512, custom.getMaxRepositorySizeMiB());
+        assertEquals(512L * 1024L * 1024L, custom.getRetentionPolicy().getMaxRepositoryBytes());
+
+        WorldBackupConfig.dailyRetentionCount = -5;
+        WorldBackupConfig.weeklyRetentionCount = 9999;
+        WorldBackupConfig.maxRepositorySizeMiB = Integer.MAX_VALUE;
+        ConfigSnapshot clamped = ConfigSnapshot.capture(gameDir);
+        assertEquals(0, clamped.getDailyRetentionCount());
+        assertEquals(104, clamped.getWeeklyRetentionCount());
+        assertEquals(1048576, clamped.getMaxRepositorySizeMiB());
+        assertEquals(1048576L * 1024L * 1024L, clamped.getRetentionPolicy().getMaxRepositoryBytes());
     }
 }

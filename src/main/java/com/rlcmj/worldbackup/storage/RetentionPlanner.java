@@ -3,7 +3,12 @@ package com.rlcmj.worldbackup.storage;
 import com.rlcmj.worldbackup.core.BackupCatalog;
 import com.rlcmj.worldbackup.core.BackupMode;
 import com.rlcmj.worldbackup.core.BackupVersion;
+import com.rlcmj.worldbackup.core.RetentionPolicy;
 
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.WeekFields;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -17,10 +22,19 @@ import java.util.Set;
 
 public final class RetentionPlanner {
     public Plan plan(BackupCatalog source, int maxVisibleVersions) {
-        Objects.requireNonNull(source, "source");
         if (maxVisibleVersions < 1) {
             throw new IllegalArgumentException("maxVisibleVersions must be at least 1");
         }
+        return plan(source, RetentionPolicy.recentOnly(maxVisibleVersions));
+    }
+
+    public Plan plan(BackupCatalog source, RetentionPolicy policy) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(policy, "policy");
+        int maxRecent = policy.getMaxRecent();
+        int dailyLimit = policy.getDailyCount();
+        int weeklyLimit = policy.getWeeklyCount();
+        ZoneId zone = policy.getZoneId();
 
         List<IndexedVersion> newestFirst = indexed(source.getVersions());
         Collections.sort(newestFirst, Comparator
@@ -29,8 +43,10 @@ public final class RetentionPlanner {
                 (IndexedVersion value) -> value.index).reversed()));
 
         Set<String> visibleIds = new LinkedHashSet<>();
+        Set<LocalDate> seenDays = dailyLimit > 0 ? new HashSet<>() : Collections.emptySet();
+        Set<Long> seenIsoWeeks = weeklyLimit > 0 ? new HashSet<>() : Collections.emptySet();
         boolean overwriteSelected = false;
-        int ordinarySelected = 0;
+        int ordinaryRecent = 0;
         for (IndexedVersion value : newestFirst) {
             BackupVersion version = value.version;
             if (!version.isVisible()) {
@@ -46,8 +62,30 @@ public final class RetentionPlanner {
                 }
                 overwriteSelected = true;
             }
-            if (ordinarySelected < maxVisibleVersions && visibleIds.add(version.getId())) {
-                ordinarySelected++;
+            boolean keepRecent = false;
+            if (ordinaryRecent < maxRecent) {
+                ordinaryRecent++;
+                keepRecent = true;
+            }
+            boolean keepDaily = false;
+            boolean keepWeekly = false;
+            if (dailyLimit > 0 || weeklyLimit > 0) {
+                LocalDate date = Instant.ofEpochMilli(version.getCreatedAt())
+                    .atZone(zone).toLocalDate();
+                if (dailyLimit > 0 && seenDays.size() < dailyLimit && seenDays.add(date)) {
+                    keepDaily = true;
+                }
+                if (weeklyLimit > 0 && seenIsoWeeks.size() < weeklyLimit) {
+                    long isoWeekYear = date.get(WeekFields.ISO.weekBasedYear());
+                    int isoWeek = date.get(WeekFields.ISO.weekOfWeekBasedYear());
+                    long weekKey = (isoWeekYear << 8) | (isoWeek & 0xFFL);
+                    if (seenIsoWeeks.add(weekKey)) {
+                        keepWeekly = true;
+                    }
+                }
+            }
+            if (keepRecent || keepDaily || keepWeekly) {
+                visibleIds.add(version.getId());
             }
         }
 

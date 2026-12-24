@@ -145,6 +145,50 @@ public class RetentionPlannerTest {
         assertFalse(find(plan, "d1").isVisible());
     }
 
+    @Test
+    public void gfsRetainsDistinctDailyAndIsoWeeklyBucketsAlongsideRecentAndPinned() {
+        java.time.ZoneId utc = java.time.ZoneOffset.UTC;
+        BackupCatalog catalog = BackupCatalog.empty("World1", "My World", 2);
+        // Week 1 (2026-12-07 Mon): two backups, older & newer -> weekly #3 should pick w1-late
+        catalog.add(full("w1-early", epoch(2026, 12, 7, 10, 0), BackupMode.FULL));
+        catalog.add(full("w1-late", epoch(2026, 12, 9, 18, 0), BackupMode.FULL));
+        // Week 2 (2026-12-15 Tue): one backup -> weekly #2 should pick w2-only
+        catalog.add(full("w2-only", epoch(2026, 12, 15, 12, 0), BackupMode.FULL));
+        // Week 3 earlier days:
+        // 2026-12-21 Mon (too old for daily=3 covering Dec 24, 23, 22, and same week as Dec 24!) -> evicted!
+        catalog.add(full("dec21-evict", epoch(2026, 12, 21, 20, 0), BackupMode.FULL));
+        // 2026-12-22 Tue: two backups -> daily #3 picks dec22-late
+        catalog.add(full("dec22-early", epoch(2026, 12, 22, 9, 0), BackupMode.FULL));
+        catalog.add(full("dec22-late", epoch(2026, 12, 22, 21, 0), BackupMode.FULL));
+        // 2026-12-23 Wed: one backup + one pinned backup -> pinned must not consume daily #2!
+        catalog.add(full("dec23-ordinary", epoch(2026, 12, 23, 14, 0), BackupMode.FULL));
+        catalog.add(full("dec23-pinned", epoch(2026, 12, 23, 23, 0), BackupMode.FULL)
+            .withMetadata("Boss", true));
+        // 2026-12-24 Thu (today): 3 high-frequency backups; maxRecent = 2 keeps today-3 and today-2
+        catalog.add(full("today-1-evict", epoch(2026, 12, 24, 10, 0), BackupMode.FULL));
+        catalog.add(full("today-2", epoch(2026, 12, 24, 11, 0), BackupMode.FULL));
+        catalog.add(full("today-3", epoch(2026, 12, 24, 12, 0), BackupMode.FULL));
+
+        com.rlcmj.worldbackup.core.RetentionPolicy policy =
+            com.rlcmj.worldbackup.core.RetentionPolicy.of(2, 3, 3, 0L, utc);
+        RetentionPlanner.Plan plan = new RetentionPlanner().plan(catalog, policy);
+
+        Set<String> expectedVisible = new HashSet<>(Arrays.asList(
+            "today-3", "today-2",         // maxRecent = 2 (also covers day Dec 24 and week 52)
+            "dec23-pinned",               // pinned never consumes daily/weekly/recent
+            "dec23-ordinary",             // daily #2 (Dec 23)
+            "dec22-late",                 // daily #3 (Dec 22)
+            "w2-only",                    // weekly #2 (ISO week 51)
+            "w1-late"                     // weekly #3 (ISO week 50)
+        ));
+        assertEquals(expectedVisible, ids(plan));
+    }
+
+    private static long epoch(int y, int m, int d, int h, int min) {
+        return java.time.ZonedDateTime.of(y, m, d, h, min, 0, 0, java.time.ZoneOffset.UTC)
+            .toInstant().toEpochMilli();
+    }
+
     private static BackupVersion full(String id, long time, BackupMode mode) {
         String suffix = mode == BackupMode.OVERWRITE ? "-latest.zip" : "-full.zip";
         return new BackupVersion(id, time, BackupTrigger.MANUAL, mode, id + suffix,

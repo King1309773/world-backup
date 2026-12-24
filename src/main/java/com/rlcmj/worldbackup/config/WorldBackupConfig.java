@@ -72,6 +72,18 @@ public final class WorldBackupConfig {
     @Config.LangKey("worldbackup.config.max_versions")
     public static int maxVersions = 10;
 
+    @Config.RangeInt(min = 0, max = 365)
+    @Config.LangKey("worldbackup.config.daily_retention_count")
+    public static int dailyRetentionCount = 0;
+
+    @Config.RangeInt(min = 0, max = 104)
+    @Config.LangKey("worldbackup.config.weekly_retention_count")
+    public static int weeklyRetentionCount = 0;
+
+    @Config.RangeInt(min = 0, max = 1048576)
+    @Config.LangKey("worldbackup.config.max_repository_size_mib")
+    public static int maxRepositorySizeMiB = 0;
+
     @Config.RangeInt(min = 1)
     @Config.LangKey("worldbackup.config.increments_per_base")
     public static int incrementsPerBase = 5;
