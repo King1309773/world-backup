@@ -16,7 +16,7 @@ $env:Path = "$env:JAVA_HOME\bin;$env:JAVA_HOME\jre\bin;$env:Path"
 .\gradlew.bat clean test build --offline --no-daemon --max-workers=1
 ```
 
-本地 1.7.0 发布包位于 `build/libs/worldbackup-1.7.0.jar`，同目录有 `.jar.sha256` 校验文件。历史发布包和更新日志见 [GitHub Releases](https://github.com/King1309773/world-backup/releases) 和 [v1.0.1 更新日志](releases/v1.0.1/更新日志.md)。
+本地 1.7.1 发布包位于 `build/libs/worldbackup-1.7.1.jar`，同目录有 `.jar.sha256` 校验文件（构建启用了跨时区一致的确定性归档排序与时间戳归一化）。历史发布包和更新日志见 [GitHub Releases](https://github.com/King1309773/world-backup/releases) 和 [v1.0.1 更新日志](releases/v1.0.1/更新日志.md)。
 
 ## 配置
 
@@ -94,7 +94,7 @@ Forge 的 Mod Options 可修改以下 22 项设置。
 
 格式 1/2 仓库使用的历史 ZIP 归档布局（`<版本 ID>-full.zip`、`<版本 ID>-delta.zip`、`<版本 ID>-latest.zip`，内含 `manifest.json` 与 `data/<世界内相对路径>`）完全兼容，1.6.0 可直接打开、校验并恢复旧格式仓库。
 
-在格式 3 中，`.mca` 区域文件经 `AnvilRegionCodec` 按区块切片存入带 `indexSha256` 页脚自校验的 `.wbpk` 包文件（软上限 64 MiB），每个恢复点在 `snapshots/<版本 ID>.wbsnap.gz` 保存经 SHA-256 校验的快照配方；删除恢复点后，`PackCompactor` 会执行崩溃安全的标记-清扫 GC 并在满足碎片/小包阈值时自动合并压缩（非退出备份路径）。
+在格式 3 中，`.mca` 区域文件经 `AnvilRegionCodec` 按区块切片存入带 `indexSha256` 页脚自校验的 `.wbpk` 包文件（软上限 64 MiB），每个恢复点在 `snapshots/<版本 ID>.wbsnap.gz` 保存经 SHA-256 校验的快照配方；删除恢复点后，`PackCompactor` 会执行崩溃安全的标记-清扫 GC 并在满足碎片/小包阈值时自动合并压缩（非退出备份路径）。1.7.1 起，备份管理界面顶部会渐进式展示仓库**实际磁盘占用**、**去重/压缩节省比例**与**可回收碎片空间**，并提供翻页栏左侧 **「整理空间」**（积极回收任意死数据块、合并小包及清理残留文件）与右上角 **「打开目录」**（安全创建/打开当前存档备份目录或 `restore-safety` 目录）。
 
 开启 `skipUnchangedBackups` 时，自动备份会通过 `ChangeDetector` 忽略 `session.lock`、`level.dat_old`、`level.dat` 的易变时钟/天气字段、`.mca` 仅扇区偏移/时间戳变化，以及 `stats/*.json` 中的 `stat.playOneMinute`/`stat.timeSinceDeath`；若检测到解析异常则按安全策略回退执行备份。手动备份始终创建新恢复点。
 
