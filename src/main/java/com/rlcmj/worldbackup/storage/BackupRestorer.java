@@ -386,12 +386,16 @@ public final class BackupRestorer {
         private final Set<String> checked = new HashSet<>();
         private final Set<String> validatedLinks = new HashSet<>();
         private final Set<String> verifiedCasBlobs = new HashSet<>();
+        private final Set<String> referencedCasBlobs = new HashSet<>();
+        private String firstFailedCasArchive;
         private PackStore.PackIndex casPackIndex;
         private int finishedArchiveCount;
         private Path repository;
         private BackupCatalog catalog;
 
         public boolean hasFailures() { return !targetErrors.isEmpty() || !archiveErrors.isEmpty(); }
+        public Set<String> getReferencedCasBlobs() { return Collections.unmodifiableSet(referencedCasBlobs); }
+        public String getFirstFailedCasArchive() { return firstFailedCasArchive; }
 
         private void releaseInspections() {
             finishedArchiveCount = inspections.size() + archiveErrors.size();
@@ -474,14 +478,20 @@ public final class BackupRestorer {
                             if (session.casPackIndex == null) {
                                 session.casPackIndex = PackStore.openIndex(repo, cancellation);
                             }
-                            validateCasSource(repo, casVersion, session.casPackIndex,
+                            CasRecipeStore.CasRecipe verifiedRecipe = validateCasSource(
+                                repo, casVersion, session.casPackIndex,
                                 session.verifiedCasBlobs, cancellation,
                                 ArchiveStore.PayloadObserver.NONE);
+                            session.referencedCasBlobs.addAll(
+                                CasRecipeStore.collectReferencedBlobs(verifiedRecipe));
                             session.inspections.putIfAbsent(recipeName, null);
                         } catch (BackupException failure) {
                             checkCancellation(cancellation);
                             if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
                                 throw failure;
+                            }
+                            if (session.firstFailedCasArchive == null) {
+                                session.firstFailedCasArchive = recipeName;
                             }
                             BackupException archiveFailure =
                                 RestoredTreeVerifier.withArchiveName(failure, recipeName);

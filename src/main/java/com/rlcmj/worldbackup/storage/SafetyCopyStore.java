@@ -79,6 +79,27 @@ public final class SafetyCopyStore {
         return list(gameDir, worldId, new BackupCancellation(), ProgressSink.NONE);
     }
 
+    public Path prepareDirectoryToOpen(Path gameDir) throws BackupException {
+        if (gameDir == null) {
+            throw unsafe(null);
+        }
+        Path root = root(gameDir);
+        try {
+            if (isWindowsReparsePoint(gameDir.toAbsolutePath().normalize())) {
+                throw new IOException("reparse game directory");
+            }
+            if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
+                Files.createDirectory(root);
+            }
+            requireSafetyRoot(gameDir, root);
+            return root.toRealPath();
+        } catch (BackupException failure) {
+            throw failure;
+        } catch (IOException | RuntimeException failure) {
+            throw unsafe(failure);
+        }
+    }
+
     public List<Path> list(Path gameDir, String worldId, BackupCancellation cancellation,
                            ProgressSink progress) throws BackupException {
         Objects.requireNonNull(cancellation, "cancellation");

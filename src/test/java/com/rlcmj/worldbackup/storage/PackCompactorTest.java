@@ -112,7 +112,52 @@ public class PackCompactorTest {
             .collectAndCompact(repo, catalog, true, new BackupCancellation(),
                 BackgroundIoLimiter.unlimited());
         assertTrue(report.abortedForSafety);
+        assertEquals("missing.wbsnap.gz", report.blockingArchiveName);
         assertTrue("Pack must never be deleted when live set is incomplete", Files.exists(pack));
+    }
+
+    @Test public void eagerCompactorReclaimsSubThresholdDeadBytesThatAutomaticCompactorSkips() throws Exception {
+        Path repo = temp.newFolder("eager-repo").toPath();
+        byte[] liveData = randomBytes(8192, 21L);
+        byte[] deadData = randomBytes(2048, 22L); // 20% dead (< 40%) and 2 KiB (< 8 MiB)
+        String shaLive = PackStore.sha256Hex(liveData);
+        String shaDead = PackStore.sha256Hex(deadData);
+
+        Path pack;
+        try (PackStore.PackWriteSession w = PackStore.openWriter(repo, PackStore.PackIndex.empty(),
+                CompressionProfile.BALANCED, new BackupCancellation(), BackgroundIoLimiter.unlimited())) {
+            w.putIfAbsent(shaLive, liveData, PackStore.KIND_CHUNK, false);
+            w.putIfAbsent(shaDead, deadData, PackStore.KIND_CHUNK, false);
+            pack = w.commit().get(0);
+        }
+        Map<String, CasRecipeStore.RecipeEntry> entries = new TreeMap<>();
+        entries.put("a.bin", CasRecipeStore.RecipeEntry.fileBlob(liveData.length, shaLive, null));
+        CasRecipeStore.WrittenRecipe liveRecipe = CasRecipeStore.write(repo, "v1.wbsnap.gz",
+            new CasRecipeStore.CasRecipe("w", "v1", entries), new BackupCancellation());
+
+        SnapshotManifest manifest = new SnapshotManifest();
+        manifest.put("a.bin", new FileFingerprint(liveData.length, 0L, shaLive));
+        BackupCatalog catalog = BackupCatalog.empty("w", "W", BackupCatalog.CAS_FORMAT_VERSION);
+        catalog.add(BackupVersion.cas("v1", 100L, BackupTrigger.MANUAL, "v1.wbsnap.gz",
+            liveData.length, liveRecipe.bytes, 1L, manifest, liveRecipe.sha256, null));
+
+        // Automatic default compactor skips 20% / 2 KiB dead pack (and only 1 small pack < 12)
+        PackCompactor.CompactionReport autoReport = new PackCompactor().collectAndCompact(
+            repo, catalog, true, new BackupCancellation(), BackgroundIoLimiter.unlimited());
+        assertEquals(0, autoReport.compactedOldPacks);
+        assertTrue(Files.exists(pack));
+
+        // Eager manual compactor rewrites the pack and drops shaDead
+        PackCompactor.CompactionReport eagerReport = PackCompactor.eager().collectAndCompact(
+            repo, catalog, true, new BackupCancellation(), BackgroundIoLimiter.unlimited());
+        assertFalse(eagerReport.abortedForSafety);
+        assertNull(eagerReport.blockingArchiveName);
+        assertEquals(1, eagerReport.compactedOldPacks);
+        assertEquals(1, eagerReport.compactedNewPacks);
+        assertFalse(Files.exists(pack));
+        PackStore.PackIndex after = PackStore.openIndex(repo, new BackupCancellation());
+        assertTrue(after.contains(shaLive));
+        assertFalse(after.contains(shaDead));
     }
 
     @Test public void mergesSmallPacksOnceCountThresholdIsReached() throws Exception {
