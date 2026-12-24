@@ -399,6 +399,34 @@ public class BackupManagerListLoaderTest {
         assertTrue(result.isRecoverable("a"));
     }
 
+    @Test public void progressiveCasLoadPublishesInitialDiskStatsImmediatelyAndReclaimableStatsOnCompletion() throws Exception {
+        Path repo = temp.newFolder("cas-progressive").toPath();
+        byte[] live = new byte[4096];
+        byte[] dead = new byte[2048];
+        new Random(33L).nextBytes(live);
+        new Random(34L).nextBytes(dead);
+        String shaLive = PackStoreTestHelper.writeCasFixture(repo, "World", "v1", live, dead);
+
+        List<BackupListState> updates = new ArrayList<>();
+        BackupListState finalState = new BackupManagerListLoader().loadBackups(repo, "World",
+            new BackupCancellation(), ProgressSink.NONE, updates::add);
+        assertFalse(updates.isEmpty());
+        BackupListState firstPublished = updates.get(0);
+        assertTrue(firstPublished.getStorageStats().isMeasured());
+        assertTrue(firstPublished.getStorageStats().getDiskBytes() > 6000L);
+        assertFalse("Initial CAS publication must not wait for recipe verification",
+            firstPublished.getStorageStats().isReclaimableKnown());
+
+        BackupListState lastStreamed = updates.get(updates.size() - 1);
+        assertTrue(lastStreamed.getStorageStats().isReclaimableKnown());
+        assertEquals(dead.length, lastStreamed.getStorageStats().getReclaimableBytes());
+
+        assertTrue(finalState.isRecoverable("v1"));
+        assertTrue(finalState.getStorageStats().isReclaimableKnown());
+        assertEquals(dead.length, finalState.getStorageStats().getReclaimableBytes());
+        assertNotNull(shaLive);
+    }
+
     private Path repository(String folder, String worldId, String... ids) throws Exception {
         Path repo = temp.newFolder(folder).toPath(), source = temp.newFolder(folder + "-source").toPath();
         BackupCatalog catalog = BackupCatalog.empty(worldId, worldId);

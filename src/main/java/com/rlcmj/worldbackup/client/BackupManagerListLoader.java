@@ -6,6 +6,7 @@ import com.rlcmj.worldbackup.storage.BackupManagerService;
 import com.rlcmj.worldbackup.storage.BackupRestorer;
 import com.rlcmj.worldbackup.storage.CatalogStore;
 import com.rlcmj.worldbackup.storage.RepositoryLocks;
+import com.rlcmj.worldbackup.storage.RepositoryStorageStats;
 import java.io.IOException;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -61,8 +62,10 @@ final class BackupManagerListLoader {
             if (!hasCatalog(repository)) {
                 session.clear();
                 checkCancellation(cancellation);
+                RepositoryStorageStats emptyStats = manager.measureInitialStorage(repository, null, cancellation);
                 catalogRead.complete();
-                BackupListState empty = BackupListState.backups(repository, Collections.emptyList());
+                BackupListState empty = BackupListState.backups(repository, Collections.emptyList())
+                    .withStorageStats(emptyStats);
                 readLock.unlock();
                 readLock = null;
                 updated.accept(empty);
@@ -78,7 +81,10 @@ final class BackupManagerListLoader {
                 session.clear();
                 session.stamped = manager.loadStamped(requestedRepository, worldId, cancellation);
                 session.repository = requestedRepository;
-                session.state = BackupListState.backups(repository, session.stamped.getCatalog().getVersions());
+                RepositoryStorageStats initialStats = manager.measureInitialStorage(
+                    requestedRepository, session.stamped.getCatalog(), cancellation);
+                session.state = BackupListState.backups(repository, session.stamped.getCatalog().getVersions())
+                    .withStorageStats(initialStats);
             }
         } finally {
             if (readLock != null) readLock.unlock();
@@ -93,6 +99,23 @@ final class BackupManagerListLoader {
                 session.state = session.state.withResult(result);
                 updated.accept(session.state);
             }, session.availability, session.preferred::get);
+        checkCancellation(cancellation);
+        if (!session.state.getStorageStats().isReclaimableKnown()) {
+            Lock postLock = RepositoryLocks.readLock(repository);
+            postLock.lock();
+            try {
+                RepositoryStorageStats completedStats = manager.measureCompletedStorage(
+                    session.repository,
+                    session.stamped.getCatalog(),
+                    session.availability.getReferencedCasBlobs(),
+                    session.availability.getFirstFailedCasArchive(),
+                    cancellation);
+                session.state = session.state.withStorageStats(completedStats);
+            } finally {
+                postLock.unlock();
+            }
+            updated.accept(session.state);
+        }
         return session.state;
     }
 
