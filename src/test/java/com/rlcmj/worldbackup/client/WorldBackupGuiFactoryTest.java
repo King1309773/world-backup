@@ -71,6 +71,43 @@ public class WorldBackupGuiFactoryTest {
             false);
         assertEquals(Collections.singletonList("rebuildConfig"), cancelOrder);
     }
+
+    @Test public void temporaryTitleAlwaysRestoresBaseTitleEvenWhenDrawThrows() {
+        String[] holder = { "World Backup Configuration" };
+        WorldBackupGuiFactory.withTemporaryTitle(v -> holder[0] = v,
+            "World Backup Configuration", "", () -> assertEquals("", holder[0]));
+        assertEquals("World Backup Configuration", holder[0]);
+
+        boolean threw = false;
+        try {
+            WorldBackupGuiFactory.withTemporaryTitle(v -> holder[0] = v,
+                "World Backup Configuration", "", () -> {
+                    assertEquals("", holder[0]);
+                    throw new IllegalStateException("boom");
+                });
+        } catch (IllegalStateException expected) {
+            threw = true;
+        }
+        assertTrue(threw);
+        assertEquals("World Backup Configuration", holder[0]);
+    }
+
+    @Test public void hudEditorCachesPreviewSamplesAndFitsNarrowToolbarButtonCaptions() {
+        for (int i = 0; i < 5; i++) {
+            Object first = GuiHudPositionEditor.previewSample(i);
+            Object second = GuiHudPositionEditor.previewSample(i);
+            assertSame("Preview sample " + i + " must be cached", first, second);
+        }
+        assertSame(GuiHudPositionEditor.previewSample(0), GuiHudPositionEditor.previewSample(-1));
+        assertSame(GuiHudPositionEditor.previewSample(0), GuiHudPositionEditor.previewSample(99));
+
+        String fitted = GuiHudPositionEditor.fitButtonCaption("Style: Detailed Panel", 80,
+            text -> text.length() * 6);
+        assertTrue("Fitted button caption must respect buttonWidth - 8",
+            fitted.length() * 6 <= 72);
+        assertEquals("Reset", GuiHudPositionEditor.fitButtonCaption("Reset", 98,
+            text -> text.length() * 6));
+    }
     private static final Function<String, String> TRANSLATOR =
         key -> "translated:" + key;
 

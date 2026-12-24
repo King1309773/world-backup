@@ -89,6 +89,12 @@ public class BackupListStateTest {
         assertEquals(2, state.getPinnedCount());
         assertEquals(25L, state.getPinnedExtraBytes());
         assertEquals(25L, state.withResult(AvailabilityResult.success("child")).getPinnedExtraBytes());
+        assertFalse(state.getStorageStats().isMeasured());
+        com.rlcmj.worldbackup.storage.RepositoryStorageStats stats =
+            com.rlcmj.worldbackup.storage.RepositoryStorageStats.initial(1024L, 4096L, true, 128L);
+        BackupListState withStats = state.withStorageStats(stats);
+        assertSame(stats, withStats.getStorageStats());
+        assertSame(stats, withStats.withResult(AvailabilityResult.success("child")).getStorageStats());
     }
 
     private static BackupVersion sized(String id, String parent, boolean visible, long bytes) {

@@ -29,7 +29,7 @@ apply plugin: 'net.minecraftforge.gradle'
 apply plugin: 'eclipse'
 apply plugin: 'maven-publish'
 
-version = '1.7.0'
+version = '1.7.1'
 group = 'com.rlcmj.worldbackup'
 archivesBaseName = 'worldbackup'
 
@@ -79,6 +79,11 @@ processResources {
     rename '(.+_at.cfg)', 'META-INF/$1'
 }
 
+tasks.withType(AbstractArchiveTask) {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
 jar {
     manifest {
         attributes 'FMLAT': 'worldbackup_at.cfg'
@@ -86,6 +91,65 @@ jar {
 }
 
 jar.finalizedBy('reobfJar')
+
+afterEvaluate {
+    tasks.named('reobfJar').configure {
+        doLast {
+            File targetJar = jar.archivePath
+            if (!targetJar.isFile()) return
+            // ZipEntry.setTime(long) encodes DOS local date/time in JVM default timezone;
+            // anchoring 1980-02-01 00:00:00 in ZoneId.systemDefault() produces identical DOS bytes in every timezone.
+            long fixedDosTime = java.time.LocalDateTime.of(1980, 2, 1, 0, 0, 0)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            File tempJar = new File(targetJar.parentFile, targetJar.name + '.repro.tmp')
+            try {
+                Map<String, byte[]> entries = new LinkedHashMap<>()
+                new java.util.zip.ZipFile(targetJar, java.nio.charset.StandardCharsets.UTF_8).withCloseable { zf ->
+                    List<java.util.zip.ZipEntry> sorted = Collections.list(zf.entries()).sort { a, b ->
+                        boolean aManifest = a.name == 'META-INF/MANIFEST.MF'
+                        boolean bManifest = b.name == 'META-INF/MANIFEST.MF'
+                        if (aManifest != bManifest) return aManifest ? -1 : 1
+                        boolean aMetaDir = a.name == 'META-INF/'
+                        boolean bMetaDir = b.name == 'META-INF/'
+                        if (aMetaDir != bMetaDir) return aMetaDir ? -1 : 1
+                        return a.name <=> b.name
+                    }
+                    for (java.util.zip.ZipEntry entry : sorted) {
+                        if (entry.isDirectory()) {
+                            entries.put(entry.name, null)
+                        } else {
+                            zf.getInputStream(entry).withCloseable { ins ->
+                                entries.put(entry.name, ins.bytes)
+                            }
+                        }
+                    }
+                }
+                new java.util.zip.ZipOutputStream(new BufferedOutputStream(new FileOutputStream(tempJar)),
+                        java.nio.charset.StandardCharsets.UTF_8).withCloseable { zos ->
+                    for (Map.Entry<String, byte[]> item : entries.entrySet()) {
+                        java.util.zip.ZipEntry outEntry = new java.util.zip.ZipEntry(item.key)
+                        outEntry.setTime(fixedDosTime)
+                        if (item.value == null) {
+                            outEntry.setMethod(java.util.zip.ZipEntry.STORED)
+                            outEntry.setSize(0L)
+                            outEntry.setCompressedSize(0L)
+                            outEntry.setCrc(0L)
+                        }
+                        zos.putNextEntry(outEntry)
+                        if (item.value != null) {
+                            zos.write(item.value)
+                        }
+                        zos.closeEntry()
+                    }
+                }
+                java.nio.file.Files.move(tempJar.toPath(), targetJar.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                java.nio.file.Files.deleteIfExists(tempJar.toPath())
+            }
+        }
+    }
+}
 
 publishing {
     publications {

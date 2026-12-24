@@ -36,6 +36,7 @@ public final class GuiHudPositionEditor extends GuiScreen {
     private static final int BTN_CANCEL = 5;
     private static final int TOOLBAR_HEIGHT = 44;
     private static final int GRAB_HALO = 4;
+    private static final PreviewSample[] PREVIEW_SAMPLES = buildPreviewSamples();
 
     private final GuiScreen grandParentScreen;
     private BackupProgressStyle workingStyle;
@@ -79,11 +80,14 @@ public final class GuiHudPositionEditor extends GuiScreen {
         int totalBottom = bottomWidth * 3 + 8;
         int row2Start = centerX - totalBottom / 2;
         resetButton = new GuiButton(BTN_RESET, row2Start, row2Y, bottomWidth, 20,
-            I18n.format("gui.worldbackup.hud_editor.reset"));
+            fitButtonCaption(I18n.format("gui.worldbackup.hud_editor.reset"), bottomWidth,
+                fontRenderer::getStringWidth));
         saveButton = new GuiButton(BTN_SAVE, row2Start + bottomWidth + 4, row2Y, bottomWidth, 20,
-            I18n.format("gui.worldbackup.hud_editor.save"));
+            fitButtonCaption(I18n.format("gui.worldbackup.hud_editor.save"), bottomWidth,
+                fontRenderer::getStringWidth));
         cancelButton = new GuiButton(BTN_CANCEL, row2Start + (bottomWidth + 4) * 2, row2Y, bottomWidth, 20,
-            I18n.format("gui.worldbackup.cancel"));
+            fitButtonCaption(I18n.format("gui.worldbackup.cancel"), bottomWidth,
+                fontRenderer::getStringWidth));
 
         buttonList.add(styleButton);
         buttonList.add(previewButton);
@@ -102,15 +106,24 @@ public final class GuiHudPositionEditor extends GuiScreen {
         return Math.max(28, height - TOOLBAR_HEIGHT - 22);
     }
 
+    static String fitButtonCaption(String raw, int buttonWidth,
+                                   java.util.function.ToIntFunction<String> widthFn) {
+        return ProgressDisplayModel.fitText(raw, Math.max(0, buttonWidth - 8), widthFn);
+    }
+
     private void refreshButtonCaptions() {
         if (styleButton != null) {
             String styleName = I18n.format(WorldBackupGuiFactory.styleTranslationKey(workingStyle.name()));
-            styleButton.displayString = I18n.format("gui.worldbackup.hud_editor.style", styleName);
+            String raw = I18n.format("gui.worldbackup.hud_editor.style", styleName);
+            styleButton.displayString = fontRenderer == null ? raw
+                : fitButtonCaption(raw, styleButton.width, fontRenderer::getStringWidth);
         }
         if (previewButton != null) {
             PreviewSample sample = currentSample();
-            previewButton.displayString = I18n.format("gui.worldbackup.hud_editor.preview",
+            String raw = I18n.format("gui.worldbackup.hud_editor.preview",
                 I18n.format(sample.labelKey));
+            previewButton.displayString = fontRenderer == null ? raw
+                : fitButtonCaption(raw, previewButton.width, fontRenderer::getStringWidth);
         }
     }
 
@@ -322,10 +335,31 @@ public final class GuiHudPositionEditor extends GuiScreen {
             save);
     }
 
+    static Object previewSample(int index) {
+        return sampleAt(index);
+    }
+
     private PreviewSample currentSample() {
+        return sampleAt(previewIndex);
+    }
+
+    private static PreviewSample sampleAt(int index) {
+        int resolved = (index >= 0 && index < PREVIEW_SAMPLES.length) ? index : 0;
+        return PREVIEW_SAMPLES[resolved];
+    }
+
+    private static PreviewSample[] buildPreviewSamples() {
+        PreviewSample[] samples = new PreviewSample[5];
+        for (int index = 0; index < samples.length; index++) {
+            samples[index] = buildSample(index);
+        }
+        return samples;
+    }
+
+    private static PreviewSample buildSample(int index) {
         AtomicLong clock = new AtomicLong(1_000_000_000L);
         OperationProgress op = new OperationProgress(ProgressKind.BACKUP, clock::get);
-        switch (previewIndex) {
+        switch (index) {
             case 1: {
                 ProgressStep step = op.begin(ProgressStage.STAGE_FILES, ProgressUnit.FILES, 100);
                 clock.addAndGet(400_000_000L);

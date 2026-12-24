@@ -42,6 +42,10 @@ final class PackCompactor {
         this(COMPACT_DEAD_RATIO, COMPACT_MIN_DEAD_BYTES, SMALL_PACK_BYTES, SMALL_PACK_MERGE_THRESHOLD);
     }
 
+    static PackCompactor eager() {
+        return new PackCompactor(0.0D, 1L, SMALL_PACK_BYTES, 2);
+    }
+
     PackCompactor(double deadRatioThreshold, long minDeadBytes,
                   long smallPackBytes, int smallPackMergeThreshold) {
         this.deadRatioThreshold = deadRatioThreshold;
@@ -87,29 +91,35 @@ final class PackCompactor {
         }
 
         if (packsDir == null) {
-            return new CompactionReport(tempDeleted, orphanRecipesDeleted, 0, 0, 0, false);
+            return new CompactionReport(tempDeleted, orphanRecipesDeleted, 0, 0, 0, false, null);
         }
 
         // Mark phase: collect live blobs across ALL surviving CAS recipes.
         // If ANY surviving recipe cannot be verified, abort pack deletion & compaction safely.
         Set<String> liveBlobs = new HashSet<>();
+        String currentArchive = null;
         try {
             for (BackupVersion version : casVersions) {
                 cancellation.check();
+                currentArchive = version.getArchiveName();
                 CasRecipeStore.CasRecipe recipe = CasRecipeStore.readVerified(
-                    repository, version.getArchiveName(), version.getRecipeSha256(), cancellation);
+                    repository, currentArchive, version.getRecipeSha256(), cancellation);
                 liveBlobs.addAll(CasRecipeStore.collectReferencedBlobs(recipe));
             }
         } catch (BackupException failure) {
             if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
                 throw failure;
             }
-            return new CompactionReport(tempDeleted, orphanRecipesDeleted, 0, 0, 0, true);
+            return new CompactionReport(tempDeleted, orphanRecipesDeleted, 0, 0, 0, true, currentArchive);
         } catch (InterruptedIOException interrupted) {
             throw new BackupException("worldbackup.error.cancelled", interrupted);
         }
 
         PackStore.PackIndex index = PackStore.openIndex(repository, cancellation);
+        if (!index.getCorruptPacks().isEmpty()) {
+            String corruptPack = index.getCorruptPacks().iterator().next();
+            return new CompactionReport(tempDeleted, orphanRecipesDeleted, 0, 0, 0, true, corruptPack);
+        }
         int sweptPacks = 0;
         List<PackStore.PackSummary> survivors = new ArrayList<>();
         for (PackStore.PackSummary summary : index.getSummaries().values()) {
@@ -124,7 +134,7 @@ final class PackCompactor {
         }
 
         if (!allowCompaction || survivors.isEmpty()) {
-            return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks, 0, 0, false);
+            return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks, 0, 0, false, null);
         }
 
         Set<String> compactTargets = new HashSet<>();
@@ -146,19 +156,21 @@ final class PackCompactor {
             }
         }
         if (compactTargets.isEmpty()) {
-            return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks, 0, 0, false);
+            return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks, 0, 0, false, null);
         }
 
         // Only consider blobs in non-compacted healthy packs as already existing.
         PackStore.PackIndex keptIndex = excludePacks(index, compactTargets);
         int compactedOld = 0;
         int compactedNew = 0;
+        String activePackName = null;
         try (PackStore.PackWriteSession writer = PackStore.openWriter(
                 repository, keptIndex, CompressionProfile.BALANCED, cancellation, limiter)) {
             for (PackStore.PackSummary summary : survivors) {
                 if (!compactTargets.contains(summary.packName)) {
                     continue;
                 }
+                activePackName = summary.packName;
                 Path oldPack = packsDir.resolve(summary.packName).normalize();
                 for (PackStore.PackEntry entry : summary.entries) {
                     cancellation.check();
@@ -182,12 +194,12 @@ final class PackCompactor {
             if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
                 throw failure;
             }
-            return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks, 0, 0, true);
+            return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks, 0, 0, true, activePackName);
         } catch (InterruptedIOException interrupted) {
             throw new BackupException("worldbackup.error.cancelled", interrupted);
         } catch (IOException | RuntimeException failure) {
             // Writer rolled back uncommitted packs; keep all old packs untouched.
-            return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks, 0, 0, true);
+            return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks, 0, 0, true, null);
         }
 
         // Only delete superseded packs AFTER all new compacted packs are published & verified.
@@ -197,7 +209,7 @@ final class PackCompactor {
             }
         }
         return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks,
-            compactedOld, compactedNew, false);
+            compactedOld, compactedNew, false, null);
     }
 
     private static long computeLiveBytes(PackStore.PackSummary summary, Set<String> liveBlobs) {
@@ -289,19 +301,22 @@ final class PackCompactor {
         final int compactedOldPacks;
         final int compactedNewPacks;
         final boolean abortedForSafety;
+        final String blockingArchiveName;
 
         CompactionReport(int tempFilesDeleted, int orphanRecipesDeleted, int sweptPacks,
-                         int compactedOldPacks, int compactedNewPacks, boolean abortedForSafety) {
+                         int compactedOldPacks, int compactedNewPacks, boolean abortedForSafety,
+                         String blockingArchiveName) {
             this.tempFilesDeleted = tempFilesDeleted;
             this.orphanRecipesDeleted = orphanRecipesDeleted;
             this.sweptPacks = sweptPacks;
             this.compactedOldPacks = compactedOldPacks;
             this.compactedNewPacks = compactedNewPacks;
             this.abortedForSafety = abortedForSafety;
+            this.blockingArchiveName = blockingArchiveName;
         }
 
         static CompactionReport empty() {
-            return new CompactionReport(0, 0, 0, 0, 0, false);
+            return new CompactionReport(0, 0, 0, 0, 0, false, null);
         }
     }
 }
