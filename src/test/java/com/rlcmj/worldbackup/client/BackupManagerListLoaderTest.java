@@ -427,6 +427,31 @@ public class BackupManagerListLoaderTest {
         assertNotNull(shaLive);
     }
 
+    @Test public void concurrentCatalogMutationDuringValidationSkipsStaleReclaimableEstimate() throws Exception {
+        Path repo = temp.newFolder("cas-concurrent").toPath();
+        byte[] live1 = new byte[2048];
+        byte[] dead1 = new byte[1024];
+        new Random(51L).nextBytes(live1);
+        new Random(52L).nextBytes(dead1);
+        PackStoreTestHelper.writeCasFixture(repo, "World", "v1", live1, dead1);
+
+        BackupListState finalState = new BackupManagerListLoader().loadBackups(repo, "World",
+            new BackupCancellation(), ProgressSink.NONE, state -> {
+                if (state.isChecked("v1")) {
+                    try {
+                        // Simulate a concurrent backup committing v2 to index.json right before postLock!
+                        byte[] live2 = new byte[4096];
+                        new Random(53L).nextBytes(live2);
+                        PackStoreTestHelper.appendSecondCasVersion(repo, "World", "v2", live2);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+            });
+        assertFalse("Must not classify newly committed pack blobs as dead against stale catalog",
+            finalState.getStorageStats().isReclaimableKnown());
+    }
+
     private Path repository(String folder, String worldId, String... ids) throws Exception {
         Path repo = temp.newFolder(folder).toPath(), source = temp.newFolder(folder + "-source").toPath();
         BackupCatalog catalog = BackupCatalog.empty(worldId, worldId);

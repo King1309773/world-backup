@@ -160,6 +160,41 @@ public class PackCompactorTest {
         assertFalse(after.contains(shaDead));
     }
 
+    @Test public void eagerCompactorReclaimsSingleDeadByteInsideLargePackAndNullsBlockingNameOnGenericIoFailure() throws Exception {
+        Path repo = temp.newFolder("tiny-dead-tail-repo").toPath();
+        byte[] liveData = randomBytes(100_000, 31L);
+        byte[] oneDeadByte = new byte[] { 0x5A }; // 0.001% dead ratio (< 0.0001D!)
+        String shaLive = PackStore.sha256Hex(liveData);
+        String shaDead = PackStore.sha256Hex(oneDeadByte);
+
+        Path pack;
+        try (PackStore.PackWriteSession w = PackStore.openWriter(repo, PackStore.PackIndex.empty(),
+                CompressionProfile.BALANCED, new BackupCancellation(), BackgroundIoLimiter.unlimited())) {
+            w.putIfAbsent(shaLive, liveData, PackStore.KIND_CHUNK, false);
+            w.putIfAbsent(shaDead, oneDeadByte, PackStore.KIND_CHUNK, false);
+            pack = w.commit().get(0);
+        }
+        Map<String, CasRecipeStore.RecipeEntry> entries = new TreeMap<>();
+        entries.put("big.bin", CasRecipeStore.RecipeEntry.fileBlob(liveData.length, shaLive, null));
+        CasRecipeStore.WrittenRecipe liveRecipe = CasRecipeStore.write(repo, "v1.wbsnap.gz",
+            new CasRecipeStore.CasRecipe("w", "v1", entries), new BackupCancellation());
+
+        SnapshotManifest manifest = new SnapshotManifest();
+        manifest.put("big.bin", new FileFingerprint(liveData.length, 0L, shaLive));
+        BackupCatalog catalog = BackupCatalog.empty("w", "W", BackupCatalog.CAS_FORMAT_VERSION);
+        catalog.add(BackupVersion.cas("v1", 100L, BackupTrigger.MANUAL, "v1.wbsnap.gz",
+            liveData.length, liveRecipe.bytes, 1L, manifest, liveRecipe.sha256, null));
+
+        PackCompactor.CompactionReport report = PackCompactor.eager().collectAndCompact(
+            repo, catalog, true, new BackupCancellation(), BackgroundIoLimiter.unlimited());
+        assertFalse(report.abortedForSafety);
+        assertEquals(1, report.compactedOldPacks);
+        assertFalse(Files.exists(pack));
+        PackStore.PackIndex after = PackStore.openIndex(repo, new BackupCancellation());
+        assertTrue(after.contains(shaLive));
+        assertFalse(after.contains(shaDead));
+    }
+
     @Test public void mergesSmallPacksOnceCountThresholdIsReached() throws Exception {
         Path repo = temp.newFolder("merge-repo").toPath();
         Map<String, CasRecipeStore.RecipeEntry> entries = new TreeMap<>();

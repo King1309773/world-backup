@@ -101,20 +101,26 @@ final class BackupManagerListLoader {
             }, session.availability, session.preferred::get);
         checkCancellation(cancellation);
         if (!session.state.getStorageStats().isReclaimableKnown()) {
+            boolean published = false;
             Lock postLock = RepositoryLocks.readLock(repository);
             postLock.lock();
             try {
-                RepositoryStorageStats completedStats = manager.measureCompletedStorage(
-                    session.repository,
-                    session.stamped.getCatalog(),
-                    session.availability.getReferencedCasBlobs(),
-                    session.availability.getFirstFailedCasArchive(),
-                    cancellation);
-                session.state = session.state.withStorageStats(completedStats);
+                if (manager.matchesStamp(session.repository, session.stamped, cancellation)) {
+                    RepositoryStorageStats completedStats = manager.measureCompletedStorage(
+                        session.repository,
+                        session.stamped.getCatalog(),
+                        session.availability.getReferencedCasBlobs(),
+                        session.availability.getFirstFailedCasArchive(),
+                        cancellation);
+                    session.state = session.state.withStorageStats(completedStats);
+                    published = true;
+                }
             } finally {
                 postLock.unlock();
             }
-            updated.accept(session.state);
+            if (published) {
+                updated.accept(session.state);
+            }
         }
         return session.state;
     }

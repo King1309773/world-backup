@@ -555,6 +555,9 @@ public final class BackupRestorer {
                     if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
                         throw failure;
                     }
+                    if (target.isCas() && session.firstFailedCasArchive == null) {
+                        session.firstFailedCasArchive = target.getArchiveName();
+                    }
                     result = AvailabilityResult.failure(target.getId(), failure);
                 }
                 checked.advance(1);

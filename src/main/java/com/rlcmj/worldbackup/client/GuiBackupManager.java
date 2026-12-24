@@ -2,7 +2,9 @@ package com.rlcmj.worldbackup.client;
 
 import com.rlcmj.worldbackup.config.ConfigSnapshot;
 import com.rlcmj.worldbackup.core.BackupCatalog;
+import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupVersion;
+import com.rlcmj.worldbackup.core.PortablePaths;
 import com.rlcmj.worldbackup.runtime.BackupCoordinator;
 import com.rlcmj.worldbackup.storage.BackupManagerService;
 import com.rlcmj.worldbackup.storage.RestoreStagingStore;
@@ -124,19 +126,19 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         int detailsX = width / 2 + 49;
         int detailsWidth = Math.max(1, Math.min(buttonWidth, width - detailsX - 8));
         buttonList.add(new GuiButton(ERROR_DETAILS, detailsX, pagerY, detailsWidth, 20,
-            fontRenderer.trimStringToWidth(I18n.format("gui.worldbackup.error_details"),
-                Math.max(1, detailsWidth - 6))));
+            ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.error_details"),
+                Math.max(1, detailsWidth - 6), fontRenderer::getStringWidth)));
         int compactLeft = contentLeft();
         int compactAvail = (width / 2 - 49) - compactLeft;
         int compactWidth = Math.max(1, Math.min(buttonWidth, compactAvail));
         buttonList.add(new GuiButton(COMPACT_SPACE, compactLeft, pagerY, compactWidth, 20,
-            fontRenderer.trimStringToWidth(I18n.format("gui.worldbackup.compact_space"),
-                Math.max(1, compactWidth - 6))));
+            ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.compact_space"),
+                Math.max(1, compactWidth - 6), fontRenderer::getStringWidth)));
         int openDesired = fontRenderer.getStringWidth(I18n.format("gui.worldbackup.open_folder")) + 12;
         int openWidth = Math.max(1, Math.min(Math.max(56, openDesired), Math.max(44, width / 4)));
         buttonList.add(new GuiButton(OPEN_FOLDER, Math.max(4, width - openWidth - 8), 6, openWidth, 20,
-            fontRenderer.trimStringToWidth(I18n.format("gui.worldbackup.open_folder"),
-                Math.max(1, openWidth - 6))));
+            ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.open_folder"),
+                Math.max(1, openWidth - 6), fontRenderer::getStringWidth)));
         if (newlyActive) {
             if (returningToSaveMetadata) {
                 returningToSaveMetadata = false;
@@ -284,7 +286,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         find(SAFETY).enabled = navigationEnabled;
         find(DONE).enabled = navigationEnabled;
         GuiButton openFolder = find(OPEN_FOLDER);
-        openFolder.visible = width >= 180;
+        openFolder.visible = openFolderVisible(width, height);
         openFolder.enabled = openFolder.visible && navigationEnabled;
         GuiButton compactBtn = find(COMPACT_SPACE);
         int compactAvail = (width / 2 - 49) - contentLeft();
@@ -427,7 +429,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             } else {
                 Path targetRepo = repository != null
                     ? repository
-                    : ConfigSnapshot.capture(game).getBackupRoot().resolve(worldFolder);
+                    : resolveSafeWorldRepository(ConfigSnapshot.capture(game).getBackupRoot(), worldFolder);
                 targetDir = manager.prepareDirectoryToOpen(targetRepo);
             }
             OpenGlHelper.openFile(targetDir.toFile());
@@ -445,7 +447,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             () -> {
                 Path targetRepo = knownRepo != null
                     ? knownRepo
-                    : ConfigSnapshot.capture(gameDir).getBackupRoot().resolve(worldFolder);
+                    : resolveSafeWorldRepository(ConfigSnapshot.capture(gameDir).getBackupRoot(), worldFolder);
                 return manager.compact(targetRepo, worldFolder);
             },
             new BackupCoordinator.MaintenanceCallback<BackupManagerService.CompactResult>() {
@@ -769,6 +771,23 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     }
     private static String bytes(long value) {
         return BackupManagerHeaderFormatter.formatBytes(value);
+    }
+    static boolean openFolderVisible(int width, int height) {
+        return width >= 180 && (height - 76) >= 28;
+    }
+    static Path resolveSafeWorldRepository(Path backupRoot, String worldId) throws BackupException {
+        try {
+            if (backupRoot == null) throw new IllegalArgumentException("backupRoot is null");
+            String safeWorld = PortablePaths.requireSafeBasename(worldId);
+            Path normalizedRoot = backupRoot.toAbsolutePath().normalize();
+            Path resolved = normalizedRoot.resolve(safeWorld).normalize();
+            if (! normalizedRoot.equals(resolved.getParent())) {
+                throw new IllegalArgumentException("world repository escaped backup root");
+            }
+            return resolved;
+        } catch (RuntimeException failure) {
+            throw new BackupException("worldbackup.error.path_escape", failure);
+        }
     }
     static boolean compactEnabled(boolean screenActive, boolean loadSessionActive,
                                   boolean safetyMode, boolean sessionFailed,

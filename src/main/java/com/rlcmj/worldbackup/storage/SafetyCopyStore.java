@@ -85,8 +85,13 @@ public final class SafetyCopyStore {
         }
         Path root = root(gameDir);
         try {
-            if (isWindowsReparsePoint(gameDir.toAbsolutePath().normalize())) {
-                throw new IOException("reparse game directory");
+            Path normalizedGame = gameDir.toAbsolutePath().normalize();
+            BasicFileAttributes gameAttr = Files.readAttributes(normalizedGame,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!gameAttr.isDirectory() || gameAttr.isOther() || Files.isSymbolicLink(normalizedGame)
+                    || isWindowsReparsePoint(normalizedGame)
+                    || !normalizedGame.equals(normalizedGame.toRealPath())) {
+                throw new IOException("unsafe game directory");
             }
             if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
                 Files.createDirectory(root);

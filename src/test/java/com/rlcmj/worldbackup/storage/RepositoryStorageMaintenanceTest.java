@@ -191,6 +191,56 @@ public class RepositoryStorageMaintenanceTest {
         BackupException linkErr = assertThrows(BackupException.class,
             () -> service.prepareDirectoryToOpen(symlinkRepo));
         assertEquals("worldbackup.error.path_escape", linkErr.getTranslationKey());
+
+        // Symlinked gameDir must also be rejected before creating restore-safety
+        Path symlinkGame = root.resolve("linked-game");
+        try {
+            Files.createSymbolicLink(symlinkGame, gameDir);
+        } catch (IOException | UnsupportedOperationException | SecurityException unavailable) {
+            Assume.assumeNoException("Symbolic links unavailable", unavailable);
+        }
+        BackupException symlinkGameErr = assertThrows(BackupException.class,
+            () -> safetyStore.prepareDirectoryToOpen(symlinkGame));
+        assertEquals("worldbackup.error.path_escape", symlinkGameErr.getTranslationKey());
+    }
+
+    @Test
+    public void tamperedCasChainMetadataRecordsFirstFailedCasArchiveAndBlocksReclaimableEstimate() throws Exception {
+        Path repo = temp.newFolder("tampered-chain-cas").toPath();
+        byte[] chunk = randomBytes(4096, 88L);
+        String sha = PackStore.sha256Hex(chunk);
+        try (PackStore.PackWriteSession w = PackStore.openWriter(repo, PackStore.PackIndex.empty(),
+                CompressionProfile.BALANCED, new BackupCancellation(), BackgroundIoLimiter.unlimited())) {
+            w.putIfAbsent(sha, chunk, PackStore.KIND_CHUNK, false);
+            w.commit();
+        }
+        Map<String, CasRecipeStore.RecipeEntry> entries = new TreeMap<>();
+        entries.put("a.dat", CasRecipeStore.RecipeEntry.fileBlob(chunk.length, sha, null));
+        CasRecipeStore.WrittenRecipe written = CasRecipeStore.write(repo, "badchain.wbsnap.gz",
+            new CasRecipeStore.CasRecipe("w", "badchain", entries), new BackupCancellation());
+        SnapshotManifest manifest = new SnapshotManifest();
+        manifest.put("a.dat", new FileFingerprint(chunk.length, 0L, sha));
+        // Write a valid catalog file on disk so RestoredTreeVerifier.validateCatalogFile passes,
+        // then pass an in-memory catalog carrying a CAS version with illegal parentId/baseId directly to BackupRestorer!
+        BackupCatalog validOnDisk = BackupCatalog.empty("w", "W", BackupCatalog.CAS_FORMAT_VERSION);
+        new CatalogStore().save(repo, validOnDisk);
+
+        BackupVersion tampered = new BackupVersion("badchain", 100L, BackupTrigger.MANUAL,
+            BackupMode.INCREMENTAL, "badchain.wbsnap.gz", "nonexistent-parent", "nonexistent-base",
+            true, chunk.length, written.bytes, 1L, manifest, Collections.emptyList(),
+            Collections.emptyList())
+            .withCasMetadata(com.rlcmj.worldbackup.core.BackupStorageFormat.CAS_PACK_V1, written.sha256, null);
+        BackupCatalog catalog = BackupCatalog.empty("w", "W", BackupCatalog.CAS_FORMAT_VERSION);
+        catalog.add(tampered);
+
+        BackupRestorer.AvailabilitySession session = new BackupRestorer.AvailabilitySession();
+        new BackupRestorer().validateAvailabilityProgressively(repo, "w", catalog,
+            new BackupCancellation(), ProgressSink.NONE, res -> { }, session, () -> null);
+        assertEquals("badchain.wbsnap.gz", session.getFirstFailedCasArchive());
+        RepositoryStorageStats stats = new BackupManagerService().measureCompletedStorage(repo, catalog,
+            session.getReferencedCasBlobs(), session.getFirstFailedCasArchive(), new BackupCancellation());
+        assertFalse(stats.isReclaimableKnown());
+        assertEquals("badchain.wbsnap.gz", stats.getBlockingArchiveName());
     }
 
     private static byte[] randomBytes(int len, long seed) {

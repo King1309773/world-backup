@@ -91,6 +91,27 @@ public class BackupManagerHeaderFormatterTest {
         assertTrue(zhKeys.contains("gui.worldbackup.status.compact_reclaimed"));
     }
 
+    @Test
+    public void openFolderVisibilityAvoidsPagerOverlapAndFallbackRepoResolverRejectsTraversal() throws Exception {
+        assertFalse("Tiny 200x100 window must hide top-right openFolder so it never overlaps pager at y=24",
+            GuiBackupManager.openFolderVisible(200, 100));
+        assertFalse("Narrow <180 width hides openFolder",
+            GuiBackupManager.openFolderVisible(179, 240));
+        assertTrue("Standard 427x240 and 200x104+ show openFolder without pager overlap",
+            GuiBackupManager.openFolderVisible(200, 104));
+        assertTrue(GuiBackupManager.openFolderVisible(427, 240));
+
+        java.nio.file.Path backupRoot = Paths.get("backups").toAbsolutePath().normalize();
+        assertEquals(backupRoot.resolve("MyWorld"),
+            GuiBackupManager.resolveSafeWorldRepository(backupRoot, "MyWorld"));
+        for (String unsafe : new String[] { "../evil", "a/b", "CON", "..", "" }) {
+            com.rlcmj.worldbackup.core.BackupException err = assertThrows(
+                com.rlcmj.worldbackup.core.BackupException.class,
+                () -> GuiBackupManager.resolveSafeWorldRepository(backupRoot, unsafe));
+            assertEquals("worldbackup.error.path_escape", err.getTranslationKey());
+        }
+    }
+
     private static Set<String> loadLangKeys(String langName) throws Exception {
         Properties props = new Properties();
         try (java.io.Reader r = Files.newBufferedReader(

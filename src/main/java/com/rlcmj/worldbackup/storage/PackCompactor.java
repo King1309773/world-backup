@@ -43,7 +43,7 @@ final class PackCompactor {
     }
 
     static PackCompactor eager() {
-        return new PackCompactor(0.0001D, 1L, SMALL_PACK_BYTES, 2);
+        return new PackCompactor(0.0D, 1L, SMALL_PACK_BYTES, 2);
     }
 
     PackCompactor(double deadRatioThreshold, long minDeadBytes,
@@ -199,7 +199,7 @@ final class PackCompactor {
             throw new BackupException("worldbackup.error.cancelled", interrupted);
         } catch (IOException | RuntimeException failure) {
             // Writer rolled back uncommitted packs; keep all old packs untouched.
-            return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks, 0, 0, true, activePackName);
+            return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks, 0, 0, true, null);
         }
 
         // Only delete superseded packs AFTER all new compacted packs are published & verified.
