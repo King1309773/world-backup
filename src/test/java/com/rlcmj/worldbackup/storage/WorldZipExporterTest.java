@@ -1,0 +1,349 @@
+package com.rlcmj.worldbackup.storage;
+
+import com.rlcmj.worldbackup.core.BackgroundIoLimiter;
+import com.rlcmj.worldbackup.core.BackupCancellation;
+import com.rlcmj.worldbackup.core.BackupCatalog;
+import com.rlcmj.worldbackup.core.BackupException;
+import com.rlcmj.worldbackup.core.BackupMetadataRequest;
+import com.rlcmj.worldbackup.core.BackupMode;
+import com.rlcmj.worldbackup.core.BackupResult;
+import com.rlcmj.worldbackup.core.BackupTrigger;
+import com.rlcmj.worldbackup.core.CompressionProfile;
+import com.rlcmj.worldbackup.core.RetentionPolicy;
+import com.rlcmj.worldbackup.progress.OperationProgress;
+import com.rlcmj.worldbackup.progress.ProgressKind;
+import com.rlcmj.worldbackup.progress.ProgressSink;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+import static org.junit.Assert.*;
+import static org.junit.Assume.assumeNoException;
+
+public class WorldZipExporterTest {
+    @Rule public final TemporaryFolder temp = new TemporaryFolder();
+
+    @Test
+    public void exportsCasSnapshotWithFileBlobBlobListInMemoryAndTempFileMcaRegionsOmittingSessionLock()
+            throws Exception {
+        Path gameDir = temp.newFolder("game-cas-export").toPath();
+        Path world = Files.createDirectories(gameDir.resolve("saves/CasExportWorld"));
+        Path repo = Files.createDirectories(gameDir.resolve("backups/CasExportWorld"));
+
+        byte[] levelDat = randomBytes(2048, 101L);
+        levelDat[0] = 0x1F;
+        levelDat[1] = (byte) 0x8B;
+        byte[] largeBlobList = randomBytes(PackStore.LARGE_FILE_THRESHOLD + 300 * 1024, 102L);
+        byte[] mcaSmall = buildSyntheticAnvilRegion(16, 103L); // 64 KiB
+        byte[] mcaLarge = buildSyntheticAnvilRegion(32, 104L); // 128 KiB
+
+        Files.write(world.resolve("level.dat"), levelDat);
+        Files.createDirectories(world.resolve("data"));
+        Files.write(world.resolve("data/huge.bin"), largeBlobList);
+        Files.createDirectories(world.resolve("region"));
+        Files.write(world.resolve("region/r.0.0.mca"), mcaSmall);
+        Files.createDirectories(world.resolve("DIM-1/region"));
+        Files.write(world.resolve("DIM-1/region/r.1.-1.mca"), mcaLarge);
+        Files.write(world.resolve("session.lock"), new byte[] { 0, 1, 2, 3, 4, 5, 6, 7 });
+
+        BackupRepository backupRepo = new BackupRepository();
+        BackupResult backup = backupRepo.createBackup(world, repo, "CasExportWorld", "CAS World",
+            BackupMode.INCREMENTAL, BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5,
+            1_700_000_000_000L, new BackupCancellation(), CompressionProfile.BALANCED,
+            true, false, BackupMetadataRequest.none(), ProgressSink.NONE,
+            BackgroundIoLimiter.unlimited());
+        assertTrue(backup.isSuccess());
+
+        // 1) Default exporter (<= 16 MiB threshold -> in-memory MCA reconstruction)
+        OperationProgress exportProgress = new OperationProgress(ProgressKind.EXPORT);
+        WorldZipExporter defaultExporter = new WorldZipExporter();
+        WorldZipExporter.ExportResult first = defaultExporter.exportWorldZip(
+            gameDir, "CasExportWorld", repo, backup.getVersionId(),
+            new BackupCancellation(), exportProgress);
+        exportProgress.succeed();
+
+        assertEquals(gameDir.resolve(WorldZipExporter.EXPORTS_DIR_NAME).toRealPath(),
+            first.getZipPath().getParent().toRealPath());
+        assertTrue(first.getFileName().startsWith("CasExportWorld-"));
+        assertTrue(first.getFileName().endsWith(".zip"));
+        assertEquals(Files.size(first.getZipPath()), first.getZipBytes());
+        assertEquals(4, first.getExportedFiles());
+        assertZipMatchesExpectedFiles(first.getZipPath(), "CasExportWorld", expectedMap(
+            "level.dat", levelDat,
+            "data/huge.bin", largeBlobList,
+            "region/r.0.0.mca", mcaSmall,
+            "DIM-1/region/r.1.-1.mca", mcaLarge));
+
+        // 2) Low in-memory MCA threshold (96 KiB) -> r.0.0.mca (64 KiB) in-memory, r.1.-1.mca (128 KiB) via temp file,
+        // and same targetVersionId must append -2.zip without overwriting first export!
+        WorldZipExporter splitThresholdExporter = new WorldZipExporter(96L * 1024L);
+        WorldZipExporter.ExportResult second = splitThresholdExporter.exportWorldZip(
+            gameDir, "CasExportWorld", repo, backup.getVersionId(),
+            new BackupCancellation(), ProgressSink.NONE);
+        assertNotEquals(first.getZipPath(), second.getZipPath());
+        assertTrue("Expected -2.zip collision suffix, got " + second.getFileName(),
+            second.getFileName().endsWith("-2.zip"));
+        assertTrue(Files.exists(first.getZipPath()));
+        assertZipMatchesExpectedFiles(second.getZipPath(), "CasExportWorld", expectedMap(
+            "level.dat", levelDat,
+            "data/huge.bin", largeBlobList,
+            "region/r.0.0.mca", mcaSmall,
+            "DIM-1/region/r.1.-1.mca", mcaLarge));
+        assertNoBuildingTempFiles(gameDir.resolve(WorldZipExporter.EXPORTS_DIR_NAME));
+    }
+
+    @Test
+    public void exportsLegacyMultiStepIncrementalZipChainExcludingDeletedFilesAndSessionLock()
+            throws Exception {
+        Path gameDir = temp.newFolder("game-legacy-export").toPath();
+        Path world = Files.createDirectories(gameDir.resolve("saves/LegacyWorld"));
+        Path repo = Files.createDirectories(gameDir.resolve("backups/LegacyWorld"));
+        BackupRepository backupRepo = new BackupRepository();
+
+        byte[] keepBytes = "keep across chain".getBytes(StandardCharsets.UTF_8);
+        byte[] modV1 = "mod-v1".getBytes(StandardCharsets.UTF_8);
+        byte[] modV2 = "mod-v2-updated".getBytes(StandardCharsets.UTF_8);
+        byte[] levelV1 = randomBytes(512, 201L);
+        byte[] levelV2 = randomBytes(768, 202L);
+        byte[] addedIn2 = "added in delta 1".getBytes(StandardCharsets.UTF_8);
+        byte[] finalBin = randomBytes(4096, 203L);
+
+        // Link 1: FULL base
+        Files.write(world.resolve("level.dat"), levelV1);
+        Files.write(world.resolve("keep.txt"), keepBytes);
+        Files.write(world.resolve("delete-me.txt"), "gone soon".getBytes(StandardCharsets.UTF_8));
+        Files.write(world.resolve("modify-me.txt"), modV1);
+        Files.write(world.resolve("session.lock"), new byte[] { 9, 9, 9, 9 });
+        backupRepo.createBackup(world, repo, "LegacyWorld", "Legacy", BackupMode.INCREMENTAL,
+            BackupTrigger.MANUAL, 10, 5, 10_000L, new BackupCancellation(),
+            CompressionProfile.BALANCED, false, false, ProgressSink.NONE,
+            BackgroundIoLimiter.unlimited());
+
+        // Link 2: INCREMENTAL #1
+        Files.delete(world.resolve("delete-me.txt"));
+        Files.write(world.resolve("modify-me.txt"), modV2);
+        Files.write(world.resolve("added-in-2.txt"), addedIn2);
+        backupRepo.createBackup(world, repo, "LegacyWorld", "Legacy", BackupMode.INCREMENTAL,
+            BackupTrigger.MANUAL, 10, 5, 20_000L, new BackupCancellation(),
+            CompressionProfile.BALANCED, false, false, ProgressSink.NONE,
+            BackgroundIoLimiter.unlimited());
+
+        // Link 3: INCREMENTAL #2
+        Files.write(world.resolve("level.dat"), levelV2);
+        Files.createDirectories(world.resolve("sub"));
+        Files.write(world.resolve("sub/final.bin"), finalBin);
+        BackupResult link3 = backupRepo.createBackup(world, repo, "LegacyWorld", "Legacy",
+            BackupMode.INCREMENTAL, BackupTrigger.MANUAL, 10, 5, 30_000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, false, false,
+            ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        BackupCatalog catalog = new CatalogStore().load(repo);
+        assertEquals(BackupMode.INCREMENTAL,
+            catalog.getVersions().get(catalog.getVersions().size() - 1).getMode());
+
+        WorldZipExporter.ExportResult exported = new WorldZipExporter().exportWorldZip(
+            gameDir, "LegacyWorld", repo, link3.getVersionId(),
+            new BackupCancellation(), ProgressSink.NONE);
+
+        assertEquals(5, exported.getExportedFiles());
+        assertZipMatchesExpectedFiles(exported.getZipPath(), "LegacyWorld", expectedMap(
+            "level.dat", levelV2,
+            "keep.txt", keepBytes,
+            "modify-me.txt", modV2,
+            "added-in-2.txt", addedIn2,
+            "sub/final.bin", finalBin));
+        assertNoBuildingTempFiles(gameDir.resolve(WorldZipExporter.EXPORTS_DIR_NAME));
+    }
+
+    @Test
+    public void corruptSourceCancellationAndSymlinkExportsDirLeaveZeroPartialFiles() throws Exception {
+        Path gameDir = temp.newFolder("game-export-safety").toPath();
+        Path world = Files.createDirectories(gameDir.resolve("saves/SafeWorld"));
+        Path repo = Files.createDirectories(gameDir.resolve("backups/SafeWorld"));
+        Files.write(world.resolve("level.dat"), randomBytes(64 * 1024, 301L));
+        Files.write(world.resolve("extra.bin"), randomBytes(64 * 1024, 302L));
+
+        BackupRepository backupRepo = new BackupRepository();
+        BackupResult backup = backupRepo.createBackup(world, repo, "SafeWorld", "Safe",
+            BackupMode.INCREMENTAL, BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5,
+            50_000L, new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        // 1) Mid-stream cancellation cleans up .building file
+        BackupCancellation cancelMidStream = new BackupCancellation();
+        AtomicInteger advances = new AtomicInteger();
+        ProgressSink cancellingProgress = (stage, unit, total) -> new com.rlcmj.worldbackup.progress.ProgressStep() {
+            @Override public void advance(long delta) {
+                if (advances.incrementAndGet() >= 1) {
+                    cancelMidStream.cancel();
+                }
+            }
+            @Override public void set(long processed) { }
+            @Override public void complete() { }
+        };
+        try {
+            new WorldZipExporter().exportWorldZip(gameDir, "SafeWorld", repo,
+                backup.getVersionId(), cancelMidStream, cancellingProgress);
+            fail("Expected cancellation BackupException");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.cancelled", expected.getTranslationKey());
+        }
+        Path exportsDir = gameDir.resolve(WorldZipExporter.EXPORTS_DIR_NAME);
+        if (Files.exists(exportsDir)) {
+            assertNoFilesAtAll(exportsDir);
+        }
+
+        // 2) Corrupt CAS recipe aborts cleanly with zero output files
+        String archiveName = new CatalogStore().load(repo).getVersions().get(0).getArchiveName();
+        Path recipePath = repo.resolve("snapshots").resolve(archiveName);
+        byte[] validRecipe = Files.readAllBytes(recipePath);
+        Files.write(recipePath, new byte[] { 0x01, 0x02, 0x03 });
+        try {
+            new WorldZipExporter().exportWorldZip(gameDir, "SafeWorld", repo,
+                backup.getVersionId(), new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected corrupt archive BackupException");
+        } catch (BackupException expected) {
+            assertTrue(expected.getTranslationKey().startsWith("worldbackup.error.archive_corrupt"));
+        }
+        if (Files.exists(exportsDir)) {
+            assertNoFilesAtAll(exportsDir);
+        }
+        Files.write(recipePath, validRecipe);
+
+        // 3) Symlinked worldbackup-exports directory is rejected
+        Files.deleteIfExists(exportsDir);
+        Path outside = temp.newFolder("outside-exports").toPath();
+        try {
+            Files.createSymbolicLink(exportsDir, outside);
+        } catch (UnsupportedOperationException | IOException | SecurityException unavailable) {
+            assumeNoException(unavailable);
+        }
+        try {
+            new WorldZipExporter().prepareExportsDirectoryToOpen(gameDir);
+            fail("Expected symlinked worldbackup-exports to be rejected");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.path_escape", expected.getTranslationKey());
+        }
+        try {
+            new WorldZipExporter().exportWorldZip(gameDir, "SafeWorld", repo,
+                backup.getVersionId(), new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected symlinked worldbackup-exports export to be rejected");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.path_escape", expected.getTranslationKey());
+        }
+    }
+
+    private static void assertZipMatchesExpectedFiles(Path zipPath, String worldFolder,
+            Map<String, byte[]> expectedRelativeFiles) throws IOException {
+        Map<String, byte[]> actual = new HashMap<>();
+        String prefix = worldFolder + "/";
+        try (ZipFile zip = new ZipFile(zipPath.toFile(), StandardCharsets.UTF_8)) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                assertFalse("Unexpected directory entry: " + entry.getName(), entry.isDirectory());
+                assertTrue("Entry must start with " + prefix + ", got " + entry.getName(),
+                    entry.getName().startsWith(prefix));
+                String rel = entry.getName().substring(prefix.length());
+                assertNotEquals("session.lock must never be exported", "session.lock", rel);
+                assertFalse("Duplicate entry " + rel, actual.containsKey(rel));
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (InputStream in = zip.getInputStream(entry)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                actual.put(rel, out.toByteArray());
+            }
+        }
+        assertEquals(expectedRelativeFiles.keySet(), actual.keySet());
+        for (Map.Entry<String, byte[]> pair : expectedRelativeFiles.entrySet()) {
+            assertArrayEquals("Mismatch for " + pair.getKey(),
+                pair.getValue(), actual.get(pair.getKey()));
+        }
+    }
+
+    private static void assertNoBuildingTempFiles(Path dir) throws IOException {
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
+            for (Path p : stream) {
+                assertFalse("Stale temp file left behind: " + p.getFileName(),
+                    p.getFileName().toString().endsWith(".building"));
+            }
+        }
+    }
+
+    private static void assertNoFilesAtAll(Path dir) throws IOException {
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
+            for (Path p : stream) {
+                fail("Unexpected file left behind after failed export: " + p.getFileName());
+            }
+        }
+    }
+
+    private static Map<String, byte[]> expectedMap(Object... pairs) {
+        Map<String, byte[]> map = new HashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) {
+            map.put((String) pairs[i], (byte[]) pairs[i + 1]);
+        }
+        return map;
+    }
+
+    private static byte[] buildSyntheticAnvilRegion(int totalSectors, long seed) {
+        byte[] region = new byte[totalSectors * AnvilRegionCodec.SECTOR_BYTES];
+        Random rng = new Random(seed);
+        ByteBuffer header = ByteBuffer.wrap(region, 0, AnvilRegionCodec.SECTOR_BYTES)
+            .order(ByteOrder.BIG_ENDIAN);
+        // Chunk 0 at sector 2 (2 sectors)
+        header.putInt(0, (2 << 8) | 2);
+        writeChunkPayload(region, 2, 5000, rng);
+        // Non-zero gap at sector 5
+        if (totalSectors > 6) {
+            byte[] gap = new byte[AnvilRegionCodec.SECTOR_BYTES];
+            rng.nextBytes(gap);
+            System.arraycopy(gap, 0, region, 5 * AnvilRegionCodec.SECTOR_BYTES, gap.length);
+        }
+        // Chunk 7 at sector (totalSectors - 3) (3 sectors)
+        if (totalSectors >= 10) {
+            int offset = totalSectors - 3;
+            header.putInt(7 * 4, (offset << 8) | 3);
+            writeChunkPayload(region, offset, 9000, rng);
+        }
+        return region;
+    }
+
+    private static void writeChunkPayload(byte[] region, int sectorOffset, int payloadLen, Random rng) {
+        int bytePos = sectorOffset * AnvilRegionCodec.SECTOR_BYTES;
+        ByteBuffer buf = ByteBuffer.wrap(region, bytePos, 4 + payloadLen).order(ByteOrder.BIG_ENDIAN);
+        buf.putInt(payloadLen);
+        byte[] payload = new byte[payloadLen];
+        rng.nextBytes(payload);
+        payload[0] = 2; // zlib compression type marker
+        System.arraycopy(payload, 0, region, bytePos + 4, payloadLen);
+    }
+
+    private static byte[] randomBytes(int len, long seed) {
+        byte[] out = new byte[len];
+        new Random(seed).nextBytes(out);
+        return Arrays.copyOf(out, len);
+    }
+}
