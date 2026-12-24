@@ -32,6 +32,8 @@ public final class ClientEventHandler {
     private final BackupCoordinator coordinator;
     private final KeyBinding manualBackup = new KeyBinding("key.worldbackup.manual",
         Keyboard.KEY_NONE, "key.categories.worldbackup");
+    private final KeyBinding milestoneBackup = new KeyBinding("key.worldbackup.milestone",
+        Keyboard.KEY_NONE, "key.categories.worldbackup");
     private final AutomaticBackupTickPolicy automaticBackupPolicy =
         new AutomaticBackupTickPolicy();
     private final TickRequester automaticBackupRequester;
@@ -54,6 +56,30 @@ public final class ClientEventHandler {
             }
         };
         ClientRegistry.registerKeyBinding(manualBackup);
+        ClientRegistry.registerKeyBinding(milestoneBackup);
+    }
+
+    enum MilestoneHotkeyAction {
+        IGNORE,
+        NOTIFY_DISABLED,
+        NOTIFY_BUSY,
+        OPEN_PROMPT
+    }
+
+    static MilestoneHotkeyAction decideMilestoneHotkey(boolean worldLoaded,
+                                                       boolean currentScreenOpen,
+                                                       boolean backupsEnabled,
+                                                       boolean coordinatorBusy) {
+        if (!worldLoaded || currentScreenOpen) {
+            return MilestoneHotkeyAction.IGNORE;
+        }
+        if (!backupsEnabled) {
+            return MilestoneHotkeyAction.NOTIFY_DISABLED;
+        }
+        if (coordinatorBusy) {
+            return MilestoneHotkeyAction.NOTIFY_BUSY;
+        }
+        return MilestoneHotkeyAction.OPEN_PROMPT;
     }
 
     @SubscribeEvent
@@ -81,6 +107,17 @@ public final class ClientEventHandler {
         if (loaded) coordinator.retryPending(server);
         while (manualBackup.isPressed()) {
             if (loaded) coordinator.request(server, BackupTrigger.MANUAL);
+        }
+        while (milestoneBackup.isPressed()) {
+            MilestoneHotkeyAction action = decideMilestoneHotkey(loaded,
+                minecraft.currentScreen != null, WorldBackupConfig.enabled, coordinator.isBusy());
+            if (action == MilestoneHotkeyAction.NOTIFY_DISABLED) {
+                ClientMessages.send("worldbackup.message.disabled");
+            } else if (action == MilestoneHotkeyAction.NOTIFY_BUSY) {
+                ClientMessages.send("worldbackup.message.busy");
+            } else if (action == MilestoneHotkeyAction.OPEN_PROMPT) {
+                minecraft.displayGuiScreen(new GuiMilestonePrompt(server, coordinator));
+            }
         }
         boolean worldLoad = loaded && WorldBackupConfig.enabled
             && WorldBackupConfig.worldLoadEnabled;

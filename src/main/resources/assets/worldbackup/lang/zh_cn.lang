@@ -46,6 +46,7 @@ worldbackup.config.backup_path.tooltip=可填写绝对路径或游戏目录下�
 
 key.categories.worldbackup=世界备份
 key.worldbackup.manual=创建手动备份
+key.worldbackup.milestone=创建里程碑备份（命名并锁定）
 
 gui.worldbackup.manage=备份管理
 gui.worldbackup.title=%s 的备份
@@ -89,6 +90,10 @@ worldbackup.message.disabled=备份功能已关闭。
 worldbackup.message.restore_success=恢复成功。
 worldbackup.message.restore_failure=恢复失败：%s
 worldbackup.message.exit_skipped_busy=其他备份操作未能及时安全结束，已跳过退出备份。
+worldbackup.message.milestone_success=里程碑备份已创建并锁定（%s 秒）：%s
+worldbackup.message.milestone_success_unnamed=里程碑备份已创建并锁定（%s 秒）
+worldbackup.message.quota_exceeded_protected=备份目录已超出设定的空间配额：锁定备份与最新备份受保护不会被自动淘汰。
+worldbackup.message.quota_blocked_corrupt=存在无法校验的备份归档，已跳过配额自动淘汰以保护数据。
 
 worldbackup.mode.full=全量备份
 worldbackup.mode.incremental=智能增量
@@ -266,3 +271,16 @@ gui.worldbackup.status.storage_disk=磁盘 %s
 gui.worldbackup.status.storage_disk_detail=磁盘 %s（%s）
 gui.worldbackup.status.storage_saved=省 %s%%
 gui.worldbackup.status.storage_reclaimable=可回收 %s
+gui.worldbackup.milestone.title=创建里程碑备份
+gui.worldbackup.milestone.label=里程碑名称（可留空，自动锁定）
+gui.worldbackup.milestone.default_label=里程碑 %s
+gui.worldbackup.milestone.hint=游戏已暂停。按回车立即备份并锁定此恢复点，免受数量轮换、分代保留与空间配额清理。
+gui.worldbackup.milestone.confirm=创建并锁定
+gui.worldbackup.export_zip=导出存档包
+gui.worldbackup.export.title=导出独立存档包（.zip）
+gui.worldbackup.export.source=存档：%s · 恢复点：%s
+gui.worldbackup.export.destination=输出目录：%s
+gui.worldbackup.export.details=流式生成并完整回读校验标准 .zip 压缩包，解压到任意 Minecraft 的 saves/ 目录即可直接游玩。
+gui.worldbackup.export.start=开始导出
+gui.worldbackup.export.open_folder=打开导出目录
+gui.worldbackup.export.succeeded=已导出独立存档包：%s（%s）

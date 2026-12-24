@@ -21,7 +21,9 @@ public class ChatNoticePolicyTest {
         "worldbackup.message.disabled",
         "worldbackup.message.exit_skipped_busy",
         "worldbackup.message.restore_success",
-        "worldbackup.message.restore_failure"
+        "worldbackup.message.restore_failure",
+        "worldbackup.message.quota_exceeded_protected",
+        "worldbackup.message.quota_blocked_corrupt"
     };
 
     @Test
@@ -98,6 +100,26 @@ public class ChatNoticePolicyTest {
                 mode, true, BackupTrigger.MANUAL, "worldbackup.message.success"));
             assertTrue(ChatNoticePolicy.shouldSendToChat(
                 mode, true, BackupTrigger.MANUAL, "worldbackup.message.skipped_unchanged"));
+            assertTrue(ChatNoticePolicy.shouldSendToChat(
+                mode, true, BackupTrigger.MANUAL, "worldbackup.message.milestone_success"));
+            assertTrue(ChatNoticePolicy.shouldSendToChat(
+                mode, true, BackupTrigger.MANUAL, "worldbackup.message.milestone_success_unnamed"));
+        }
+    }
+
+    @Test
+    public void milestoneCompletionIsShownUnderHudSmartAndAllButSuppressedUnderErrorsOnly() {
+        for (String key : new String[] {
+                "worldbackup.message.milestone_success",
+                "worldbackup.message.milestone_success_unnamed" }) {
+            for (boolean showHud : new boolean[] { true, false }) {
+                assertTrue(ChatNoticePolicy.shouldSendToChat(
+                    BackupChatNoticeMode.ALL, showHud, BackupTrigger.MANUAL, key));
+                assertTrue(ChatNoticePolicy.shouldSendToChat(
+                    BackupChatNoticeMode.HUD_SMART, showHud, BackupTrigger.MANUAL, key));
+                assertFalse(ChatNoticePolicy.shouldSendToChat(
+                    BackupChatNoticeMode.ERRORS_ONLY, showHud, BackupTrigger.MANUAL, key));
+            }
         }
     }
 }
