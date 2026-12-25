@@ -1,6 +1,7 @@
 package com.rlcmj.worldbackup.runtime;
 
 import com.rlcmj.worldbackup.core.BackupCancellation;
+import com.rlcmj.worldbackup.core.BackupMetadataRequest;
 import com.rlcmj.worldbackup.core.BackupResult;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.progress.OperationProgress;
@@ -34,6 +35,7 @@ final class ActiveBackupState {
     final Object server;
     final BackupTrigger trigger;
     final long startedNanos;
+    final BackupMetadataRequest metadataRequest;
     final BackupCancellation cancellation = new BackupCancellation();
     final CompletableFuture<BackupResult> result = new CompletableFuture<>();
     final CompletableFuture<Void> preflightDone = new CompletableFuture<>();
@@ -70,9 +72,16 @@ final class ActiveBackupState {
     volatile BackupProgress progress;
 
     ActiveBackupState(Object server, BackupTrigger trigger, long startedNanos) {
+        this(server, trigger, startedNanos, BackupMetadataRequest.none());
+    }
+
+    ActiveBackupState(Object server, BackupTrigger trigger, long startedNanos,
+                      BackupMetadataRequest metadataRequest) {
         this.server = server;
         this.trigger = trigger;
         this.startedNanos = startedNanos;
+        this.metadataRequest = metadataRequest == null
+            ? BackupMetadataRequest.none() : metadataRequest;
     }
 
     synchronized void cancelQueuedPreflight() {

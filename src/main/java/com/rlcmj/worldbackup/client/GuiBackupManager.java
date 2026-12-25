@@ -46,6 +46,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     private static final int CLEAN_STAGING = 10;
     private static final int OPEN_FOLDER = 11;
     private static final int COMPACT_SPACE = 12;
+    private static final int EXPORT_ZIP = 13;
     private static final int CONFIRM_BACKUP_DELETE = 20;
     private static final int CONFIRM_SAFETY_DELETE = 21;
     private static final int CONFIRM_STAGING_CLEANUP = 22;
@@ -127,6 +128,9 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         int detailsWidth = Math.max(1, Math.min(buttonWidth, width - detailsX - 8));
         buttonList.add(new GuiButton(ERROR_DETAILS, detailsX, pagerY, detailsWidth, 20,
             ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.error_details"),
+                Math.max(1, detailsWidth - 6), fontRenderer::getStringWidth)));
+        buttonList.add(new GuiButton(EXPORT_ZIP, detailsX, pagerY, detailsWidth, 20,
+            ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.export_zip"),
                 Math.max(1, detailsWidth - 6), fontRenderer::getStringWidth)));
         int compactLeft = contentLeft();
         int compactAvail = (width / 2 - 49) - compactLeft;
@@ -273,6 +277,12 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         GuiButton errorDetails = find(ERROR_DETAILS);
         errorDetails.visible = hasDiagnostic(entry);
         errorDetails.enabled = errorDetails.visible && !coordinator.isBusy();
+        GuiButton exportZip = find(EXPORT_ZIP);
+        exportZip.visible = exportZipVisible(safetyMode, errorDetails.visible, width);
+        exportZip.enabled = exportZip.visible && exportZipEnabled(
+            screenActive, loadSessionActive, safetyMode, entry != null,
+            entry != null && listState != null && listState.isRecoverable(entry.getId()),
+            catalogIdentityValidated, sessionFailed, coordinator.isBusy());
         find(DELETE).enabled = safetyMode
             ? screenActive && loadSessionActive && loadController.isLoaded() && viewState.getSelection() >= 0
                 && !coordinator.isBusy()
@@ -331,6 +341,11 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             keepSessionOnClose = true;
             resumeOnReturn = true;
             mc.displayGuiScreen(new GuiBackupNotice(this, diagnostic()));
+        } else if (button.id == EXPORT_ZIP && selectedVersion() != null && repository != null) {
+            keepSessionOnClose = true;
+            resumeOnReturn = true;
+            mc.displayGuiScreen(new GuiExportZip(this, worldFolder, repository,
+                selectedVersion(), coordinator));
         } else if (button.id == OPEN_FOLDER) {
             openCurrentFolder();
         } else if (button.id == COMPACT_SPACE && !safetyMode) {
@@ -794,6 +809,17 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                                   boolean identityValidated, boolean loaded, boolean busy) {
         return screenActive && loadSessionActive && !safetyMode && !sessionFailed
             && identityValidated && loaded && !busy;
+    }
+    static boolean exportZipVisible(boolean safetyMode, boolean hasDiagnostic, int width) {
+        int detailsX = width / 2 + 49;
+        return !safetyMode && !hasDiagnostic && (width - detailsX - 8) >= 44;
+    }
+    static boolean exportZipEnabled(boolean screenActive, boolean loadSessionActive,
+                                    boolean safetyMode, boolean hasSelection,
+                                    boolean checkedAndRecoverable, boolean identityValidated,
+                                    boolean sessionFailed, boolean busy) {
+        return screenActive && loadSessionActive && !safetyMode && hasSelection
+            && checkedAndRecoverable && identityValidated && !sessionFailed && !busy;
     }
     static int statusColor(String key) {
         if (key == null) return 0xFF7777;

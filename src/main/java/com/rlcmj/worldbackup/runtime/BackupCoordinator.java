@@ -4,16 +4,20 @@ import com.rlcmj.worldbackup.config.ConfigSnapshot;
 import com.rlcmj.worldbackup.core.BackgroundIoLimiter;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.BackupException;
+import com.rlcmj.worldbackup.core.BackupMetadataRequest;
 import com.rlcmj.worldbackup.core.BackupMode;
+import com.rlcmj.worldbackup.core.BackupQuotaWarning;
 import com.rlcmj.worldbackup.core.BackupResult;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.CompressionProfile;
+import com.rlcmj.worldbackup.core.RetentionPolicy;
 import com.rlcmj.worldbackup.progress.ProgressSink;
 import com.rlcmj.worldbackup.progress.ProgressSnapshot;
 import com.rlcmj.worldbackup.progress.ProgressStage;
 import com.rlcmj.worldbackup.storage.BackupRepository;
 import com.rlcmj.worldbackup.storage.SnapshotInput;
 import com.rlcmj.worldbackup.storage.SnapshotPlan;
+import com.rlcmj.worldbackup.storage.WorldZipExporter;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.text.TextComponentTranslation;
 import org.apache.logging.log4j.LogManager;
@@ -100,26 +104,40 @@ public final class BackupCoordinator {
         return request((Object) server, trigger);
     }
 
+    public boolean requestMilestone(MinecraftServer server, String label) {
+        return requestMilestone((Object) server, label);
+    }
+
+    boolean requestMilestone(Object server, String label) {
+        Objects.requireNonNull(server, "server");
+        BackupMetadataRequest metadata = BackupMetadataRequest.milestone(label);
+        return request(server, BackupTrigger.MANUAL, true, metadata);
+    }
+
     public boolean requestSilently(MinecraftServer server, BackupTrigger trigger) {
         return requestSilently((Object) server, trigger);
     }
 
     boolean request(Object server, BackupTrigger trigger) {
-        return request(server, trigger, true);
+        return request(server, trigger, true, BackupMetadataRequest.none());
     }
 
     boolean requestSilently(Object server, BackupTrigger trigger) {
-        return request(server, trigger, false);
+        return request(server, trigger, false, BackupMetadataRequest.none());
     }
 
-    private boolean request(Object server, BackupTrigger trigger, boolean notifyBusy) {
+    private boolean request(Object server, BackupTrigger trigger, boolean notifyBusy,
+                            BackupMetadataRequest metadataRequest) {
         Objects.requireNonNull(server, "server");
         Objects.requireNonNull(trigger, "trigger");
+        BackupMetadataRequest effectiveMetadata = metadataRequest == null
+            ? BackupMetadataRequest.none() : metadataRequest;
         if (!runtime.normalBackupsEnabled(server)) {
             runtime.backupMessage(trigger, "worldbackup.message.disabled");
             return false;
         }
-        ActiveBackupState candidate = new ActiveBackupState(server, trigger, clock.nanoTime());
+        ActiveBackupState candidate = new ActiveBackupState(server, trigger, clock.nanoTime(),
+            effectiveMetadata);
         synchronized (arbitration) {
             if (maintenanceArbitrator.isBusy() || shutdownArbitrating.get()
                     || !active.compareAndSet(null, candidate)) {
@@ -182,6 +200,22 @@ public final class BackupCoordinator {
         return maintenanceArbitrator.requestMaintenance(operation, callback);
     }
 
+    public boolean requestExport(ProgressExportOperation operation, ExportCallback callback) {
+        return maintenanceArbitrator.requestExport(operation, callback);
+    }
+
+    public boolean cancelExport() {
+        return maintenanceArbitrator.cancelExport();
+    }
+
+    public boolean isExportActive() {
+        return maintenanceArbitrator.isExportActive();
+    }
+
+    public ProgressSnapshot getExportProgress() {
+        return maintenanceArbitrator.getExportProgress();
+    }
+
     public void retryClientCallbacks() {
         maintenanceArbitrator.retryClientCallbacks();
     }
@@ -203,6 +237,20 @@ public final class BackupCoordinator {
     public interface MaintenanceCallback<T> {
         void succeeded(T result);
         void failed(Throwable failure);
+    }
+
+    @FunctionalInterface
+    public interface ProgressExportOperation {
+        WorldZipExporter.ExportResult run(BackupCancellation cancellation, ProgressSink progress)
+            throws Exception;
+    }
+
+    public interface ExportCallback {
+        void succeeded(WorldZipExporter.ExportResult result);
+        void failed(Throwable failure);
+        default void cancelled() {
+            failed(new BackupException("worldbackup.error.cancelled"));
+        }
     }
 
     public void onServerStopping(MinecraftServer server) {
@@ -324,6 +372,7 @@ public final class BackupCoordinator {
             } else if (exitResult != null && exitResult.isSuccess()) {
                 runtime.backupMessage(BackupTrigger.EXIT, "worldbackup.message.success",
                     secondsSince(startedNanos));
+                emitQuotaWarning(BackupTrigger.EXIT, exitResult.getQuotaWarning());
             } else if (exitResult != null) {
                 LOGGER.error("Exit backup failed after {} s: {}", secondsSince(startedNanos),
                     exitResult.getErrorKey());
@@ -370,7 +419,7 @@ public final class BackupCoordinator {
             try {
                 backup.progress.begin(ProgressStage.PREFLIGHT);
                 backup.context = runtime.captureBackupContext(backup.server, backup.trigger,
-                    backup.progress.sink);
+                    backup.metadataRequest, backup.progress.sink);
             } finally {
                 consumeCaptureInterrupt = backup.finishPreparation(Thread.currentThread());
             }
@@ -661,7 +710,23 @@ public final class BackupCoordinator {
                     elapsed, completion.result.getVersionId());
                 runtime.backupMessage(backup.trigger, "worldbackup.message.skipped_unchanged");
             } else if (completion.result != null && completion.result.isSuccess()) {
-                runtime.backupMessage(backup.trigger, "worldbackup.message.success", elapsed);
+                boolean isMilestone = !backup.metadataRequest.isNone()
+                    || completion.result.isPinned();
+                if (isMilestone) {
+                    String label = !completion.result.getLabel().isEmpty()
+                        ? completion.result.getLabel()
+                        : backup.metadataRequest.getLabel();
+                    if (!label.isEmpty()) {
+                        runtime.backupMessage(backup.trigger,
+                            "worldbackup.message.milestone_success", elapsed, label);
+                    } else {
+                        runtime.backupMessage(backup.trigger,
+                            "worldbackup.message.milestone_success_unnamed", elapsed);
+                    }
+                } else {
+                    runtime.backupMessage(backup.trigger, "worldbackup.message.success", elapsed);
+                }
+                emitQuotaWarning(backup.trigger, completion.result.getQuotaWarning());
             } else {
                 String key = completion.result == null ? "worldbackup.error.archive_write"
                     : completion.result.getErrorKey();
@@ -671,6 +736,14 @@ public final class BackupCoordinator {
             }
         } finally {
             backup.finishRunning.set(false);
+        }
+    }
+
+    private void emitQuotaWarning(BackupTrigger trigger, BackupQuotaWarning warning) {
+        if (warning == BackupQuotaWarning.EXCEEDED_BY_PROTECTED_BACKUPS) {
+            runtime.backupMessage(trigger, "worldbackup.message.quota_exceeded_protected");
+        } else if (warning == BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE) {
+            runtime.backupMessage(trigger, "worldbackup.message.quota_blocked_corrupt");
         }
     }
 
@@ -781,6 +854,8 @@ public final class BackupCoordinator {
         final BackgroundIoLimiter backgroundIo;
         final boolean useCas;
         final boolean skipUnchanged;
+        final RetentionPolicy retentionPolicy;
+        final BackupMetadataRequest metadataRequest;
 
         BackupJob(Path worldRoot, Path repository, String worldId, String displayName,
                   BackupMode mode, BackupTrigger trigger, int maxVersions,
@@ -815,6 +890,20 @@ public final class BackupCoordinator {
                   CompressionProfile compressionProfile, SnapshotInput snapshotInput,
                   SnapshotPlan snapshotPlan, BackgroundIoLimiter backgroundIo,
                   boolean useCas, boolean skipUnchanged) {
+            this(worldRoot, repository, worldId, displayName, mode, trigger, maxVersions,
+                incrementsPerBase, startedAtMillis, compressionProfile, snapshotInput, snapshotPlan,
+                backgroundIo, useCas, skipUnchanged,
+                RetentionPolicy.recentOnly(Math.max(1, maxVersions)),
+                BackupMetadataRequest.none());
+        }
+
+        BackupJob(Path worldRoot, Path repository, String worldId, String displayName,
+                  BackupMode mode, BackupTrigger trigger, int maxVersions,
+                  int incrementsPerBase, long startedAtMillis,
+                  CompressionProfile compressionProfile, SnapshotInput snapshotInput,
+                  SnapshotPlan snapshotPlan, BackgroundIoLimiter backgroundIo,
+                  boolean useCas, boolean skipUnchanged,
+                  RetentionPolicy retentionPolicy, BackupMetadataRequest metadataRequest) {
             this.worldRoot = worldRoot;
             this.repository = repository;
             this.worldId = worldId;
@@ -832,6 +921,10 @@ public final class BackupCoordinator {
                 : Objects.requireNonNull(backgroundIo, "backgroundIo");
             this.useCas = useCas;
             this.skipUnchanged = skipUnchanged;
+            this.retentionPolicy = retentionPolicy == null
+                ? RetentionPolicy.recentOnly(Math.max(1, maxVersions)) : retentionPolicy;
+            this.metadataRequest = metadataRequest == null
+                ? BackupMetadataRequest.none() : metadataRequest;
         }
 
         BackupResult run(BackupRepository backups, BackupCancellation cancellation,
@@ -841,8 +934,8 @@ public final class BackupCoordinator {
                     startedAtMillis, cancellation, progress, backgroundIo);
             }
             return backups.createBackup(worldRoot, repository, worldId, displayName, mode, trigger,
-                maxVersions, incrementsPerBase, startedAtMillis, cancellation, compressionProfile,
-                useCas, skipUnchanged, progress, backgroundIo);
+                retentionPolicy, incrementsPerBase, startedAtMillis, cancellation,
+                compressionProfile, useCas, skipUnchanged, metadataRequest, progress, backgroundIo);
         }
     }
 
@@ -854,25 +947,41 @@ public final class BackupCoordinator {
         final ConfigSnapshot config;
         final long startedAtMillis;
         final BackgroundIoLimiter backgroundIo;
+        final BackupMetadataRequest metadataRequest;
 
         BackupContext(Path sourceWorld, Path repository, String worldId,
                       String displayName, ConfigSnapshot config, long startedAtMillis) {
             this(sourceWorld, repository, worldId, displayName, config, startedAtMillis,
-                BackgroundIoLimiter.unlimited());
+                BackgroundIoLimiter.unlimited(), BackupMetadataRequest.none());
         }
 
         BackupContext(Path sourceWorld, Path repository, String worldId,
                 String displayName, ConfigSnapshot config, long startedAtMillis,
                 BackupTrigger trigger) {
             this(sourceWorld, repository, worldId, displayName, config, startedAtMillis,
+                trigger, BackupMetadataRequest.none());
+        }
+
+        BackupContext(Path sourceWorld, Path repository, String worldId,
+                String displayName, ConfigSnapshot config, long startedAtMillis,
+                BackupTrigger trigger, BackupMetadataRequest metadataRequest) {
+            this(sourceWorld, repository, worldId, displayName, config, startedAtMillis,
                 trigger == BackupTrigger.EXIT ? BackgroundIoLimiter.unlimited()
                     : BackgroundIoLimiter.fromMiBPerSecond(
-                        config.getBackgroundIoLimitMiBPerSecond()));
+                        config.getBackgroundIoLimitMiBPerSecond()),
+                metadataRequest);
         }
 
         BackupContext(Path sourceWorld, Path repository, String worldId,
                 String displayName, ConfigSnapshot config, long startedAtMillis,
                 BackgroundIoLimiter backgroundIo) {
+            this(sourceWorld, repository, worldId, displayName, config, startedAtMillis,
+                backgroundIo, BackupMetadataRequest.none());
+        }
+
+        BackupContext(Path sourceWorld, Path repository, String worldId,
+                String displayName, ConfigSnapshot config, long startedAtMillis,
+                BackgroundIoLimiter backgroundIo, BackupMetadataRequest metadataRequest) {
             this.sourceWorld = Objects.requireNonNull(sourceWorld, "sourceWorld")
                 .toAbsolutePath().normalize();
             this.repository = Objects.requireNonNull(repository, "repository")
@@ -882,12 +991,14 @@ public final class BackupCoordinator {
             this.config = Objects.requireNonNull(config, "config");
             this.startedAtMillis = startedAtMillis;
             this.backgroundIo = Objects.requireNonNull(backgroundIo, "backgroundIo");
+            this.metadataRequest = metadataRequest == null
+                ? BackupMetadataRequest.none() : metadataRequest;
         }
 
         SnapshotPlan preflight(BackupRepository backups, BackupCancellation cancellation,
                                ProgressSink progress) throws BackupException {
             return backups.preflight(sourceWorld, repository, worldId, displayName, config,
-                cancellation, progress, backgroundIo);
+                metadataRequest, cancellation, progress, backgroundIo);
         }
 
         BackupJob createJob(Path detachedWorld, SnapshotInput input, SnapshotPlan plan,
@@ -896,7 +1007,8 @@ public final class BackupCoordinator {
                 trigger, config.getMaxVersions(), config.getIncrementsPerBase(), startedAtMillis,
                 config.getCompressionProfile(trigger), input, plan, backgroundIo,
                 config.getMode() == BackupMode.INCREMENTAL && config.isChunkDeduplicationEnabled(),
-                config.isSkipUnchangedBackups());
+                !metadataRequest.isPinned() && config.isSkipUnchangedBackups(),
+                config.getRetentionPolicy(), metadataRequest);
         }
     }
 
@@ -909,6 +1021,11 @@ public final class BackupCoordinator {
         default Object captureBackupContext(Object server, BackupTrigger trigger,
                                             ProgressSink progress) throws Exception {
             return captureBackupContext(server, trigger);
+        }
+        default Object captureBackupContext(Object server, BackupTrigger trigger,
+                                            BackupMetadataRequest metadata,
+                                            ProgressSink progress) throws Exception {
+            return captureBackupContext(server, trigger, progress);
         }
         default Object preflight(Object context, BackupCancellation cancellation)
                 throws Exception {

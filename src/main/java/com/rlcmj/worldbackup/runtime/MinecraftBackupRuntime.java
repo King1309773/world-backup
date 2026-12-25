@@ -4,6 +4,7 @@ import com.rlcmj.worldbackup.config.ConfigSnapshot;
 import com.rlcmj.worldbackup.config.WorldBackupConfig;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.BackupException;
+import com.rlcmj.worldbackup.core.BackupMetadataRequest;
 import com.rlcmj.worldbackup.core.BackupResult;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.PathRelations;
@@ -41,6 +42,12 @@ final class MinecraftBackupRuntime implements BackupCoordinator.Runtime {
 
     @Override public Object captureBackupContext(Object server, BackupTrigger trigger)
             throws Exception {
+        return captureBackupContext(server, trigger, BackupMetadataRequest.none(),
+            ProgressSink.NONE);
+    }
+
+    @Override public Object captureBackupContext(Object server, BackupTrigger trigger,
+            BackupMetadataRequest metadata, ProgressSink progress) throws Exception {
         MinecraftServer minecraftServer = (MinecraftServer) server;
         if (!minecraftServer.isCallingFromMinecraftThread()) {
             throw new IllegalStateException("Backup context requires the server thread");
@@ -56,7 +63,8 @@ final class MinecraftBackupRuntime implements BackupCoordinator.Runtime {
                 repositoryPath.toString());
         }
         return new BackupCoordinator.BackupContext(sourceWorld, repositoryPath, worldId,
-            minecraftServer.getWorldName(), config, System.currentTimeMillis(), trigger);
+            minecraftServer.getWorldName(), config, System.currentTimeMillis(), trigger,
+            metadata == null ? BackupMetadataRequest.none() : metadata);
     }
 
     @Override public Object preflight(Object captured, BackupCancellation cancellation)

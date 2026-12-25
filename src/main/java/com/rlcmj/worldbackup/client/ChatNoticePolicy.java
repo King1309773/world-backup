@@ -35,6 +35,8 @@ public final class ChatNoticePolicy {
     private static boolean isRoutineKey(String key) {
         return "worldbackup.message.start".equals(key)
             || "worldbackup.message.success".equals(key)
+            || "worldbackup.message.milestone_success".equals(key)
+            || "worldbackup.message.milestone_success_unnamed".equals(key)
             || "worldbackup.message.skipped_unchanged".equals(key);
     }
 }

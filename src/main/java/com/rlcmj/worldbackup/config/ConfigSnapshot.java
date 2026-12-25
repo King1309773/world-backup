@@ -5,13 +5,18 @@ import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.CompressionProfile;
 import com.rlcmj.worldbackup.core.PathRelations;
+import com.rlcmj.worldbackup.core.RetentionPolicy;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.ZoneId;
 import java.util.Objects;
 
 public final class ConfigSnapshot {
+    public static final String EXPORTS_DIR_NAME = "worldbackup-exports";
+    private static final long BYTES_PER_MIB = 1024L * 1024L;
+
     private final boolean enabled;
     private final boolean scheduledEnabled;
     private final boolean worldLoadEnabled;
@@ -32,8 +37,12 @@ public final class ConfigSnapshot {
     private final boolean showPauseMenuStatus;
     private final int intervalMinutes;
     private final int maxVersions;
+    private final int dailyRetentionCount;
+    private final int weeklyRetentionCount;
+    private final int maxRepositorySizeMiB;
     private final int incrementsPerBase;
     private final Path backupRoot;
+    private final Path exportsRoot;
 
     private ConfigSnapshot(boolean enabled, boolean scheduledEnabled,
             boolean worldLoadEnabled, boolean exitEnabled, BackupMode mode,
@@ -45,8 +54,9 @@ public final class ConfigSnapshot {
             boolean showBackupProgress, BackupProgressPosition backupProgressPosition,
             BackupProgressStyle backupProgressStyle, int backupProgressOffsetX, int backupProgressOffsetY,
             BackupChatNoticeMode chatNoticeMode, boolean showPauseMenuStatus,
-            int intervalMinutes, int maxVersions, int incrementsPerBase,
-            Path backupRoot) {
+            int intervalMinutes, int maxVersions, int dailyRetentionCount,
+            int weeklyRetentionCount, int maxRepositorySizeMiB, int incrementsPerBase,
+            Path backupRoot, Path exportsRoot) {
         this.enabled = enabled;
         this.scheduledEnabled = scheduledEnabled;
         this.worldLoadEnabled = worldLoadEnabled;
@@ -69,8 +79,12 @@ public final class ConfigSnapshot {
         this.showPauseMenuStatus = showPauseMenuStatus;
         this.intervalMinutes = intervalMinutes;
         this.maxVersions = maxVersions;
+        this.dailyRetentionCount = dailyRetentionCount;
+        this.weeklyRetentionCount = weeklyRetentionCount;
+        this.maxRepositorySizeMiB = maxRepositorySizeMiB;
         this.incrementsPerBase = incrementsPerBase;
         this.backupRoot = Objects.requireNonNull(backupRoot, "backupRoot");
+        this.exportsRoot = Objects.requireNonNull(exportsRoot, "exportsRoot");
     }
 
     public static ConfigSnapshot capture(Path gameDir) throws BackupException {
@@ -116,6 +130,7 @@ public final class ConfigSnapshot {
                 ".worldbackup-staging",
                 "restore-safety",
                 "worldbackup-tmp",
+                EXPORTS_DIR_NAME,
                 "saves"
         }) {
             Path reserved = normalizedGameDir.resolve(reservedName);
@@ -151,8 +166,12 @@ public final class ConfigSnapshot {
             WorldBackupConfig.showPauseMenuStatus,
             Math.max(1, WorldBackupConfig.intervalMinutes),
             Math.max(1, WorldBackupConfig.maxVersions),
+            Math.max(0, Math.min(365, WorldBackupConfig.dailyRetentionCount)),
+            Math.max(0, Math.min(104, WorldBackupConfig.weeklyRetentionCount)),
+            Math.max(0, Math.min(1048576, WorldBackupConfig.maxRepositorySizeMiB)),
             Math.max(1, WorldBackupConfig.incrementsPerBase),
-            backupRoot);
+            backupRoot,
+            normalizedGameDir.resolve(EXPORTS_DIR_NAME).normalize());
     }
 
     public void validate(Path activeWorldRoot) {
@@ -246,11 +265,34 @@ public final class ConfigSnapshot {
         return maxVersions;
     }
 
+    public int getDailyRetentionCount() {
+        return dailyRetentionCount;
+    }
+
+    public int getWeeklyRetentionCount() {
+        return weeklyRetentionCount;
+    }
+
+    public int getMaxRepositorySizeMiB() {
+        return maxRepositorySizeMiB;
+    }
+
+    public RetentionPolicy getRetentionPolicy() {
+        long quotaBytes = maxRepositorySizeMiB <= 0
+            ? 0L : (long) maxRepositorySizeMiB * BYTES_PER_MIB;
+        return RetentionPolicy.of(maxVersions, dailyRetentionCount, weeklyRetentionCount,
+            quotaBytes, ZoneId.systemDefault());
+    }
+
     public int getIncrementsPerBase() {
         return incrementsPerBase;
     }
 
     public Path getBackupRoot() {
         return backupRoot;
+    }
+
+    public Path getExportsRoot() {
+        return exportsRoot;
     }
 }

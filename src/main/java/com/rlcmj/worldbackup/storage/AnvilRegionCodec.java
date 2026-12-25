@@ -129,6 +129,44 @@ final class AnvilRegionCodec {
         }
     }
 
+    static byte[] reconstructBytes(RegionRecipe recipe, BlobFetcher fetcher,
+                                   BackupCancellation cancellation) throws IOException {
+        Objects.requireNonNull(recipe, "recipe");
+        Objects.requireNonNull(fetcher, "fetcher");
+        validateRecipe(recipe);
+        checkCancellation(cancellation);
+
+        long expectedSize = (long) recipe.totalSectors * SECTOR_BYTES;
+        if (expectedSize > Integer.MAX_VALUE - 8) {
+            throw new IOException("Region exceeds in-memory byte array limit: " + expectedSize);
+        }
+        byte[] region = new byte[(int) expectedSize];
+        byte[] header = fetcher.fetch(recipe.headerSha256);
+        if (header.length != HEADER_BYTES) {
+            throw new IOException("Corrupt region header blob length: " + header.length);
+        }
+        System.arraycopy(header, 0, region, 0, HEADER_BYTES);
+
+        for (ChunkEntry chunk : recipe.chunks) {
+            checkCancellation(cancellation);
+            byte[] bytes = fetcher.fetch(chunk.sha256);
+            if (bytes.length != chunk.storedLength) {
+                throw new IOException("Corrupt chunk blob length for slot " + chunk.slot);
+            }
+            System.arraycopy(bytes, 0, region, chunk.sectorOffset * SECTOR_BYTES, bytes.length);
+        }
+        for (GapEntry gap : recipe.gaps) {
+            checkCancellation(cancellation);
+            byte[] bytes = fetcher.fetch(gap.sha256);
+            int expectedGapBytes = gap.sectorCount * SECTOR_BYTES;
+            if (bytes.length != expectedGapBytes) {
+                throw new IOException("Corrupt gap blob length at sector " + gap.sectorOffset);
+            }
+            System.arraycopy(bytes, 0, region, gap.sectorOffset * SECTOR_BYTES, bytes.length);
+        }
+        return region;
+    }
+
     static void reconstruct(RegionRecipe recipe, BlobFetcher fetcher, Path targetFile,
                             BackupCancellation cancellation) throws IOException {
         Objects.requireNonNull(recipe, "recipe");

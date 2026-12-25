@@ -9,13 +9,16 @@ import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.BackgroundIoLimiter;
 import com.rlcmj.worldbackup.core.BackupCatalog;
 import com.rlcmj.worldbackup.core.BackupException;
+import com.rlcmj.worldbackup.core.BackupMetadataRequest;
 import com.rlcmj.worldbackup.core.BackupMode;
+import com.rlcmj.worldbackup.core.BackupQuotaWarning;
 import com.rlcmj.worldbackup.core.BackupResult;
 import com.rlcmj.worldbackup.core.DiskSpaceCheck;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.core.FileFingerprint;
 import com.rlcmj.worldbackup.core.PortablePaths;
+import com.rlcmj.worldbackup.core.RetentionPolicy;
 import com.rlcmj.worldbackup.core.SnapshotManifest;
 import com.rlcmj.worldbackup.core.CompressionProfile;
 import com.rlcmj.worldbackup.config.ConfigSnapshot;
@@ -43,8 +46,11 @@ import java.util.Set;
 import java.util.concurrent.locks.Lock;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 public final class BackupRepository {
+    private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final long SPACE_RESERVE_BYTES = 64L * 1024L * 1024L;
     private static final long MAX_MANAGED_TIMESTAMP_MILLIS = 253_402_300_799_999L;
     private static final Object BACKUP_LOCK = new Object();
@@ -103,15 +109,36 @@ public final class BackupRepository {
     public SnapshotPlan preflight(Path world, Path repository, String worldId,
             String displayName, ConfigSnapshot config, BackupCancellation cancellation,
             ProgressSink progress, BackgroundIoLimiter backgroundIo) throws BackupException {
+        return preflight(world, repository, worldId, displayName, config,
+            BackupMetadataRequest.none(), cancellation, progress, backgroundIo);
+    }
+
+    public SnapshotPlan preflight(Path world, Path repository, String worldId,
+            String displayName, ConfigSnapshot config, BackupMetadataRequest metadataRequest,
+            BackupCancellation cancellation, ProgressSink progress,
+            BackgroundIoLimiter backgroundIo) throws BackupException {
         ProgressStep step = ProgressSink.safe(progress).begin(ProgressStage.PREFLIGHT, ProgressUnit.NONE, -1);
-        boolean useCas = config.getMode() == BackupMode.INCREMENTAL && config.isChunkDeduplicationEnabled();
-        boolean skipUnchanged = config.isSkipUnchangedBackups();
-        SnapshotPlan plan = preflight(world, repository, worldId, displayName, config.getMode(),
+        BackupMetadataRequest effectiveMetadata = metadataRequest == null
+            ? BackupMetadataRequest.none() : metadataRequest;
+        BackupMode effectiveMode = resolveEffectiveMode(config.getMode(), effectiveMetadata);
+        boolean useCas = effectiveMode == BackupMode.INCREMENTAL && config.isChunkDeduplicationEnabled();
+        boolean skipUnchanged = !effectiveMetadata.isPinned() && config.isSkipUnchangedBackups();
+        SnapshotPlan plan = preflight(world, repository, worldId, displayName, effectiveMode,
             config.isIncrementalSnapshotEnabled(), config.getMaxVersions(),
             config.getIncrementsPerBase(), config.getCompressionProfile(), config,
-            useCas, skipUnchanged, cancellation, backgroundIo);
+            useCas, skipUnchanged, config.getRetentionPolicy(), effectiveMetadata,
+            cancellation, backgroundIo);
         step.complete();
         return plan;
+    }
+
+    private static BackupMode resolveEffectiveMode(BackupMode configuredMode,
+                                                   BackupMetadataRequest metadata) {
+        Objects.requireNonNull(configuredMode, "mode");
+        if (metadata != null && metadata.isPinned() && configuredMode == BackupMode.OVERWRITE) {
+            return BackupMode.FULL;
+        }
+        return configuredMode;
     }
 
     public SnapshotPlan preflight(Path world, Path repository, String worldId,
@@ -127,7 +154,9 @@ public final class BackupRepository {
             int maxVersions, int incrementsPerBase, CompressionProfile profile,
             BackupCancellation cancellation, BackgroundIoLimiter backgroundIo) throws BackupException {
         return preflight(world, repository, worldId, displayName, mode, incrementalEnabled,
-            maxVersions, incrementsPerBase, profile, null, false, false, cancellation, backgroundIo);
+            maxVersions, incrementsPerBase, profile, null, false, false,
+            RetentionPolicy.recentOnly(Math.max(1, maxVersions)), BackupMetadataRequest.none(),
+            cancellation, backgroundIo);
     }
 
     SnapshotPlan preflight(Path world, Path repository, String worldId,
@@ -137,6 +166,7 @@ public final class BackupRepository {
             BackgroundIoLimiter backgroundIo) throws BackupException {
         return preflight(world, repository, worldId, displayName, mode, incrementalEnabled,
             maxVersions, incrementsPerBase, profile, null, useCas, skipUnchanged,
+            RetentionPolicy.recentOnly(Math.max(1, maxVersions)), BackupMetadataRequest.none(),
             cancellation, backgroundIo);
     }
 
@@ -144,9 +174,13 @@ public final class BackupRepository {
             String displayName, BackupMode mode, boolean incrementalEnabled,
             int maxVersions, int incrementsPerBase, CompressionProfile profile,
             ConfigSnapshot config, boolean useCas, boolean skipUnchanged,
+            RetentionPolicy retentionPolicy, BackupMetadataRequest metadataRequest,
             BackupCancellation cancellation, BackgroundIoLimiter backgroundIo)
             throws BackupException {
-        validateArguments(worldRoot, repoRoot, worldId, displayName, mode,
+        BackupMetadataRequest effectiveMetadata = metadataRequest == null
+            ? BackupMetadataRequest.none() : metadataRequest;
+        BackupMode effectiveMode = resolveEffectiveMode(mode, effectiveMetadata);
+        validateArguments(worldRoot, repoRoot, worldId, displayName, effectiveMode,
             BackupTrigger.MANUAL, maxVersions, incrementsPerBase, 0L, cancellation);
         Objects.requireNonNull(profile, "profile");
         Objects.requireNonNull(backgroundIo, "backgroundIo");
@@ -154,9 +188,10 @@ public final class BackupRepository {
             Lock repoLock = RepositoryLocks.writeLock(repoRoot);
             repoLock.lock();
             try {
-                return preflightLocked(worldRoot, repoRoot, worldId, displayName, mode,
+                return preflightLocked(worldRoot, repoRoot, worldId, displayName, effectiveMode,
                     incrementalEnabled, maxVersions, incrementsPerBase, profile, config,
-                    useCas, skipUnchanged, cancellation, backgroundIo);
+                    useCas, skipUnchanged, retentionPolicy, effectiveMetadata,
+                    cancellation, backgroundIo);
             } finally {
                 repoLock.unlock();
             }
@@ -167,6 +202,7 @@ public final class BackupRepository {
             String displayName, BackupMode mode, boolean incrementalEnabled,
             int maxVersions, int incrementsPerBase, CompressionProfile profile,
             ConfigSnapshot config, boolean useCas, boolean skipUnchanged,
+            RetentionPolicy retentionPolicy, BackupMetadataRequest metadataRequest,
             BackupCancellation cancellation, BackgroundIoLimiter backgroundIo)
             throws BackupException {
         {
@@ -221,7 +257,8 @@ public final class BackupRepository {
                             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey(),
                         Files.readAttributes(world, BasicFileAttributes.class,
                             LinkOption.NOFOLLOW_LINKS).fileKey(), incrementalEnabled && parent != null,
-                        true, skipUnchanged, parentCasRecipe, healthyPackIndex);
+                        true, skipUnchanged, parentCasRecipe, healthyPackIndex,
+                        retentionPolicy, metadataRequest);
                 }
                 if (mode == BackupMode.INCREMENTAL && latest != null
                         && latest.getMode() != BackupMode.OVERWRITE && !latest.isCas()) {
@@ -258,7 +295,8 @@ public final class BackupRepository {
                         BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey(),
                     Files.readAttributes(world, BasicFileAttributes.class,
                         LinkOption.NOFOLLOW_LINKS).fileKey(), incrementalEnabled && parent != null,
-                    false, skipUnchanged, null, null);
+                    false, skipUnchanged, null, null,
+                    retentionPolicy, metadataRequest);
             } catch (InterruptedIOException failure) {
                 throw new BackupException("worldbackup.error.cancelled", failure);
             } catch (IOException failure) {
@@ -344,10 +382,10 @@ public final class BackupRepository {
                 candidates.getFiles().forEach(merged::put);
                 if (plan.useCas && plan.mode == BackupMode.INCREMENTAL) {
                     return publishCas(staged, plan.repository, plan.catalog, plan.displayName,
-                        trigger, plan.maxVersions, startedAtMillis, cancellation,
+                        trigger, plan.retentionPolicy, startedAtMillis, cancellation,
                         plan.compressionProfile, merged, input.getInherited().getFiles().keySet(),
-                        plan.parentCasRecipe, plan.healthyPackIndex, plan.skipUnchanged, plan,
-                        progress, backgroundIo);
+                        plan.parentCasRecipe, plan.healthyPackIndex, plan.skipUnchanged,
+                        plan.metadataRequest, plan, progress, backgroundIo);
                 }
                 ParentState parent = plan.parent == null ? ParentState.none()
                     : new ParentState(plan.parent, previous, plan.chain.get(0).getId());
@@ -355,7 +393,8 @@ public final class BackupRepository {
                 if (!input.getStagedPaths().containsAll(creation.includedPaths)) {
                     throw SnapshotChain.invalid("Archive payload is not detached");
                 }
-                if (shouldSkipLegacy(staged, plan.catalog, merged, trigger, plan.skipUnchanged, cancellation)) {
+                if (!plan.metadataRequest.isPinned()
+                        && shouldSkipLegacy(staged, plan.catalog, merged, trigger, plan.skipUnchanged, cancellation)) {
                     BackupVersion latestVis = latestVisible(plan.catalog.getVersions());
                     long duration = Math.max(0L, clock.currentTimeMillis() - startedAtMillis);
                     long origBytes = sumIncludedBytes(plan.repository, merged,
@@ -365,8 +404,9 @@ public final class BackupRepository {
                 requireSpace(plan.repository, sumIncludedBytes(plan.repository, merged,
                     creation.includedPaths));
                 return publish(staged, plan.repository, plan.catalog, plan.displayName,
-                    trigger, plan.maxVersions, startedAtMillis, cancellation,
-                    plan.compressionProfile, merged, creation, plan, progress, backgroundIo);
+                    trigger, plan.retentionPolicy, startedAtMillis, cancellation,
+                    plan.compressionProfile, merged, creation, plan.metadataRequest, plan,
+                    progress, backgroundIo);
             } catch (InterruptedIOException failure) {
                 throw new BackupException("worldbackup.error.cancelled", failure);
             } catch (IOException failure) {
@@ -527,16 +567,38 @@ public final class BackupRepository {
             BackupCancellation cancellation, CompressionProfile profile,
             boolean useCas, boolean skipUnchanged, ProgressSink progress,
             BackgroundIoLimiter backgroundIo) throws BackupException {
+        if (maxVisibleVersions < 1) {
+            throw new IllegalArgumentException("maxVisibleVersions must be at least 1");
+        }
+        return createBackup(worldRoot, repoRoot, worldId, displayName, mode, trigger,
+            RetentionPolicy.recentOnly(maxVisibleVersions), incrementsPerBase, startedAtMillis,
+            cancellation, profile, useCas, skipUnchanged, BackupMetadataRequest.none(),
+            progress, backgroundIo);
+    }
+
+    public synchronized BackupResult createBackup(Path worldRoot, Path repoRoot,
+            String worldId, String displayName, BackupMode mode, BackupTrigger trigger,
+            RetentionPolicy retentionPolicy, int incrementsPerBase, long startedAtMillis,
+            BackupCancellation cancellation, CompressionProfile profile,
+            boolean useCas, boolean skipUnchanged, BackupMetadataRequest metadataRequest,
+            ProgressSink progress, BackgroundIoLimiter backgroundIo) throws BackupException {
+        Objects.requireNonNull(retentionPolicy, "retentionPolicy");
         Objects.requireNonNull(backgroundIo, "backgroundIo");
+        BackupMetadataRequest effectiveMetadata = metadataRequest == null
+            ? BackupMetadataRequest.none() : metadataRequest;
+        BackupMode effectiveMode = resolveEffectiveMode(Objects.requireNonNull(mode, "mode"),
+            effectiveMetadata);
         if (trigger == BackupTrigger.EXIT) backgroundIo = BackgroundIoLimiter.unlimited();
         synchronized (BACKUP_LOCK) {
             Lock repoLock = RepositoryLocks.writeLock(repoRoot);
             repoLock.lock();
             try {
-                return createBackupLocked(worldRoot, repoRoot, worldId, displayName, mode,
-                    trigger, maxVisibleVersions, incrementsPerBase, startedAtMillis,
+                return createBackupLocked(worldRoot, repoRoot, worldId, displayName, effectiveMode,
+                    trigger, retentionPolicy, incrementsPerBase, startedAtMillis,
                     cancellation, Objects.requireNonNull(profile, "profile"),
-                    useCas, skipUnchanged, ProgressSink.safe(progress), backgroundIo);
+                    useCas && effectiveMode == BackupMode.INCREMENTAL,
+                    !effectiveMetadata.isPinned() && skipUnchanged,
+                    effectiveMetadata, ProgressSink.safe(progress), backgroundIo);
             } finally {
                 repoLock.unlock();
             }
@@ -546,17 +608,18 @@ public final class BackupRepository {
     private BackupResult createBackupLocked(Path worldRoot, Path repoRoot,
                                              String worldId, String displayName,
                                              BackupMode mode, BackupTrigger trigger,
-                                             int maxVisibleVersions,
+                                             RetentionPolicy retentionPolicy,
                                              int incrementsPerBase,
                                              long startedAtMillis,
                                              BackupCancellation cancellation,
                                              CompressionProfile profile,
                                              boolean useCas, boolean skipUnchanged,
+                                             BackupMetadataRequest metadataRequest,
                                              ProgressSink progress,
                                              BackgroundIoLimiter backgroundIo)
             throws BackupException {
         validateArguments(worldRoot, repoRoot, worldId, displayName, mode, trigger,
-            maxVisibleVersions, incrementsPerBase, startedAtMillis, cancellation);
+            retentionPolicy.getMaxRecent(), incrementsPerBase, startedAtMillis, cancellation);
 
         Path world = requireWorldRoot(worldRoot);
         Path repository = requireRepositoryRoot(repoRoot, world);
@@ -576,9 +639,9 @@ public final class BackupRepository {
             } catch (InterruptedIOException failure) {
                 throw new BackupException("worldbackup.error.cancelled", failure);
             }
-            return publishCas(world, repository, current, displayName, trigger, maxVisibleVersions,
+            return publishCas(world, repository, current, displayName, trigger, retentionPolicy,
                 startedAtMillis, cancellation, profile, snapshot, Collections.emptySet(),
-                null, packIndex, skipUnchanged, null, progress, backgroundIo);
+                null, packIndex, skipUnchanged, metadataRequest, null, progress, backgroundIo);
         }
 
         ParentState parent = mode == BackupMode.INCREMENTAL
@@ -590,7 +653,8 @@ public final class BackupRepository {
             throw new BackupException("worldbackup.error.cancelled", failure);
         }
 
-        if (shouldSkipLegacy(world, current, snapshot, trigger, skipUnchanged, cancellation)) {
+        if (!metadataRequest.isPinned()
+                && shouldSkipLegacy(world, current, snapshot, trigger, skipUnchanged, cancellation)) {
             BackupVersion latestVis = latestVisible(current.getVersions());
             long duration = Math.max(0L, clock.currentTimeMillis() - startedAtMillis);
             long origBytes = sumIncludedBytes(repository, snapshot,
@@ -602,17 +666,18 @@ public final class BackupRepository {
         long includedBytes = sumIncludedBytes(repository, snapshot, creation.includedPaths);
         requireSpace(repository, includedBytes);
 
-        return publish(world, repository, current, displayName, trigger, maxVisibleVersions,
-            startedAtMillis, cancellation, profile, snapshot, creation, null, progress, backgroundIo);
+        return publish(world, repository, current, displayName, trigger, retentionPolicy,
+            startedAtMillis, cancellation, profile, snapshot, creation, metadataRequest,
+            null, progress, backgroundIo);
     }
 
     private BackupResult publishCas(Path world, Path repository, BackupCatalog current,
-            String displayName, BackupTrigger trigger, int maxVisibleVersions,
+            String displayName, BackupTrigger trigger, RetentionPolicy retentionPolicy,
             long startedAtMillis, BackupCancellation cancellation, CompressionProfile profile,
             SnapshotManifest snapshot, Set<String> inheritedPaths,
             CasRecipeStore.CasRecipe parentRecipe, PackStore.PackIndex existingIndex,
-            boolean skipUnchanged, SnapshotPlan plan, ProgressSink progress,
-            BackgroundIoLimiter backgroundIo) throws BackupException {
+            boolean skipUnchanged, BackupMetadataRequest metadataRequest, SnapshotPlan plan,
+            ProgressSink progress, BackgroundIoLimiter backgroundIo) throws BackupException {
         try {
             long originalBytes = sumIncludedBytes(repository, snapshot,
                 new ArrayList<>(snapshot.getFiles().keySet()));
@@ -716,7 +781,8 @@ public final class BackupRepository {
 
             String semanticHash = ChangeDetector.combineManifestHash(snapshot, semanticDigests);
             BackupVersion latestVis = latestVisible(current.getVersions());
-            if (trigger != BackupTrigger.MANUAL && skipUnchanged && latestVis != null
+            if (!metadataRequest.isPinned() && trigger != BackupTrigger.MANUAL
+                    && skipUnchanged && latestVis != null
                     && semanticHash != null && semanticHash.equals(latestVis.getSemanticHash())) {
                 long duration = Math.max(0L, clock.currentTimeMillis() - startedAtMillis);
                 return BackupResult.skipped(latestVis.getId(), duration, originalBytes);
@@ -756,10 +822,13 @@ public final class BackupRepository {
                 BackupVersion created = BackupVersion.cas(id, createdAt, trigger, archiveName,
                     originalBytes, archiveBytes, duration, snapshot,
                     writtenRecipe.sha256, semanticHash);
+                if (!metadataRequest.isNone()) {
+                    created = created.withMetadata(metadataRequest.getLabel(), metadataRequest.isPinned());
+                }
 
                 BackupCatalog candidate = appendCandidateWithFormat(current, displayName, created,
                     BackupCatalog.CAS_FORMAT_VERSION);
-                RetentionPlanner.Plan retention = retentionPlanner.plan(candidate, maxVisibleVersions);
+                RetentionPlanner.Plan retention = retentionPlanner.plan(candidate, retentionPolicy);
                 if (plan == null) {
                     catalogStore.save(repository, retention.getCatalog(), cancellation);
                 } else {
@@ -769,14 +838,11 @@ public final class BackupRepository {
                 catalogSaved = true;
                 cleanupUnreferencedArchives(repository, retention.getCatalog(),
                     retention.getArchiveNamesToDelete());
-                try {
-                    new PackCompactor().collectAndCompact(repository, retention.getCatalog(),
-                        trigger != BackupTrigger.EXIT, cancellation, backgroundIo);
-                } catch (BackupException | RuntimeException ignored) {
-                    // Best-effort post-commit GC; retries on the next backup or delete.
-                }
+                BackupQuotaWarning quotaWarning = enforceQuota(repository, retention.getCatalog(),
+                    id, trigger, retentionPolicy, cancellation, backgroundIo);
                 publication.complete();
-                return BackupResult.success(id, duration, originalBytes, archiveBytes);
+                return BackupResult.success(id, duration, originalBytes, archiveBytes)
+                    .withMetadataAndQuota(created.getLabel(), created.isPinned(), quotaWarning);
             } catch (BackupException | RuntimeException failure) {
                 if (!catalogSaved) {
                     if (writtenRecipe != null) {
@@ -882,10 +948,10 @@ public final class BackupRepository {
     }
 
     private BackupResult publish(Path world, Path repository, BackupCatalog current,
-            String displayName, BackupTrigger trigger, int maxVisibleVersions,
+            String displayName, BackupTrigger trigger, RetentionPolicy retentionPolicy,
             long startedAtMillis, BackupCancellation cancellation, CompressionProfile profile,
-            SnapshotManifest snapshot, Creation creation, SnapshotPlan plan, ProgressSink progress,
-            BackgroundIoLimiter backgroundIo)
+            SnapshotManifest snapshot, Creation creation, BackupMetadataRequest metadataRequest,
+            SnapshotPlan plan, ProgressSink progress, BackgroundIoLimiter backgroundIo)
             throws BackupException {
         long createdAt = nextCreatedAt(current, clock.currentTimeMillis());
         String id = uniqueId(current, createdAt, repository);
@@ -905,10 +971,15 @@ public final class BackupRepository {
                 creation.effectiveMode, archiveName, creation.parentId, creation.baseId,
                 true, originalBytes, archiveBytes, duration, snapshot,
                 creation.changedPaths, creation.deletedPaths);
+            if (!metadataRequest.isNone()) {
+                created = created.withMetadata(metadataRequest.getLabel(), metadataRequest.isPinned());
+            }
 
-            BackupCatalog candidate = appendCandidate(current, displayName, created);
-            RetentionPlanner.Plan retention = retentionPlanner.plan(candidate,
-                maxVisibleVersions);
+            int requiredFormat = (!created.getLabel().isEmpty() || created.isPinned())
+                ? BackupCatalog.METADATA_FORMAT_VERSION : current.getFormatVersion();
+            BackupCatalog candidate = appendCandidateWithFormat(current, displayName, created,
+                requiredFormat);
+            RetentionPlanner.Plan retention = retentionPlanner.plan(candidate, retentionPolicy);
             if (plan == null) {
                 catalogStore.save(repository, retention.getCatalog(), cancellation);
             } else {
@@ -919,8 +990,11 @@ public final class BackupRepository {
             catalogSaved = true;
             cleanupUnreferencedArchives(repository, retention.getCatalog(),
                 retention.getArchiveNamesToDelete());
+            BackupQuotaWarning quotaWarning = enforceQuota(repository, retention.getCatalog(),
+                id, trigger, retentionPolicy, cancellation, backgroundIo);
             publication.complete();
-            return BackupResult.success(id, duration, originalBytes, archiveBytes);
+            return BackupResult.success(id, duration, originalBytes, archiveBytes)
+                .withMetadataAndQuota(created.getLabel(), created.isPinned(), quotaWarning);
         } catch (BackupException failure) {
             if (!catalogSaved && archive != null) {
                 cleanupNewArchive(archive, failure);
@@ -940,6 +1014,280 @@ public final class BackupRepository {
                 cleanupNewArchive(archive, wrapped);
             }
             throw wrapped;
+        }
+    }
+
+    private BackupQuotaWarning enforceQuota(Path repository, BackupCatalog catalog,
+            String newestVersionId, BackupTrigger trigger, RetentionPolicy retentionPolicy,
+            BackupCancellation cancellation, BackgroundIoLimiter backgroundIo) {
+        boolean allowCompaction = trigger != BackupTrigger.EXIT;
+        boolean hasCasOrPacks = hasCasVersionsOrPacks(repository, catalog);
+        long maxBytes = retentionPolicy.getMaxRepositoryBytes();
+        if (maxBytes <= 0L) {
+            if (hasCasOrPacks && !cancellation.isCancelled()) {
+                try {
+                    new PackCompactor().collectAndCompact(repository, catalog,
+                        allowCompaction, cancellation, backgroundIo);
+                } catch (BackupException | RuntimeException ignored) {
+                    // Best-effort post-commit GC; retries on the next backup or delete.
+                }
+            }
+            return BackupQuotaWarning.NONE;
+        }
+        if (cancellation.isCancelled()) {
+            return BackupQuotaWarning.NONE;
+        }
+        try {
+            BackupManagerService storageService = new BackupManagerService();
+            long diskBytes = storageService.measureInitialStorage(repository, catalog, cancellation)
+                .getDiskBytes();
+            if (diskBytes <= maxBytes) {
+                if (hasCasOrPacks) {
+                    try {
+                        new PackCompactor().collectAndCompact(repository, catalog,
+                            allowCompaction, cancellation, backgroundIo);
+                    } catch (BackupException | RuntimeException ignored) {
+                        // Best-effort post-commit GC.
+                    }
+                }
+                return BackupQuotaWarning.NONE;
+            }
+
+            if (hasCasOrPacks) {
+                PackCompactor.CompactionReport preReport = PackCompactor.eager()
+                    .collectAndCompact(repository, catalog, allowCompaction, cancellation, backgroundIo);
+                if (preReport.abortedForSafety) {
+                    if (!preReport.corruptArchiveDetected) {
+                        LOGGER.warn("Pre-eviction quota compaction aborted due to I/O error; preserving existing packs");
+                    }
+                    return classifyCompactionAbort(preReport);
+                }
+                diskBytes = storageService.measureInitialStorage(repository, catalog, cancellation)
+                    .getDiskBytes();
+                if (diskBytes <= maxBytes) {
+                    return BackupQuotaWarning.NONE;
+                }
+            }
+
+            Map<String, Set<String>> blobsByCasVersion = new HashMap<>();
+            Map<String, Integer> blobStoredLengths = new HashMap<>();
+            int packSummaryCount = 0;
+            if (hasCasOrPacks) {
+                PackStore.PackIndex packIndex = PackStore.openIndex(repository, cancellation);
+                if (!packIndex.getCorruptPacks().isEmpty()) {
+                    return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+                }
+                packSummaryCount = packIndex.getSummaries().size();
+                for (PackStore.PackSummary summary : packIndex.getSummaries().values()) {
+                    for (PackStore.PackEntry entry : summary.entries) {
+                        blobStoredLengths.putIfAbsent(entry.sha256, entry.storedLen);
+                    }
+                }
+                for (BackupVersion version : catalog.getVersions()) {
+                    if (!version.isCas()) {
+                        continue;
+                    }
+                    try {
+                        CasRecipeStore.CasRecipe recipe = CasRecipeStore.readVerified(
+                            repository, version.getArchiveName(), version.getRecipeSha256(),
+                            cancellation);
+                        Set<String> blobs = CasRecipeStore.collectReferencedBlobs(recipe);
+                        for (String sha : blobs) {
+                            if (!blobStoredLengths.containsKey(sha)) {
+                                return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+                            }
+                        }
+                        blobsByCasVersion.put(version.getId(), blobs);
+                    } catch (BackupException failure) {
+                        if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
+                            return BackupQuotaWarning.NONE;
+                        }
+                        return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+                    }
+                }
+            }
+
+            long indexJsonBytes = regularFileSize(repository.resolve("index.json"));
+            Path snapshotsDir = repository.resolve(CasRecipeStore.SNAPSHOTS_DIR);
+            Map<String, Long> archiveSizes = new HashMap<>();
+            Set<String> keptVisibleIds = new java.util.LinkedHashSet<>();
+            List<IndexedCandidate> eligibleOldestFirst = new ArrayList<>();
+            List<BackupVersion> allVersions = catalog.getVersions();
+            for (int i = 0; i < allVersions.size(); i++) {
+                BackupVersion v = allVersions.get(i);
+                Path file = v.isCas()
+                    ? snapshotsDir.resolve(v.getArchiveName())
+                    : repository.resolve(v.getArchiveName());
+                archiveSizes.put(v.getArchiveName(), regularFileSize(file));
+                if (v.isVisible()) {
+                    keptVisibleIds.add(v.getId());
+                    if (!v.isPinned() && !v.getId().equals(newestVersionId)) {
+                        eligibleOldestFirst.add(new IndexedCandidate(i, v));
+                    }
+                }
+            }
+            Collections.sort(eligibleOldestFirst, java.util.Comparator
+                .comparingLong((IndexedCandidate c) -> c.version.getCreatedAt())
+                .thenComparingInt(c -> c.index));
+
+            Set<String> initialVisibleIds = new java.util.LinkedHashSet<>(keptVisibleIds);
+            long initialModelBytes = estimateRetainedBytes(catalog, keptVisibleIds,
+                indexJsonBytes, archiveSizes, blobsByCasVersion, blobStoredLengths,
+                packSummaryCount);
+            long fixedExtraBytes = (allowCompaction || !hasCasOrPacks)
+                ? Math.max(0L, diskBytes - initialModelBytes) : 0L;
+
+            for (IndexedCandidate candidate : eligibleOldestFirst) {
+                long currentEstimate = fixedExtraBytes + estimateRetainedBytes(
+                    catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
+                    blobsByCasVersion, blobStoredLengths, packSummaryCount);
+                if (currentEstimate <= maxBytes) {
+                    break;
+                }
+                keptVisibleIds.remove(candidate.version.getId());
+            }
+
+            // Never hide a legacy incremental ancestor whose archive must remain on disk anyway
+            // to support a surviving/protected descendant (hiding it saves 0 bytes).
+            BackupCatalog tentativeCatalog = retentionPlanner
+                .planKeepingVisibleIds(catalog, keptVisibleIds).getCatalog();
+            for (BackupVersion surviving : tentativeCatalog.getVersions()) {
+                if (initialVisibleIds.contains(surviving.getId())) {
+                    keptVisibleIds.add(surviving.getId());
+                }
+            }
+            boolean evictedAny = !keptVisibleIds.equals(initialVisibleIds);
+
+            long finalEstimate = fixedExtraBytes + estimateRetainedBytes(
+                catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
+                blobsByCasVersion, blobStoredLengths, packSummaryCount);
+
+            if (!evictedAny) {
+                return finalEstimate > maxBytes
+                    ? BackupQuotaWarning.EXCEEDED_BY_PROTECTED_BACKUPS
+                    : BackupQuotaWarning.NONE;
+            }
+
+            RetentionPlanner.Plan evictedPlan = retentionPlanner.planKeepingVisibleIds(
+                catalog, keptVisibleIds);
+            catalogStore.save(repository, evictedPlan.getCatalog(), cancellation);
+            cleanupUnreferencedArchives(repository, evictedPlan.getCatalog(),
+                evictedPlan.getArchiveNamesToDelete());
+            if (hasCasOrPacks) {
+                PackCompactor.CompactionReport postReport = PackCompactor.eager()
+                    .collectAndCompact(repository, evictedPlan.getCatalog(),
+                        allowCompaction, cancellation, backgroundIo);
+                if (postReport.abortedForSafety) {
+                    if (!postReport.corruptArchiveDetected) {
+                        LOGGER.warn("Post-eviction quota compaction aborted due to I/O error; preserving existing packs");
+                    }
+                    return classifyCompactionAbort(postReport);
+                }
+            }
+            if (allowCompaction || !hasCasOrPacks) {
+                long finalDiskBytes = storageService
+                    .measureInitialStorage(repository, evictedPlan.getCatalog(), cancellation)
+                    .getDiskBytes();
+                return finalDiskBytes > maxBytes
+                    ? BackupQuotaWarning.EXCEEDED_BY_PROTECTED_BACKUPS
+                    : BackupQuotaWarning.NONE;
+            }
+            return finalEstimate > maxBytes
+                ? BackupQuotaWarning.EXCEEDED_BY_PROTECTED_BACKUPS
+                : BackupQuotaWarning.NONE;
+        } catch (BackupException failure) {
+            if (cancellation.isCancelled()
+                    || "worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
+                return BackupQuotaWarning.NONE;
+            }
+            if (failure.getTranslationKey() != null
+                    && failure.getTranslationKey().startsWith("worldbackup.error.archive_corrupt")) {
+                return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+            }
+            LOGGER.warn("Post-backup quota enforcement encountered an unexpected error", failure);
+            return BackupQuotaWarning.NONE;
+        } catch (RuntimeException failure) {
+            if (!cancellation.isCancelled()) {
+                LOGGER.warn("Post-backup quota enforcement encountered an unexpected runtime error", failure);
+            }
+            return BackupQuotaWarning.NONE;
+        }
+    }
+
+    static BackupQuotaWarning classifyCompactionAbort(PackCompactor.CompactionReport report) {
+        if (report != null && report.abortedForSafety && report.corruptArchiveDetected) {
+            return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+        }
+        return BackupQuotaWarning.NONE;
+    }
+
+    private long estimateRetainedBytes(BackupCatalog catalog, Set<String> keptVisibleIds,
+            long indexJsonBytes, Map<String, Long> archiveSizes,
+            Map<String, Set<String>> blobsByCasVersion,
+            Map<String, Integer> blobStoredLengths, int packSummaryCount) {
+        BackupCatalog simulated = retentionPlanner.planKeepingVisibleIds(catalog, keptVisibleIds)
+            .getCatalog();
+        long total = indexJsonBytes;
+        Set<String> liveBlobs = new HashSet<>();
+        Set<String> countedArchives = new HashSet<>();
+        for (BackupVersion version : simulated.getVersions()) {
+            if (countedArchives.add(version.getArchiveName())) {
+                Long size = archiveSizes.get(version.getArchiveName());
+                if (size != null) {
+                    total += size;
+                }
+            }
+            if (version.isCas()) {
+                Set<String> blobs = blobsByCasVersion.get(version.getId());
+                if (blobs != null) {
+                    liveBlobs.addAll(blobs);
+                }
+            }
+        }
+        if (!liveBlobs.isEmpty()) {
+            long packFixedOverhead = (long) (PackStore.HEADER_BYTES + 4 + PackStore.FOOTER_BYTES)
+                * Math.max(1, packSummaryCount);
+            total += packFixedOverhead;
+            for (String sha : liveBlobs) {
+                Integer stored = blobStoredLengths.get(sha);
+                if (stored != null) {
+                    total += stored.longValue() + PackStore.INDEX_ENTRY_BYTES;
+                }
+            }
+        }
+        return total;
+    }
+
+    private static boolean hasCasVersionsOrPacks(Path repository, BackupCatalog catalog) {
+        for (BackupVersion version : catalog.getVersions()) {
+            if (version.isCas()) {
+                return true;
+            }
+        }
+        return Files.exists(repository.resolve(PackStore.PACKS_DIR), LinkOption.NOFOLLOW_LINKS)
+            || Files.exists(repository.resolve(CasRecipeStore.SNAPSHOTS_DIR), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static long regularFileSize(Path path) {
+        try {
+            BasicFileAttributes attr = Files.readAttributes(path,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()) {
+                return 0L;
+            }
+            return attr.size();
+        } catch (IOException | RuntimeException ignored) {
+            return 0L;
+        }
+    }
+
+    private static final class IndexedCandidate {
+        final int index;
+        final BackupVersion version;
+
+        IndexedCandidate(int index, BackupVersion version) {
+            this.index = index;
+            this.version = version;
         }
     }
 
