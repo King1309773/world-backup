@@ -22,12 +22,10 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
@@ -74,9 +72,16 @@ public final class WorldZipExporter {
     private static final long MIN_DOS_EPOCH_MILLIS = LocalDateTime.of(1980, 2, 1, 0, 0, 0)
         .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
 
+    @FunctionalInterface
+    interface PublishMove {
+        void move(Path source, Path target) throws IOException;
+    }
+
     private final ArchiveStore archiveStore;
     private final CatalogStore catalogStore;
     private final long inMemoryMcaThresholdBytes;
+    private final DiskSpaceCheck.Probe spaceProbe;
+    private final PublishMove publishMove;
 
     public WorldZipExporter() {
         this(new ArchiveStore(), new CatalogStore(), DEFAULT_IN_MEMORY_MCA_THRESHOLD_BYTES);
@@ -88,12 +93,22 @@ public final class WorldZipExporter {
 
     WorldZipExporter(ArchiveStore archiveStore, CatalogStore catalogStore,
                      long inMemoryMcaThresholdBytes) {
+        this(archiveStore, catalogStore, inMemoryMcaThresholdBytes,
+            path -> Files.getFileStore(path).getUsableSpace(),
+            Files::move);
+    }
+
+    WorldZipExporter(ArchiveStore archiveStore, CatalogStore catalogStore,
+                     long inMemoryMcaThresholdBytes, DiskSpaceCheck.Probe spaceProbe,
+                     PublishMove publishMove) {
         this.archiveStore = Objects.requireNonNull(archiveStore, "archiveStore");
         this.catalogStore = Objects.requireNonNull(catalogStore, "catalogStore");
         if (inMemoryMcaThresholdBytes < 0L || inMemoryMcaThresholdBytes > Integer.MAX_VALUE - 8) {
             throw new IllegalArgumentException("inMemoryMcaThresholdBytes out of range");
         }
         this.inMemoryMcaThresholdBytes = inMemoryMcaThresholdBytes;
+        this.spaceProbe = Objects.requireNonNull(spaceProbe, "spaceProbe");
+        this.publishMove = Objects.requireNonNull(publishMove, "publishMove");
     }
 
     public Path prepareExportsDirectoryToOpen(Path gameDir) throws BackupException {
@@ -161,20 +176,34 @@ public final class WorldZipExporter {
             Map<String, FileFingerprint> expectedFiles = new TreeMap<>(targetManifest.getFiles());
             expectedFiles.remove(RestoreChainPlanner.SESSION_LOCK);
             long expectedBytes = RestoreChainPlanner.restorePayloadBytes(targetManifest);
-            DiskSpaceCheck.require("archive", exportsDir, expectedBytes);
 
             CasRecipeStore.CasRecipe casRecipe = null;
             PackStore.PackIndex casPackIndex = null;
             List<Map<String, FileFingerprint>> legacySelected = null;
+            long maxTempMcaBytes = 0L;
             if (targetVersion.isCas()) {
                 casPackIndex = PackStore.openIndex(repo, effectiveCancel);
                 casRecipe = validateCasHeaderAndLocations(repo, targetVersion, casPackIndex,
                     effectiveCancel);
+                for (Map.Entry<String, CasRecipeStore.RecipeEntry> pair : casRecipe.entries.entrySet()) {
+                    if (RestoreChainPlanner.SESSION_LOCK.equals(pair.getKey())) {
+                        continue;
+                    }
+                    CasRecipeStore.RecipeEntry entry = pair.getValue();
+                    if (CasRecipeStore.TYPE_MCA_REGION.equals(entry.type)
+                            && entry.size > inMemoryMcaThresholdBytes
+                            && entry.size > maxTempMcaBytes) {
+                        maxTempMcaBytes = entry.size;
+                    }
+                }
             } else {
                 List<ArchiveStore.ArchiveDescription> descriptions = validateLegacyChain(
                     repo, chain, effectiveCancel);
                 legacySelected = RestoreChainPlanner.planSelectedPayloads(descriptions);
             }
+            long requiredBytes = maxTempMcaBytes > Long.MAX_VALUE - expectedBytes
+                ? Long.MAX_VALUE : expectedBytes + maxTempMcaBytes;
+            DiskSpaceCheck.require("archive", exportsDir, requiredBytes, spaceProbe);
             validation.complete();
 
             RestoredTreeVerifier.requireSameDirectory(exportsDir, exportsIdentity);
@@ -595,7 +624,7 @@ public final class WorldZipExporter {
         }
     }
 
-    private static Path publishWithoutOverwriting(Path staging, Path exportsDir, String baseStem,
+    private Path publishWithoutOverwriting(Path staging, Path exportsDir, String baseStem,
             BackupCancellation cancellation) throws BackupException, IOException {
         for (int suffix = 1; suffix <= MAX_COLLISION_ATTEMPTS; suffix++) {
             cancellation.check();
@@ -609,18 +638,19 @@ public final class WorldZipExporter {
                 continue;
             }
             try {
-                // Create a unique non-replacing reservation placeholder or move directly without REPLACE_EXISTING.
-                // Using Files.move(staging, candidate) without REPLACE_EXISTING is guaranteed by NIO
+                // Files.move without REPLACE_EXISTING or ATOMIC_MOVE is guaranteed by NIO
                 // never to overwrite an existing file on any OS (Windows or POSIX).
                 final Path target = candidate;
                 final Path[] published = new Path[1];
+                final boolean[] moved = { false };
                 cancellation.publish(() -> {
-                    try {
-                        Files.move(staging, target);
-                    } catch (AtomicMoveNotSupportedException ignored) {
-                        Files.move(staging, target);
-                    }
+                    publishMove.move(staging, target);
+                    moved[0] = true;
                     published[0] = target;
+                }, () -> {
+                    if (moved[0]) {
+                        Files.deleteIfExists(target);
+                    }
                 });
                 if (published[0] != null) {
                     return published[0];

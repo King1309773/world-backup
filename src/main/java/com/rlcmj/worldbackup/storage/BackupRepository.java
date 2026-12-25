@@ -46,8 +46,11 @@ import java.util.Set;
 import java.util.concurrent.locks.Lock;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 public final class BackupRepository {
+    private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final long SPACE_RESERVE_BYTES = 64L * 1024L * 1024L;
     private static final long MAX_MANAGED_TIMESTAMP_MILLIS = 253_402_300_799_999L;
     private static final Object BACKUP_LOCK = new Object();
@@ -1054,7 +1057,10 @@ public final class BackupRepository {
                 PackCompactor.CompactionReport preReport = PackCompactor.eager()
                     .collectAndCompact(repository, catalog, allowCompaction, cancellation, backgroundIo);
                 if (preReport.abortedForSafety) {
-                    return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+                    if (!preReport.corruptArchiveDetected) {
+                        LOGGER.warn("Pre-eviction quota compaction aborted due to I/O error; preserving existing packs");
+                    }
+                    return classifyCompactionAbort(preReport);
                 }
                 diskBytes = storageService.measureInitialStorage(repository, catalog, cancellation)
                     .getDiskBytes();
@@ -1124,13 +1130,13 @@ public final class BackupRepository {
                 .comparingLong((IndexedCandidate c) -> c.version.getCreatedAt())
                 .thenComparingInt(c -> c.index));
 
+            Set<String> initialVisibleIds = new java.util.LinkedHashSet<>(keptVisibleIds);
             long initialModelBytes = estimateRetainedBytes(catalog, keptVisibleIds,
                 indexJsonBytes, archiveSizes, blobsByCasVersion, blobStoredLengths,
                 packSummaryCount);
             long fixedExtraBytes = (allowCompaction || !hasCasOrPacks)
                 ? Math.max(0L, diskBytes - initialModelBytes) : 0L;
 
-            boolean evictedAny = false;
             for (IndexedCandidate candidate : eligibleOldestFirst) {
                 long currentEstimate = fixedExtraBytes + estimateRetainedBytes(
                     catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
@@ -1139,8 +1145,18 @@ public final class BackupRepository {
                     break;
                 }
                 keptVisibleIds.remove(candidate.version.getId());
-                evictedAny = true;
             }
+
+            // Never hide a legacy incremental ancestor whose archive must remain on disk anyway
+            // to support a surviving/protected descendant (hiding it saves 0 bytes).
+            BackupCatalog tentativeCatalog = retentionPlanner
+                .planKeepingVisibleIds(catalog, keptVisibleIds).getCatalog();
+            for (BackupVersion surviving : tentativeCatalog.getVersions()) {
+                if (initialVisibleIds.contains(surviving.getId())) {
+                    keptVisibleIds.add(surviving.getId());
+                }
+            }
+            boolean evictedAny = !keptVisibleIds.equals(initialVisibleIds);
 
             long finalEstimate = fixedExtraBytes + estimateRetainedBytes(
                 catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
@@ -1162,7 +1178,10 @@ public final class BackupRepository {
                     .collectAndCompact(repository, evictedPlan.getCatalog(),
                         allowCompaction, cancellation, backgroundIo);
                 if (postReport.abortedForSafety) {
-                    return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+                    if (!postReport.corruptArchiveDetected) {
+                        LOGGER.warn("Post-eviction quota compaction aborted due to I/O error; preserving existing packs");
+                    }
+                    return classifyCompactionAbort(postReport);
                 }
             }
             if (allowCompaction || !hasCasOrPacks) {
@@ -1176,9 +1195,30 @@ public final class BackupRepository {
             return finalEstimate > maxBytes
                 ? BackupQuotaWarning.EXCEEDED_BY_PROTECTED_BACKUPS
                 : BackupQuotaWarning.NONE;
-        } catch (BackupException | RuntimeException ignored) {
+        } catch (BackupException failure) {
+            if (cancellation.isCancelled()
+                    || "worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
+                return BackupQuotaWarning.NONE;
+            }
+            if (failure.getTranslationKey() != null
+                    && failure.getTranslationKey().startsWith("worldbackup.error.archive_corrupt")) {
+                return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+            }
+            LOGGER.warn("Post-backup quota enforcement encountered an unexpected error", failure);
+            return BackupQuotaWarning.NONE;
+        } catch (RuntimeException failure) {
+            if (!cancellation.isCancelled()) {
+                LOGGER.warn("Post-backup quota enforcement encountered an unexpected runtime error", failure);
+            }
             return BackupQuotaWarning.NONE;
         }
+    }
+
+    static BackupQuotaWarning classifyCompactionAbort(PackCompactor.CompactionReport report) {
+        if (report != null && report.abortedForSafety && report.corruptArchiveDetected) {
+            return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+        }
+        return BackupQuotaWarning.NONE;
     }
 
     private long estimateRetainedBytes(BackupCatalog catalog, Set<String> keptVisibleIds,

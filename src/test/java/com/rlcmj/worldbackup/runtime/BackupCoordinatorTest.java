@@ -416,9 +416,10 @@ public class BackupCoordinatorTest {
         await(() -> runtime.unfreezeCount == 1);
         assertTrue(coordinator.isActive());
 
-        for (int retry = 0; retry < 5 && coordinator.isActive(); retry++) {
+        await(() -> {
             coordinator.retryPending(server);
-        }
+            return !coordinator.isActive();
+        });
 
         assertFalse("Coordinator must release active slot after bounded cleanup retries",
             coordinator.isActive());

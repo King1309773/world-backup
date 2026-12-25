@@ -166,6 +166,59 @@ public class QuotaAndMilestoneRepositoryTest {
             3, new CatalogStore().load(repo).getVersions().size());
     }
 
+    @Test
+    public void legacyIncrementalZipQuotaNeverHidesAncestorsOfProtectedTipForZeroDiskSavings()
+            throws Exception {
+        Path world = temp.newFolder("world-legacy-inc-quota").toPath();
+        Path repo = temp.newFolder("repo-legacy-inc-quota").toPath();
+        BackupRepository repository = new BackupRepository();
+
+        // Link 1: FULL base (~120 KiB)
+        Files.write(world.resolve("base.bin"), randomBytes(120 * 1024, 701L));
+        repository.createBackup(world, repo, "w", "W", BackupMode.INCREMENTAL,
+            BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5, 1000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, false, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        // Link 2: INCREMENTAL delta1 (~120 KiB)
+        Files.write(world.resolve("delta1.bin"), randomBytes(120 * 1024, 702L));
+        repository.createBackup(world, repo, "w", "W", BackupMode.INCREMENTAL,
+            BackupTrigger.SCHEDULED, RetentionPolicy.recentOnly(10), 5, 2000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, false, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        // Link 3: INCREMENTAL delta2 (~120 KiB) with 100 KiB quota.
+        // Because delta2 (newest) depends on full + delta1, zero .zip files can be deleted;
+        // full and delta1 MUST stay visible instead of being hidden for 0 bytes reclaimed!
+        Files.write(world.resolve("delta2.bin"), randomBytes(120 * 1024, 703L));
+        RetentionPolicy tightQuota = RetentionPolicy.of(10, 0, 0, 100L * 1024L, ZoneOffset.UTC);
+        BackupResult res3 = repository.createBackup(world, repo, "w", "W", BackupMode.INCREMENTAL,
+            BackupTrigger.SCHEDULED, tightQuota, 5, 3000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, false, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        assertTrue(res3.isSuccess());
+        assertEquals(BackupQuotaWarning.EXCEEDED_BY_PROTECTED_BACKUPS, res3.getQuotaWarning());
+        BackupCatalog saved = new CatalogStore().load(repo);
+        assertEquals(3, saved.getVersions().size());
+        for (BackupVersion v : saved.getVersions()) {
+            assertTrue("Ancestor " + v.getId() + " of protected tip must remain visible when 0 bytes are freed",
+                v.isVisible());
+        }
+    }
+
+    @Test
+    public void quotaMapsPackIndexExceptionToCorruptWarningAndDoesNotMislabelIoCompactionAbort() {
+        PackCompactor.CompactionReport corruptReport =
+            new PackCompactor.CompactionReport(0, 0, 0, 0, 0, true, true, "pack-bad.wbpk");
+        PackCompactor.CompactionReport transientIoReport =
+            new PackCompactor.CompactionReport(0, 0, 0, 0, 0, true, false, null);
+        assertEquals(BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE,
+            BackupRepository.classifyCompactionAbort(corruptReport));
+        assertEquals(BackupQuotaWarning.NONE,
+            BackupRepository.classifyCompactionAbort(transientIoReport));
+    }
+
     private static byte[] randomBytes(int len, long seed) {
         byte[] out = new byte[len];
         new Random(seed).nextBytes(out);

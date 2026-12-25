@@ -251,6 +251,56 @@ public class WorldZipExporterTest {
         }
     }
 
+    @Test
+    public void publishCancellationRaceRollsBackMovedExportAndTempMcaOverheadIsCheckedUpfront()
+            throws Exception {
+        Path gameDir = temp.newFolder("game-export-race-and-space").toPath();
+        Path world = Files.createDirectories(gameDir.resolve("saves/RaceWorld"));
+        Path repo = Files.createDirectories(gameDir.resolve("backups/RaceWorld"));
+        byte[] mca128k = buildSyntheticAnvilRegion(32, 901L); // 128 KiB
+        Files.write(world.resolve("level.dat"), randomBytes(4096, 902L));
+        Files.createDirectories(world.resolve("region"));
+        Files.write(world.resolve("region/r.0.0.mca"), mca128k);
+
+        BackupResult backup = new BackupRepository().createBackup(world, repo, "RaceWorld", "Race",
+            BackupMode.INCREMENTAL, BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5,
+            60_000L, new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        // 1) Disk-space check must account for expectedBytes (132 KiB) + temp >32KiB MCA region (128 KiB) = 260 KiB.
+        // Providing 160 KiB (> expectedBytes, < expectedBytes + tempMca) must fail upfront with disk_space_archive!
+        WorldZipExporter tightDiskExporter = new WorldZipExporter(
+            new ArchiveStore(), new CatalogStore(), 32L * 1024L,
+            location -> 160L * 1024L, Files::move);
+        try {
+            tightDiskExporter.exportWorldZip(gameDir, "RaceWorld", repo,
+                backup.getVersionId(), new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected disk_space_archive when usable space lacks >threshold temp MCA headroom");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.disk_space_archive", expected.getTranslationKey());
+        }
+        Path exportsDir = gameDir.resolve(WorldZipExporter.EXPORTS_DIR_NAME);
+        assertNoFilesAtAll(exportsDir);
+
+        // 2) Cancellation racing immediately AFTER Files.move inside publishWithoutOverwriting must roll back target .zip!
+        BackupCancellation raceCancel = new BackupCancellation();
+        WorldZipExporter raceExporter = new WorldZipExporter(
+            new ArchiveStore(), new CatalogStore(), 32L * 1024L,
+            location -> Long.MAX_VALUE,
+            (src, dst) -> {
+                Files.move(src, dst);
+                raceCancel.cancel();
+            });
+        try {
+            raceExporter.exportWorldZip(gameDir, "RaceWorld", repo,
+                backup.getVersionId(), raceCancel, ProgressSink.NONE);
+            fail("Expected cancellation BackupException when cancel races during publish");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.cancelled", expected.getTranslationKey());
+        }
+        assertNoFilesAtAll(exportsDir);
+    }
+
     private static void assertZipMatchesExpectedFiles(Path zipPath, String worldFolder,
             Map<String, byte[]> expectedRelativeFiles) throws IOException {
         Map<String, byte[]> actual = new HashMap<>();
