@@ -97,6 +97,17 @@ public class V180ClientUiLogicTest {
         assertTrue(GuiMilestonePrompt.canHandlePaste(true, true));
         assertFalse(GuiMilestonePrompt.canHandlePaste(false, true));
         assertFalse(GuiMilestonePrompt.canHandlePaste(true, false));
+
+        // v1.9.0: Migrate CAS button gating & Esc pause-menu quick action viewport guard
+        assertTrue(GuiBackupManager.migrateCasVisible(false, true, true, 427));
+        assertFalse(GuiBackupManager.migrateCasVisible(true, true, true, 427));
+        assertFalse(GuiBackupManager.migrateCasVisible(false, false, true, 427));
+        assertFalse(GuiBackupManager.migrateCasVisible(false, true, false, 427));
+        assertFalse(GuiBackupManager.migrateCasVisible(false, true, true, 180));
+
+        assertTrue(ClientEventHandler.pauseActionsFit(427, 240));
+        assertFalse(ClientEventHandler.pauseActionsFit(300, 240));
+        assertFalse(ClientEventHandler.pauseActionsFit(427, 150));
     }
 
     @Test
@@ -130,7 +141,42 @@ public class V180ClientUiLogicTest {
             "gui.worldbackup.export.details",
             "gui.worldbackup.export.start",
             "gui.worldbackup.export.open_folder",
-            "gui.worldbackup.export.succeeded"
+            "gui.worldbackup.export.succeeded",
+            "worldbackup.trigger.dimension_change",
+            "worldbackup.config.excluded_paths",
+            "worldbackup.config.excluded_paths.tooltip",
+            "worldbackup.config.show_pause_menu_actions",
+            "worldbackup.config.show_pause_menu_actions.tooltip",
+            "worldbackup.config.pause_scheduled_when_afk_minutes",
+            "worldbackup.config.pause_scheduled_when_afk_minutes.tooltip",
+            "worldbackup.config.dimension_change_backup_enabled",
+            "worldbackup.config.dimension_change_backup_enabled.tooltip",
+            "worldbackup.config.dimension_change_cooldown_minutes",
+            "worldbackup.config.dimension_change_cooldown_minutes.tooltip",
+            "worldbackup.error.invalid_exclusion_pattern",
+            "gui.worldbackup.pause_status.next_afk",
+            "worldbackup.command.usage",
+            "worldbackup.command.singleplayer_only",
+            "gui.worldbackup.pause_action.now",
+            "gui.worldbackup.pause_action.milestone",
+            "gui.worldbackup.search_placeholder",
+            "gui.worldbackup.filter_pinned_off",
+            "gui.worldbackup.filter_pinned_on",
+            "gui.worldbackup.status.filter_empty",
+            "gui.worldbackup.diff.baseline",
+            "gui.worldbackup.diff.summary",
+            "gui.worldbackup.diff.summary_dims",
+            "gui.worldbackup.diff.unchanged",
+            "gui.worldbackup.dim.overworld",
+            "gui.worldbackup.dim.nether",
+            "gui.worldbackup.dim.end",
+            "gui.worldbackup.migrate_cas",
+            "gui.worldbackup.confirm_migrate_cas.title",
+            "gui.worldbackup.confirm_migrate_cas.message",
+            "gui.worldbackup.status.migrating",
+            "gui.worldbackup.status.migrate_success",
+            "gui.worldbackup.status.migrate_success_none_freed",
+            "gui.worldbackup.status.migrate_noop"
         };
         for (String key : requiredV180Keys) {
             assertTrue("Missing EN key: " + key, en.containsKey(key) && !en.get(key).trim().isEmpty());

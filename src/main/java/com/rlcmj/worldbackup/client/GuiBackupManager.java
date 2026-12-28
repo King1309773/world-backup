@@ -1,16 +1,21 @@
 package com.rlcmj.worldbackup.client;
 
 import com.rlcmj.worldbackup.config.ConfigSnapshot;
+import com.rlcmj.worldbackup.config.WorldBackupConfig;
+import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.BackupCatalog;
 import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.core.PortablePaths;
+import com.rlcmj.worldbackup.core.VersionDiffSummary;
+import com.rlcmj.worldbackup.progress.ProgressSink;
 import com.rlcmj.worldbackup.runtime.BackupCoordinator;
 import com.rlcmj.worldbackup.storage.BackupManagerService;
 import com.rlcmj.worldbackup.storage.RestoreStagingStore;
 import com.rlcmj.worldbackup.storage.SafetyCopyStore;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.GuiTextField;
 import net.minecraft.client.gui.GuiYesNo;
 import net.minecraft.client.gui.GuiYesNoCallback;
 import net.minecraft.client.resources.I18n;
@@ -20,11 +25,14 @@ import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.lwjgl.input.Keyboard;
+import org.lwjgl.input.Mouse;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -47,9 +55,12 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     private static final int OPEN_FOLDER = 11;
     private static final int COMPACT_SPACE = 12;
     private static final int EXPORT_ZIP = 13;
+    private static final int FILTER_PINNED = 14;
+    private static final int MIGRATE_CAS = 15;
     private static final int CONFIRM_BACKUP_DELETE = 20;
     private static final int CONFIRM_SAFETY_DELETE = 21;
     private static final int CONFIRM_STAGING_CLEANUP = 22;
+    private static final int CONFIRM_MIGRATE_CAS = 23;
     // One serialized daemon for the client process. Screens cancel their Future on
     // close/reload; resizing the active screen only lays it out again.
     private static final ExecutorService VALIDATION_EXECUTOR =
@@ -86,6 +97,11 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     private boolean resumeOnReturn;
     private boolean returningToSaveMetadata;
     private String restoreAdvice;
+    private GuiTextField searchField;
+    private String searchQuery = "";
+    private boolean pinnedOnly;
+    private List<BackupVersion> filteredVersions = Collections.emptyList();
+    private boolean hasLegacyVersions;
 
     public GuiBackupManager(GuiScreen parent, String worldFolder,
                             BackupCoordinator coordinator) {
@@ -138,11 +154,25 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         buttonList.add(new GuiButton(COMPACT_SPACE, compactLeft, pagerY, compactWidth, 20,
             ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.compact_space"),
                 Math.max(1, compactWidth - 6), fontRenderer::getStringWidth)));
+        buttonList.add(new GuiButton(MIGRATE_CAS, compactLeft, pagerY, compactWidth, 20,
+            ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.migrate_cas"),
+                Math.max(1, compactWidth - 6), fontRenderer::getStringWidth)));
         int openDesired = fontRenderer.getStringWidth(I18n.format("gui.worldbackup.open_folder")) + 12;
         int openWidth = Math.max(1, Math.min(Math.max(56, openDesired), Math.max(44, width / 4)));
         buttonList.add(new GuiButton(OPEN_FOLDER, Math.max(4, width - openWidth - 8), 6, openWidth, 20,
             ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.open_folder"),
                 Math.max(1, openWidth - 6), fontRenderer::getStringWidth)));
+        int filterLeft = contentLeft();
+        int filterRight = contentRight();
+        int filterPinWidth = Math.max(56, Math.min(92, (filterRight - filterLeft) / 3));
+        int searchWidth = Math.max(1, (filterRight - filterLeft) - filterPinWidth - 4);
+        int filterY = Math.max(28, layout().filterTop);
+        searchField = new GuiTextField(100, fontRenderer, filterLeft, filterY, searchWidth, 18);
+        searchField.setMaxStringLength(80);
+        searchField.setText(searchQuery);
+        buttonList.add(new GuiButton(FILTER_PINNED, filterLeft + searchWidth + 4, filterY - 1,
+            filterPinWidth, 20, ""));
+        Keyboard.enableRepeatEvents(true);
         if (newlyActive) {
             if (returningToSaveMetadata) {
                 returningToSaveMetadata = false;
@@ -223,16 +253,45 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         listState = result;
         repository = result.getRepository();
         catalogIdentityValidated = !result.isSafetyMode();
-        List<String> ids = new ArrayList<>();
+        hasLegacyVersions = false;
         if (result.isSafetyMode()) {
+            filteredVersions = Collections.emptyList();
+            List<String> ids = new ArrayList<>();
             for (Path copy : result.getSafetyCopies()) ids.add(copy.toString());
+            viewState.acceptItems(ids, visibleRows());
         } else {
-            for (BackupVersion version : result.getVersions()) ids.add(version.getId());
+            for (BackupVersion version : result.getVersions()) {
+                if (!version.isCas()) {
+                    hasLegacyVersions = true;
+                    break;
+                }
+            }
+            refreshFilteredVersions();
+        }
+    }
+
+    private void refreshFilteredVersions() {
+        if (listState == null || listState.isSafetyMode()) {
+            filteredVersions = Collections.emptyList();
+            return;
+        }
+        filteredVersions = BackupManagerFilter.filter(listState.getVersions(), searchQuery,
+            pinnedOnly, this::extraSearchText);
+        List<String> ids = new ArrayList<>(filteredVersions.size());
+        for (BackupVersion version : filteredVersions) {
+            ids.add(version.getId());
         }
         viewState.acceptItems(ids, visibleRows());
     }
 
+    private String extraSearchText(BackupVersion version) {
+        return entryDateFormat.format(new Date(version.getCreatedAt())) + " "
+            + I18n.format("worldbackup.trigger." + version.getTrigger().name().toLowerCase(Locale.ROOT)) + " "
+            + I18n.format("worldbackup.mode." + version.getMode().name().toLowerCase(Locale.ROOT));
+    }
+
     @Override public void onGuiClosed() {
+        Keyboard.enableRepeatEvents(false);
         screenActive = false;
         viewState.deactivate();
         stopValidation();
@@ -242,6 +301,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     }
 
     @Override public void updateScreen() {
+        if (searchField != null) searchField.updateCursorCounter();
         if (screenActive) loadController.retryPendingPublication();
         updateButtons();
     }
@@ -299,11 +359,70 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         openFolder.visible = openFolderVisible(width, height);
         openFolder.enabled = openFolder.visible && navigationEnabled;
         GuiButton compactBtn = find(COMPACT_SPACE);
-        int compactAvail = (width / 2 - 49) - contentLeft();
-        compactBtn.visible = !safetyMode && compactAvail >= 44;
-        compactBtn.enabled = compactBtn.visible && compactEnabled(
+        GuiButton migrateBtn = find(MIGRATE_CAS);
+        int compactLeft = contentLeft();
+        int compactAvail = (width / 2 - 49) - compactLeft;
+        boolean showMigrate = migrateCasVisible(safetyMode, hasLegacyVersions,
+            WorldBackupConfig.chunkDeduplicationEnabled, width);
+        boolean canMaintenance = compactEnabled(
             screenActive, loadSessionActive, safetyMode, sessionFailed,
             catalogIdentityValidated, loadController.isLoaded(), coordinator.isBusy());
+        if (showMigrate && compactAvail >= 116) {
+            int half = (compactAvail - 4) / 2;
+            compactBtn.x = compactLeft;
+            compactBtn.width = half;
+            compactBtn.displayString = ProgressDisplayModel.fitText(
+                I18n.format("gui.worldbackup.compact_space"), Math.max(1, half - 6),
+                fontRenderer::getStringWidth);
+            compactBtn.visible = true;
+            compactBtn.enabled = canMaintenance;
+
+            migrateBtn.x = compactLeft + half + 4;
+            migrateBtn.width = half;
+            migrateBtn.displayString = ProgressDisplayModel.fitText(
+                I18n.format("gui.worldbackup.migrate_cas"), Math.max(1, half - 6),
+                fontRenderer::getStringWidth);
+            migrateBtn.visible = true;
+            migrateBtn.enabled = canMaintenance;
+        } else if (showMigrate) {
+            compactBtn.visible = false;
+            compactBtn.enabled = false;
+            int mw = Math.max(1, Math.min(132, compactAvail));
+            migrateBtn.x = compactLeft;
+            migrateBtn.width = mw;
+            migrateBtn.displayString = ProgressDisplayModel.fitText(
+                I18n.format("gui.worldbackup.migrate_cas"), Math.max(1, mw - 6),
+                fontRenderer::getStringWidth);
+            migrateBtn.visible = true;
+            migrateBtn.enabled = canMaintenance;
+        } else {
+            migrateBtn.visible = false;
+            migrateBtn.enabled = false;
+            int cw = Math.max(1, Math.min(132, compactAvail));
+            compactBtn.x = compactLeft;
+            compactBtn.width = cw;
+            compactBtn.displayString = ProgressDisplayModel.fitText(
+                I18n.format("gui.worldbackup.compact_space"), Math.max(1, cw - 6),
+                fontRenderer::getStringWidth);
+            compactBtn.visible = !safetyMode && compactAvail >= 44;
+            compactBtn.enabled = compactBtn.visible && canMaintenance;
+        }
+        boolean showFilter = showFilterBar();
+        if (searchField != null) {
+            BackupManagerViewState.Layout currentLayout = layout();
+            searchField.y = Math.max(28, currentLayout.filterTop);
+            searchField.setVisible(showFilter);
+        }
+        GuiButton filterPinnedBtn = find(FILTER_PINNED);
+        filterPinnedBtn.visible = showFilter;
+        filterPinnedBtn.enabled = showFilter && navigationEnabled;
+        if (showFilter) {
+            filterPinnedBtn.y = Math.max(27, layout().filterTop - 1);
+            filterPinnedBtn.displayString = ProgressDisplayModel.fitText(
+                I18n.format(pinnedOnly ? "gui.worldbackup.filter_pinned_on"
+                    : "gui.worldbackup.filter_pinned_off"),
+                Math.max(1, filterPinnedBtn.width - 6), fontRenderer::getStringWidth);
+        }
         int pages = pageCount();
         find(PREVIOUS).enabled = visibleRows() > 0 && viewState.getPage() > 0;
         find(NEXT).enabled = visibleRows() > 0 && viewState.getPage() + 1 < pages;
@@ -350,6 +469,17 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             openCurrentFolder();
         } else if (button.id == COMPACT_SPACE && !safetyMode) {
             triggerManualCompaction();
+        } else if (button.id == MIGRATE_CAS && !safetyMode && hasLegacyVersions) {
+            keepSessionOnClose = true;
+            resumeOnReturn = true;
+            String title = I18n.format("gui.worldbackup.confirm_migrate_cas.title");
+            String message = I18n.format("gui.worldbackup.confirm_migrate_cas.message",
+                BackupErrorFormatter.sanitizeDisplayText(worldFolder));
+            mc.displayGuiScreen(new GuiYesNo(this, title, message, CONFIRM_MIGRATE_CAS));
+        } else if (button.id == FILTER_PINNED && !safetyMode) {
+            pinnedOnly = !pinnedOnly;
+            viewState.setPage(0);
+            refreshFilteredVersions();
         } else if (button.id == CLEAN_STAGING && safetyMode && listState != null
                 && listState.getStagingCount() > 0) {
             String title = I18n.format("gui.worldbackup.confirm_staging_cleanup.title");
@@ -403,6 +533,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             }, deleteCallback())) {
                 startLoad(false, "worldbackup.message.busy", new Object[0]);
             }
+        } else if (id == CONFIRM_MIGRATE_CAS) {
+            triggerLegacyMigration();
         } else if (id == CONFIRM_STAGING_CLEANUP) {
             final Path game = mc.gameDir.toPath();
             beginMaintenance();
@@ -483,6 +615,43 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                             new Object[] { bytes(result.getReclaimedBytes()) });
                     } else {
                         startLoad(true, "gui.worldbackup.status.compact_clean", new Object[0]);
+                    }
+                }
+
+                @Override public void failed(Throwable failure) {
+                    if (!screenActive) return;
+                    startLoad(true, BackupErrorFormatter.key(failure),
+                        BackupErrorFormatter.arguments(failure));
+                }
+            });
+        if (!accepted) {
+            startLoad(true, "worldbackup.message.busy", new Object[0]);
+        }
+    }
+
+    private void triggerLegacyMigration() {
+        final Path knownRepo = repository;
+        final Path gameDir = mc.gameDir.toPath();
+        beginMaintenance("gui.worldbackup.status.migrating");
+        boolean accepted = coordinator.requestMaintenance(
+            () -> {
+                Path targetRepo = knownRepo != null
+                    ? knownRepo
+                    : resolveSafeWorldRepository(ConfigSnapshot.capture(gameDir).getBackupRoot(), worldFolder);
+                return manager.migrateLegacyToCas(targetRepo, worldFolder,
+                    new BackupCancellation(), ProgressSink.NONE);
+            },
+            new BackupCoordinator.MaintenanceCallback<BackupManagerService.MigrationResult>() {
+                @Override public void succeeded(BackupManagerService.MigrationResult result) {
+                    if (!screenActive) return;
+                    if (result == null || result.getMigratedVersions() == 0) {
+                        startLoad(false, "gui.worldbackup.status.migrate_noop", new Object[0]);
+                    } else if (result.getReclaimedBytes() > 0L) {
+                        startLoad(false, "gui.worldbackup.status.migrate_success",
+                            new Object[] { result.getMigratedVersions(), bytes(result.getReclaimedBytes()) });
+                    } else {
+                        startLoad(false, "gui.worldbackup.status.migrate_success_none_freed",
+                            new Object[] { result.getMigratedVersions() });
                     }
                 }
 
@@ -591,14 +760,81 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         status.status(key, arguments);
     }
 
+    @Override public void handleMouseInput() throws IOException {
+        super.handleMouseInput();
+        int wheel = Mouse.getEventDWheel();
+        if (wheel != 0 && visibleRows() > 0 && pageCount() > 1) {
+            int nextPage = BackupManagerFilter.nextPageFromWheel(
+                viewState.getPage(), wheel, pageCount());
+            if (nextPage != viewState.getPage()) {
+                viewState.setPage(nextPage);
+                viewState.select(-1);
+                updateButtons();
+            }
+        }
+    }
+
     @Override protected void keyTyped(char typedChar, int keyCode) throws IOException {
+        if (searchField != null && searchField.getVisible() && searchField.isFocused()) {
+            if (keyCode == Keyboard.KEY_ESCAPE) {
+                searchField.setFocused(false);
+                return;
+            }
+            if (keyCode == Keyboard.KEY_UP || keyCode == Keyboard.KEY_DOWN) {
+                searchField.setFocused(false);
+                stepSelectionBy(keyCode == Keyboard.KEY_DOWN ? 1 : -1);
+                return;
+            }
+            if (searchField.textboxKeyTyped(typedChar, keyCode)) {
+                searchQuery = searchField.getText();
+                viewState.setPage(0);
+                refreshFilteredVersions();
+                updateButtons();
+                return;
+            }
+        }
+        if (keyCode == Keyboard.KEY_UP) {
+            stepSelectionBy(-1);
+            return;
+        }
+        if (keyCode == Keyboard.KEY_DOWN) {
+            stepSelectionBy(1);
+            return;
+        }
+        if (keyCode == Keyboard.KEY_PRIOR && visibleRows() > 0 && viewState.getPage() > 0) {
+            viewState.setPage(viewState.getPage() - 1);
+            viewState.select(-1);
+            updateButtons();
+            return;
+        }
+        if (keyCode == Keyboard.KEY_NEXT && visibleRows() > 0 && viewState.getPage() + 1 < pageCount()) {
+            viewState.setPage(viewState.getPage() + 1);
+            viewState.select(-1);
+            updateButtons();
+            return;
+        }
         if (managerNavigationEnabled(coordinator.isBusy())) {
             super.keyTyped(typedChar, keyCode);
         }
     }
 
+    private void stepSelectionBy(int delta) {
+        int count = itemCount();
+        int rows = visibleRows();
+        if (count <= 0 || rows <= 0) return;
+        int next = BackupManagerFilter.stepSelection(viewState.getSelection(), delta, count);
+        if (next >= 0) {
+            viewState.setPage(next / rows);
+            viewState.select(next);
+            updateButtons();
+        }
+    }
+
     @Override protected void mouseClicked(int mouseX, int mouseY, int mouseButton)
             throws IOException {
+        if (searchField != null && searchField.getVisible()) {
+            searchField.mouseClicked(mouseX, mouseY, mouseButton);
+        }
         super.mouseClicked(mouseX, mouseY, mouseButton);
         if (mouseButton != 0) return;
         BackupManagerViewState.Layout layout = layout();
@@ -632,18 +868,37 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         if (listState != null && !safetyMode && layout.textVisible(layout.headerTop)) {
             drawCheckCount(layout);
         }
+        if (searchField != null && searchField.getVisible()) {
+            searchField.drawTextBox();
+            if (searchField.getText().isEmpty() && !searchField.isFocused()) {
+                String placeholder = ProgressDisplayModel.fitText(
+                    I18n.format("gui.worldbackup.search_placeholder"),
+                    Math.max(1, searchField.width - 8), fontRenderer::getStringWidth);
+                fontRenderer.drawString(placeholder, searchField.x + 4,
+                    searchField.y + (searchField.height - fontRenderer.FONT_HEIGHT) / 2, 0x808080);
+            }
+        }
         for (int row = 0; row < rows && start + row < itemCount(); row++) {
             int index = start + row;
             int top = layout.rowsTop + row * layout.rowHeight;
             drawRect(contentLeft(), top, contentRight(), top + layout.cardHeight,
                 index == viewState.getSelection() ? 0xAA506080 : 0x88404040);
             if (safetyMode) drawSafety(listState.getSafetyCopies().get(index), top);
-            else drawEntry(listState.getVersions().get(index), top);
+            else drawEntry(filteredVersions.get(index), top);
         }
         if (listState != null && itemCount() == 0 && status.key == null
                 && layout.textVisible(layout.rowsTop + 21)) {
-            drawCenteredString(fontRenderer, I18n.format("gui.worldbackup.status.empty"),
+            String emptyKey = (!safetyMode && !listState.getVersions().isEmpty())
+                ? "gui.worldbackup.status.filter_empty" : "gui.worldbackup.status.empty";
+            drawCenteredString(fontRenderer, I18n.format(emptyKey),
                 width / 2, layout.rowsTop + 21, 0xAAAAAA);
+        }
+        BackupVersion selectedForDiff = selectedVersion();
+        if (selectedForDiff != null && layout.diffTop >= 0 && layout.textVisible(layout.diffTop)) {
+            String diffLine = formatDiffSummary(selectedForDiff);
+            if (diffLine != null) {
+                drawCenteredString(fontRenderer, fit(diffLine), width / 2, layout.diffTop, 0xA8D4FF);
+            }
         }
         if (status.key != null && layout.statusTop >= 0
                 && layout.statusTop + fontRenderer.FONT_HEIGHT <= firstFooterTop() - 3) {
@@ -725,9 +980,45 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             !checked ? 0xFFCC66 : errorKey == null ? 0x66FF66 : 0xFF6666);
     }
 
+    private boolean showFilterBar() {
+        return !safetyMode && listState != null && height >= 220;
+    }
+
+    private String formatDiffSummary(BackupVersion selected) {
+        if (listState == null || selected == null) return null;
+        BackupVersion prev = BackupManagerFilter.predecessorOf(listState.getVersions(), selected);
+        VersionDiffSummary diff = VersionDiffSummary.between(
+            prev == null ? null : prev.getManifest(), selected.getManifest());
+        if (diff.isInitialBaseline()) {
+            return I18n.format("gui.worldbackup.diff.baseline", diff.getAddedCount());
+        }
+        if (diff.getAddedCount() == 0 && diff.getModifiedCount() == 0 && diff.getDeletedCount() == 0) {
+            return I18n.format("gui.worldbackup.diff.unchanged");
+        }
+        List<String> dims = diff.getAffectedDimensions();
+        if (dims.isEmpty()) {
+            return I18n.format("gui.worldbackup.diff.summary",
+                diff.getAddedCount(), diff.getModifiedCount(), diff.getDeletedCount());
+        }
+        StringBuilder dimText = new StringBuilder();
+        for (int i = 0; i < dims.size(); i++) {
+            if (i > 0) dimText.append(", ");
+            String d = dims.get(i);
+            if ("overworld".equals(d)) dimText.append(I18n.format("gui.worldbackup.dim.overworld"));
+            else if ("nether".equals(d)) dimText.append(I18n.format("gui.worldbackup.dim.nether"));
+            else if ("end".equals(d)) dimText.append(I18n.format("gui.worldbackup.dim.end"));
+            else dimText.append(d);
+        }
+        return I18n.format("gui.worldbackup.diff.summary_dims",
+            diff.getAddedCount(), diff.getModifiedCount(), diff.getDeletedCount(), dimText.toString());
+    }
+
     private BackupManagerViewState.Layout layout() {
+        boolean backupMetadata = listState != null && !safetyMode;
+        boolean filterBar = showFilterBar();
+        boolean showDiff = backupMetadata && height >= 220 && selectedVersion() != null;
         return new BackupManagerViewState.Layout(width, height, fontRenderer.FONT_HEIGHT,
-            status.completedKey != null, listState != null && !safetyMode);
+            status.completedKey != null, backupMetadata, filterBar, showDiff);
     }
     private int visibleRows() { return layout().rows; }
     private int firstFooterTop() { return height - 76; }
@@ -748,12 +1039,12 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             Math.max(1, contentRight() - contentLeft() - 16));
     }
     private int itemCount() { return listState == null ? 0
-        : safetyMode ? listState.getSafetyCopies().size() : listState.getVersions().size(); }
+        : safetyMode ? listState.getSafetyCopies().size() : filteredVersions.size(); }
     private int pageCount() { return viewState.pageCount(itemCount(), visibleRows()); }
     private BackupVersion selectedVersion() {
         int selected = viewState.getSelection();
-        return listState != null && !safetyMode && selected >= 0 && selected < listState.getVersions().size()
-            ? listState.getVersions().get(selected) : null;
+        return listState != null && !safetyMode && selected >= 0 && selected < filteredVersions.size()
+            ? filteredVersions.get(selected) : null;
     }
     private boolean hasDiagnostic(BackupVersion entry) {
         return "worldbackup.message.restore_failure".equals(status.completedKey)
@@ -810,6 +1101,12 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         return screenActive && loadSessionActive && !safetyMode && !sessionFailed
             && identityValidated && loaded && !busy;
     }
+    static boolean migrateCasVisible(boolean safetyMode, boolean hasLegacyVersions,
+                                     boolean chunkDedupEnabled, int width) {
+        int compactLeft = Math.max(8, width / 2 - 210);
+        int compactAvail = (width / 2 - 49) - compactLeft;
+        return !safetyMode && hasLegacyVersions && chunkDedupEnabled && compactAvail >= 44;
+    }
     static boolean exportZipVisible(boolean safetyMode, boolean hasDiagnostic, int width) {
         int detailsX = width / 2 + 49;
         return !safetyMode && !hasDiagnostic && (width - detailsX - 8) >= 44;
@@ -827,6 +1124,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 || "gui.worldbackup.status.metadata_saved".equals(key)
                 || "gui.worldbackup.status.staging_cleaned".equals(key)
                 || "gui.worldbackup.status.compact_reclaimed".equals(key)
+                || "gui.worldbackup.status.migrate_success".equals(key)
+                || "gui.worldbackup.status.migrate_success_none_freed".equals(key)
                 || "gui.worldbackup.status.folder_opened".equals(key)) {
             return 0x66FF66;
         }
@@ -835,6 +1134,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 || "gui.worldbackup.status.restoring".equals(key)
                 || "gui.worldbackup.status.saving_metadata".equals(key)
                 || "gui.worldbackup.status.compacting".equals(key)
+                || "gui.worldbackup.status.migrating".equals(key)
+                || "gui.worldbackup.status.migrate_noop".equals(key)
                 || "gui.worldbackup.status.compact_clean".equals(key)
                 || "gui.worldbackup.status.compact_blocked".equals(key)
                 || "gui.worldbackup.status.compact_blocked_generic".equals(key)

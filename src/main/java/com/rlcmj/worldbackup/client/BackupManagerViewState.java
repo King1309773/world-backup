@@ -75,17 +75,35 @@ final class BackupManagerViewState {
 
     /** The same complete-card geometry is used for rendering, paging and clicks. */
     static final class Layout {
-        final int left, right, headerTop, rowsTop, rowsBottom, rowHeight, cardHeight;
+        final int left, right, headerTop, filterTop, rowsTop, rowsBottom, diffTop, rowHeight, cardHeight;
         final int rows, statusTop, fontHeight, panelHeight;
 
         Layout(int width, int height, int fontHeight, boolean banner, boolean backupMetadata) {
+            this(width, height, fontHeight, banner, backupMetadata, false, false);
+        }
+
+        Layout(int width, int height, int fontHeight, boolean banner, boolean backupMetadata,
+               boolean filterBar, boolean diffSummary) {
             this.fontHeight = Math.max(1, fontHeight);
             left = Math.max(8, width / 2 - 210);
             right = Math.min(width - 8, width / 2 + 210);
             statusTop = height - 76 - Math.max(12, this.fontHeight + 3);
             headerTop = 34 + (banner ? this.fontHeight + 4 : 0);
-            rowsTop = headerTop + (backupMetadata ? this.fontHeight + 8 : 0);
-            rowsBottom = statusTop - 7;
+            int afterHeader = headerTop + (backupMetadata ? this.fontHeight + 8 : 0);
+            if (filterBar) {
+                filterTop = afterHeader - 2;
+                rowsTop = filterTop + 22;
+            } else {
+                filterTop = -1;
+                rowsTop = afterHeader;
+            }
+            if (diffSummary) {
+                diffTop = statusTop - this.fontHeight - 4;
+                rowsBottom = diffTop - 4;
+            } else {
+                diffTop = -1;
+                rowsBottom = statusTop - 7;
+            }
             cardHeight = 3 * (this.fontHeight + 3) + 3;
             rowHeight = cardHeight + 4;
             rows = Math.max(0, (rowsBottom - rowsTop + 4) / rowHeight);

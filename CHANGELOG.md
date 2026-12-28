@@ -1,5 +1,14 @@
 # 更新日志
 
+## 1.9.0（2026-12-28）
+
+- **备份管理界面全面升级（搜索/锁定筛选、版本变动摘要与滚轮/键盘导航）**：备份管理界面新增关键词搜索框（匹配标签、版本 ID、触发类型、模式与格式化时间）与「仅锁定」筛选切换；选中任意恢复点时零额外磁盘 I/O 展示较上一历史版本的改动摘要（新增/修改/删除文件数及受影响维度：主世界、下界、末地与模组 `DIM*`）；新增鼠标滚轮翻页与 `Up`/`Down`/`PageUp`/`PageDown` 键盘行选择与翻页。
+- **免快捷键游戏内入口（`Esc` 暂停菜单快捷按钮 + `/worldbackup` 客户端命令）**：`Esc` 暂停界面右下角新增「立即备份」与「里程碑」快捷按钮（`showPauseMenuActions = true`，窄窗口自动隐藏并自动避让左下角状态栏）；新增客户端命令 `/worldbackup now`、`/worldbackup milestone [标签...]`、`/worldbackup status`（别名 `/wb`）及 Tab 补全。
+- **整合包路径排除规则（`excludedPaths`）**：新增可配置的相对路径 glob 排除列表（支持 `*`、`**`、`?`、`dir/`），同时接入世界暂停暂存阶段（`WorldSnapshotController.NioSnapshotStager`）与扫描阶段（`SnapshotScanner`），既缩小归档体积也缩短主线程暂存时间；硬保护 `level.dat` 永不被排除，对越界路径或非法语法立即报错拒绝。
+- **旧版 ZIP → 格式 3 Packfile CAS 一键无损迁移（`LegacyToCasMigrator`）**：当存档仓库存在旧版格式 1/2 `.zip` 且启用块级去重时，备份管理界面显示「迁移 CAS」入口（经二次确认并走单飞维护任务执行）：预先完整校验所有可见旧版恢复链，按时间顺序将全量与多步增量链无损打包进 `.wbpk` + `.wbsnap.gz`（保留原 ID、时间、触发类型、标签、锁定与完整清单，并补算 `semanticHash`），全部新配方校验通过后原子替换 `index.json`、丢弃多余隐藏增量父链并清理旧 `.zip`；任何校验或磁盘空间异常均在修改索引前安全回滚、零数据损失。
+- **挂机暂停定时备份 & 切维度冷却备份**：新增 `pauseScheduledWhenAfkMinutes`（默认 `0` 关闭，范围 `0～1440`），玩家长时间静止且无视角转动/交互时自动暂停定时备份倒计时并在暂停状态栏标注“挂机暂停”；新增 `dimensionChangeBackupEnabled`（默认 `false`）与 `dimensionChangeCooldownMinutes`（默认 `10`），切换维度时以全新 `DIMENSION_CHANGE` 触发类型在冷却外自动备份（初始进入世界绝不误触发）。
+- **`v1.8.0` 遗留 9 项审查细节清零**：`BackupRepository.enforceQuota` 升级为 `O(V+|B|)` 增量 CAS 块引用计数模拟；`WorldZipExporter` 统一复用 `ConfigSnapshot.EXPORTS_DIR_NAME`、校验仓库身份后再建导出目录、使用短临时前缀避免超长中文世界名溢出、校验跳过 `session.lock` 并加固回读 `toRealPath()`/重解析点检查；修复 `GuiExportZip` 忙态旧进度残留与打开目录报错颜色、`GuiMilestonePrompt` 隐藏态 `Ctrl+V` 门控，并补齐 GFS 边界重叠、跨年 ISO 周与退出触发 CAS 配额清扫单测。
+
 ## 1.8.0（2026-12-25）
 
 - **零临时目录流式独立存档包导出（`WorldZipExporter` + `GuiExportZip`）**：备份管理界面翻页栏右侧新增「导出存档包」，可将任意已通过检查的恢复点（无论底层为格式 3 Packfile CAS 还是格式 1/2 全量/多步增量/覆写 ZIP 链）直接流式重建为标准 `.zip` 存档包，输出至独立保留目录 `<游戏目录>/worldbackup-exports/<世界文件夹>-<时间戳>-<短ID>.zip`（重名自动追加 `-2`、`-3` 绝不覆盖，内部以 `<世界文件夹>/` 为根前缀并剔除 `session.lock`，解压到任意 Minecraft `saves/` 目录即可直接游玩）。`<= 16 MiB` 的 `.mca` 区域在内存重建，超大 `.mca` 使用带空间预检的单文件临时流式重建；写出后逐条目回读校验 CRC-32、尺寸与 SHA-256，支持中途取消、发布取消竞态回滚及完成后一键打开导出目录。

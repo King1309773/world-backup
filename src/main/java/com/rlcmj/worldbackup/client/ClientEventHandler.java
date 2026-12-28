@@ -30,6 +30,10 @@ import java.util.WeakHashMap;
 
 public final class ClientEventHandler {
     private static final int MANAGE_BACKUPS = 0x5742;
+    private static final int PAUSE_BACKUP_NOW = 0x5743;
+    private static final int PAUSE_MILESTONE = 0x5744;
+    private static final int PAUSE_ACTION_WIDTH = 68;
+    private static final int PAUSE_ACTION_GAP = 4;
     private static final long WORLD_LOAD_DELAY_NANOS = TimeUnit.SECONDS.toNanos(10L);
     private final BackupCoordinator coordinator;
     private final KeyBinding manualBackup = new KeyBinding("key.worldbackup.manual",
@@ -43,6 +47,7 @@ public final class ClientEventHandler {
         new DimensionChangeBackupPolicy();
     private final TickRequester automaticBackupRequester;
     private final Map<GuiWorldSelection, GuiButton> managerButtons = new WeakHashMap<>();
+    private final Map<GuiIngameMenu, GuiButton[]> pauseActionButtons = new WeakHashMap<>();
 
     public ClientEventHandler(BackupCoordinator coordinator) {
         this.coordinator = coordinator;
@@ -213,11 +218,82 @@ public final class ClientEventHandler {
             12, 0xFFCC66);
     }
 
+    static boolean pauseActionsFit(int width, int height) {
+        return width >= 360 && height >= 180;
+    }
+
     @SubscribeEvent
-    public void onPauseMenuDraw(GuiScreenEvent.DrawScreenEvent.Post event) {
+    public void onPauseMenuInit(GuiScreenEvent.InitGuiEvent.Post event) {
         if (!(event.getGui() instanceof GuiIngameMenu)
                 || !WorldBackupConfig.enabled
-                || !WorldBackupConfig.showPauseMenuStatus) return;
+                || !WorldBackupConfig.showPauseMenuActions) return;
+        Minecraft minecraft = Minecraft.getMinecraft();
+        if (minecraft.getIntegratedServer() == null || minecraft.world == null) return;
+        GuiIngameMenu screen = (GuiIngameMenu) event.getGui();
+        if (!pauseActionsFit(screen.width, screen.height)) return;
+        int totalWidth = 2 * PAUSE_ACTION_WIDTH + PAUSE_ACTION_GAP;
+        int leftX = screen.width - totalWidth - 8;
+        int y = screen.height - 26;
+        String nowText = ProgressDisplayModel.fitText(
+            I18n.format("gui.worldbackup.pause_action.now"),
+            PAUSE_ACTION_WIDTH - 6, minecraft.fontRenderer::getStringWidth);
+        String milestoneText = ProgressDisplayModel.fitText(
+            I18n.format("gui.worldbackup.pause_action.milestone"),
+            PAUSE_ACTION_WIDTH - 6, minecraft.fontRenderer::getStringWidth);
+        GuiButton nowBtn = new GuiButton(PAUSE_BACKUP_NOW, leftX, y,
+            PAUSE_ACTION_WIDTH, 20, nowText);
+        GuiButton milestoneBtn = new GuiButton(PAUSE_MILESTONE,
+            leftX + PAUSE_ACTION_WIDTH + PAUSE_ACTION_GAP, y,
+            PAUSE_ACTION_WIDTH, 20, milestoneText);
+        boolean canTrigger = WorldBackupConfig.enabled && !coordinator.isBusy();
+        nowBtn.enabled = canTrigger;
+        milestoneBtn.enabled = canTrigger;
+        event.getButtonList().add(nowBtn);
+        event.getButtonList().add(milestoneBtn);
+        pauseActionButtons.put(screen, new GuiButton[] { nowBtn, milestoneBtn });
+    }
+
+    @SubscribeEvent
+    public void onPauseMenuAction(GuiScreenEvent.ActionPerformedEvent.Post event) {
+        if (!(event.getGui() instanceof GuiIngameMenu)) return;
+        int id = event.getButton().id;
+        if (id != PAUSE_BACKUP_NOW && id != PAUSE_MILESTONE) return;
+        Minecraft minecraft = Minecraft.getMinecraft();
+        IntegratedServer server = minecraft.getIntegratedServer();
+        if (server == null || minecraft.world == null) return;
+        if (!WorldBackupConfig.enabled) {
+            ClientMessages.send("worldbackup.message.disabled");
+            return;
+        }
+        if (coordinator.isBusy()) {
+            ClientMessages.send("worldbackup.message.busy");
+            return;
+        }
+        if (id == PAUSE_BACKUP_NOW) {
+            minecraft.displayGuiScreen(null);
+            coordinator.request(server, BackupTrigger.MANUAL);
+        } else {
+            minecraft.displayGuiScreen(new GuiMilestonePrompt(server, coordinator));
+        }
+    }
+
+    @SubscribeEvent
+    public void onPauseMenuDraw(GuiScreenEvent.DrawScreenEvent.Post event) {
+        if (!(event.getGui() instanceof GuiIngameMenu)) return;
+        GuiIngameMenu menu = (GuiIngameMenu) event.getGui();
+        GuiButton[] quickButtons = pauseActionButtons.get(menu);
+        boolean actionsShown = false;
+        if (quickButtons != null) {
+            boolean show = WorldBackupConfig.enabled && WorldBackupConfig.showPauseMenuActions
+                && pauseActionsFit(menu.width, menu.height);
+            boolean enabled = show && !coordinator.isBusy();
+            for (GuiButton btn : quickButtons) {
+                btn.visible = show;
+                btn.enabled = enabled;
+            }
+            actionsShown = show;
+        }
+        if (!WorldBackupConfig.enabled || !WorldBackupConfig.showPauseMenuStatus) return;
         Minecraft minecraft = Minecraft.getMinecraft();
         IntegratedServer server = minecraft.getIntegratedServer();
         if (server == null || minecraft.world == null || minecraft.fontRenderer == null) return;
@@ -227,11 +303,11 @@ public final class ClientEventHandler {
         ProgressSnapshot lastSnapshot = coordinator.getBackupProgress(server);
         String line = PauseMenuStatusFormatter.format(scheduled, remaining, afkPaused, lastSnapshot,
             System.nanoTime(), (key, arguments) -> I18n.format(key, arguments));
-        GuiScreen screen = event.getGui();
-        String fitted = ProgressDisplayModel.fitText(line, Math.max(0, screen.width - 16),
+        int rightReserve = actionsShown ? (2 * PAUSE_ACTION_WIDTH + PAUSE_ACTION_GAP + 20) : 16;
+        String fitted = ProgressDisplayModel.fitText(line, Math.max(0, menu.width - rightReserve),
             minecraft.fontRenderer::getStringWidth);
         if (!fitted.isEmpty()) {
-            int y = Math.max(2, screen.height - minecraft.fontRenderer.FONT_HEIGHT - 6);
+            int y = Math.max(2, menu.height - minecraft.fontRenderer.FONT_HEIGHT - 6);
             minecraft.fontRenderer.drawStringWithShadow(fitted, 8.0f, (float) y, 0xFFB8C2CC);
         }
     }
