@@ -4,5 +4,6 @@ public enum BackupTrigger {
     SCHEDULED,
     EXIT,
     MANUAL,
-    WORLD_LOAD
+    WORLD_LOAD,
+    DIMENSION_CHANGE
 }

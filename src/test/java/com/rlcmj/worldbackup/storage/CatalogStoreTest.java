@@ -50,7 +50,8 @@ public class CatalogStoreTest {
             BackupTrigger.SCHEDULED,
             BackupTrigger.EXIT,
             BackupTrigger.MANUAL,
-            BackupTrigger.WORLD_LOAD
+            BackupTrigger.WORLD_LOAD,
+            BackupTrigger.DIMENSION_CHANGE
         }, BackupTrigger.values());
     }
 

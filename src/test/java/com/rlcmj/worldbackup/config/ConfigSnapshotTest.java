@@ -74,6 +74,10 @@ public class ConfigSnapshotTest {
         WorldBackupConfig.backupProgressOffsetY = 0;
         WorldBackupConfig.chatNoticeMode = BackupChatNoticeMode.HUD_SMART;
         WorldBackupConfig.showPauseMenuStatus = true;
+        WorldBackupConfig.showPauseMenuActions = true;
+        WorldBackupConfig.pauseScheduledWhenAfkMinutes = 0;
+        WorldBackupConfig.dimensionChangeBackupEnabled = false;
+        WorldBackupConfig.dimensionChangeCooldownMinutes = 10;
         WorldBackupConfig.backgroundIoLimitMiBPerSecond = 0;
         WorldBackupConfig.intervalMinutes = 20;
         WorldBackupConfig.maxVersions = 10;

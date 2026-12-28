@@ -64,6 +64,20 @@ public final class WorldBackupConfig {
     @Config.LangKey("worldbackup.config.show_pause_menu_status")
     public static boolean showPauseMenuStatus = true;
 
+    @Config.LangKey("worldbackup.config.show_pause_menu_actions")
+    public static boolean showPauseMenuActions = true;
+
+    @Config.RangeInt(min = 0, max = 1440)
+    @Config.LangKey("worldbackup.config.pause_scheduled_when_afk_minutes")
+    public static int pauseScheduledWhenAfkMinutes = 0;
+
+    @Config.LangKey("worldbackup.config.dimension_change_backup_enabled")
+    public static boolean dimensionChangeBackupEnabled = false;
+
+    @Config.RangeInt(min = 1, max = 1440)
+    @Config.LangKey("worldbackup.config.dimension_change_cooldown_minutes")
+    public static int dimensionChangeCooldownMinutes = 10;
+
     @Config.RangeInt(min = 1)
     @Config.LangKey("worldbackup.config.interval_minutes")
     public static int intervalMinutes = 20;

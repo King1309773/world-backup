@@ -1,7 +1,9 @@
 package com.rlcmj.worldbackup.client;
 
 import com.rlcmj.worldbackup.config.WorldBackupConfig;
+import com.rlcmj.worldbackup.core.AfkActivityTracker;
 import com.rlcmj.worldbackup.core.BackupTrigger;
+import com.rlcmj.worldbackup.core.DimensionChangeBackupPolicy;
 import com.rlcmj.worldbackup.progress.ProgressSnapshot;
 import com.rlcmj.worldbackup.runtime.BackupCoordinator;
 import net.minecraft.client.Minecraft;
@@ -36,6 +38,9 @@ public final class ClientEventHandler {
         Keyboard.KEY_NONE, "key.categories.worldbackup");
     private final AutomaticBackupTickPolicy automaticBackupPolicy =
         new AutomaticBackupTickPolicy();
+    private final AfkActivityTracker afkTracker = new AfkActivityTracker();
+    private final DimensionChangeBackupPolicy dimensionChangePolicy =
+        new DimensionChangeBackupPolicy();
     private final TickRequester automaticBackupRequester;
     private final Map<GuiWorldSelection, GuiButton> managerButtons = new WeakHashMap<>();
 
@@ -119,6 +124,30 @@ public final class ClientEventHandler {
                 minecraft.displayGuiScreen(new GuiMilestonePrompt(server, coordinator));
             }
         }
+        long now = System.nanoTime();
+        boolean afkPaused = false;
+        if (loaded && minecraft.player != null) {
+            long afkThreshold = TimeUnit.MINUTES.toNanos(
+                Math.max(0, WorldBackupConfig.pauseScheduledWhenAfkMinutes));
+            boolean interacting = minecraft.player.isSwingInProgress
+                || minecraft.player.isHandActive()
+                || (minecraft.currentScreen != null && !minecraft.isGamePaused());
+            afkPaused = afkTracker.update(server, true, minecraft.isGamePaused(),
+                minecraft.player.posX, minecraft.player.posY, minecraft.player.posZ,
+                minecraft.player.rotationYaw, minecraft.player.rotationPitch,
+                interacting, afkThreshold, now);
+            boolean dimEnabled = WorldBackupConfig.enabled
+                && WorldBackupConfig.dimensionChangeBackupEnabled;
+            long dimCooldown = TimeUnit.MINUTES.toNanos(
+                Math.max(1, WorldBackupConfig.dimensionChangeCooldownMinutes));
+            if (dimensionChangePolicy.pollShouldBackup(server, dimEnabled,
+                    minecraft.player.dimension, dimCooldown, now, coordinator.isBusy())) {
+                coordinator.requestSilently(server, BackupTrigger.DIMENSION_CHANGE);
+            }
+        } else {
+            afkTracker.reset();
+            dimensionChangePolicy.reset();
+        }
         boolean worldLoad = loaded && WorldBackupConfig.enabled
             && WorldBackupConfig.worldLoadEnabled;
         boolean scheduled = loaded && WorldBackupConfig.enabled
@@ -126,7 +155,15 @@ public final class ClientEventHandler {
         long interval = TimeUnit.MINUTES.toNanos(
             Math.max(1, WorldBackupConfig.intervalMinutes));
         automaticBackupPolicy.tick(server, worldLoad, scheduled, interval,
-            System.nanoTime(), minecraft.isGamePaused(), automaticBackupRequester);
+            now, minecraft.isGamePaused() || afkPaused, automaticBackupRequester);
+    }
+
+    long remainingScheduledNanos(Object server, boolean scheduledEnabled) {
+        return automaticBackupPolicy.remainingScheduledNanos(server, scheduledEnabled);
+    }
+
+    boolean isAfkPaused(Object server) {
+        return afkTracker.isAfk(server);
     }
 
     @SubscribeEvent
@@ -186,8 +223,9 @@ public final class ClientEventHandler {
         if (server == null || minecraft.world == null || minecraft.fontRenderer == null) return;
         boolean scheduled = WorldBackupConfig.scheduledEnabled;
         long remaining = automaticBackupPolicy.remainingScheduledNanos(server, scheduled);
+        boolean afkPaused = afkTracker.isAfk(server);
         ProgressSnapshot lastSnapshot = coordinator.getBackupProgress(server);
-        String line = PauseMenuStatusFormatter.format(scheduled, remaining, lastSnapshot,
+        String line = PauseMenuStatusFormatter.format(scheduled, remaining, afkPaused, lastSnapshot,
             System.nanoTime(), (key, arguments) -> I18n.format(key, arguments));
         GuiScreen screen = event.getGui();
         String fitted = ProgressDisplayModel.fitText(line, Math.max(0, screen.width - 16),

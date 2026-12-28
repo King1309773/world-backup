@@ -83,6 +83,14 @@ public class PauseMenuStatusFormatterTest {
         String twoHoursEn = PauseMenuStatusFormatter.format(false, -1L,
             failed.snapshot(), clock.get() + TimeUnit.HOURS.toNanos(2), en);
         assertEquals("World Backup · Scheduled off · Last: 2 h ago (Failed)", twoHoursEn);
+
+        // AFK-paused scheduled countdown variant
+        String afkZh = PauseMenuStatusFormatter.format(true, TimeUnit.MINUTES.toNanos(12), true,
+            null, 0L, zh);
+        assertEquals("世界备份 · 下次定时 12:00（挂机暂停） · 本次会话尚未备份", afkZh);
+        String afkEn = PauseMenuStatusFormatter.format(true, TimeUnit.MINUTES.toNanos(12), true,
+            null, 0L, en);
+        assertEquals("World Backup · Next 12:00 (AFK paused) · No backup this session", afkEn);
     }
 
     private static ProgressDisplayModel.Translator translator(String langName) throws Exception {

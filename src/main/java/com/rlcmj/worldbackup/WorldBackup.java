@@ -2,9 +2,11 @@ package com.rlcmj.worldbackup;
 
 import com.rlcmj.worldbackup.client.ClientEventHandler;
 import com.rlcmj.worldbackup.client.ClientMessages;
+import com.rlcmj.worldbackup.client.WorldBackupCommand;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.runtime.BackupCoordinator;
 import net.minecraft.client.Minecraft;
+import net.minecraftforge.client.ClientCommandHandler;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.config.Config;
 import net.minecraftforge.common.config.ConfigManager;
@@ -59,7 +61,10 @@ public final class WorldBackup {
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
         MinecraftForge.EVENT_BUS.register(this);
-        MinecraftForge.EVENT_BUS.register(new ClientEventHandler(backupCoordinator));
+        ClientEventHandler clientHandler = new ClientEventHandler(backupCoordinator);
+        MinecraftForge.EVENT_BUS.register(clientHandler);
+        ClientCommandHandler.instance.registerCommand(
+            new WorldBackupCommand(backupCoordinator, clientHandler));
     }
 
     @Mod.EventHandler

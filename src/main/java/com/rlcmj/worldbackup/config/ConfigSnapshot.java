@@ -36,6 +36,10 @@ public final class ConfigSnapshot {
     private final int backupProgressOffsetY;
     private final BackupChatNoticeMode chatNoticeMode;
     private final boolean showPauseMenuStatus;
+    private final boolean showPauseMenuActions;
+    private final int pauseScheduledWhenAfkMinutes;
+    private final boolean dimensionChangeBackupEnabled;
+    private final int dimensionChangeCooldownMinutes;
     private final int intervalMinutes;
     private final int maxVersions;
     private final int dailyRetentionCount;
@@ -56,6 +60,8 @@ public final class ConfigSnapshot {
             boolean showBackupProgress, BackupProgressPosition backupProgressPosition,
             BackupProgressStyle backupProgressStyle, int backupProgressOffsetX, int backupProgressOffsetY,
             BackupChatNoticeMode chatNoticeMode, boolean showPauseMenuStatus,
+            boolean showPauseMenuActions, int pauseScheduledWhenAfkMinutes,
+            boolean dimensionChangeBackupEnabled, int dimensionChangeCooldownMinutes,
             int intervalMinutes, int maxVersions, int dailyRetentionCount,
             int weeklyRetentionCount, int maxRepositorySizeMiB, int incrementsPerBase,
             Path backupRoot, Path exportsRoot, PathExclusionMatcher pathExclusion) {
@@ -79,6 +85,10 @@ public final class ConfigSnapshot {
         this.backupProgressOffsetY = clampDisplayOffset(backupProgressOffsetY);
         this.chatNoticeMode = chatNoticeMode == null ? BackupChatNoticeMode.HUD_SMART : chatNoticeMode;
         this.showPauseMenuStatus = showPauseMenuStatus;
+        this.showPauseMenuActions = showPauseMenuActions;
+        this.pauseScheduledWhenAfkMinutes = pauseScheduledWhenAfkMinutes;
+        this.dimensionChangeBackupEnabled = dimensionChangeBackupEnabled;
+        this.dimensionChangeCooldownMinutes = dimensionChangeCooldownMinutes;
         this.intervalMinutes = intervalMinutes;
         this.maxVersions = maxVersions;
         this.dailyRetentionCount = dailyRetentionCount;
@@ -170,6 +180,10 @@ public final class ConfigSnapshot {
             WorldBackupConfig.backupProgressOffsetY,
             WorldBackupConfig.chatNoticeMode,
             WorldBackupConfig.showPauseMenuStatus,
+            WorldBackupConfig.showPauseMenuActions,
+            Math.max(0, Math.min(1440, WorldBackupConfig.pauseScheduledWhenAfkMinutes)),
+            WorldBackupConfig.dimensionChangeBackupEnabled,
+            Math.max(1, Math.min(1440, WorldBackupConfig.dimensionChangeCooldownMinutes)),
             Math.max(1, WorldBackupConfig.intervalMinutes),
             Math.max(1, WorldBackupConfig.maxVersions),
             Math.max(0, Math.min(365, WorldBackupConfig.dailyRetentionCount)),
@@ -265,6 +279,10 @@ public final class ConfigSnapshot {
     public int getBackupProgressOffsetY() { return backupProgressOffsetY; }
     public BackupChatNoticeMode getChatNoticeMode() { return chatNoticeMode; }
     public boolean isShowPauseMenuStatus() { return showPauseMenuStatus; }
+    public boolean isShowPauseMenuActions() { return showPauseMenuActions; }
+    public int getPauseScheduledWhenAfkMinutes() { return pauseScheduledWhenAfkMinutes; }
+    public boolean isDimensionChangeBackupEnabled() { return dimensionChangeBackupEnabled; }
+    public int getDimensionChangeCooldownMinutes() { return dimensionChangeCooldownMinutes; }
 
     public static int clampDisplayOffset(int offset) { return Math.max(-10000, Math.min(10000, offset)); }
 
