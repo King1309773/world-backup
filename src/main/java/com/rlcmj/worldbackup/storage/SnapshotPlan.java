@@ -30,6 +30,7 @@ public final class SnapshotPlan {
     final PackStore.PackIndex healthyPackIndex;
     final RetentionPolicy retentionPolicy;
     final BackupMetadataRequest metadataRequest;
+    final PathExclusionMatcher pathExclusion;
 
     SnapshotPlan(Path sourceWorld, Path repository, String worldId, String displayName,
                  BackupMode mode, int maxVersions, int incrementsPerBase,
@@ -96,6 +97,7 @@ public final class SnapshotPlan {
             ? retentionPolicy : RetentionPolicy.recentOnly(maxVersions);
         this.metadataRequest = metadataRequest != null
             ? metadataRequest : BackupMetadataRequest.none();
+        this.pathExclusion = config != null ? config.getPathExclusion() : PathExclusionMatcher.NONE;
     }
 
     public boolean isSparse() { return sparse; }
@@ -107,4 +109,5 @@ public final class SnapshotPlan {
     }
     public String getParentId() { return parent == null ? null : parent.getId(); }
     public Object getWorldIdentity() { return worldKey; }
+    public PathExclusionMatcher getPathExclusion() { return pathExclusion; }
 }

@@ -17,6 +17,7 @@ import com.rlcmj.worldbackup.core.DiskSpaceCheck;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.core.FileFingerprint;
+import com.rlcmj.worldbackup.core.PathExclusionMatcher;
 import com.rlcmj.worldbackup.core.PortablePaths;
 import com.rlcmj.worldbackup.core.RetentionPolicy;
 import com.rlcmj.worldbackup.core.SnapshotManifest;
@@ -373,7 +374,8 @@ public final class BackupRepository {
             try {
                 requirePayloadPaths(staged, input.getStagedPaths(), cancellation);
                 // Always hash every detached candidate. An old fingerprint is never used here.
-                SnapshotManifest candidates = scanner.scan(staged, null, null, cancellation, progress, backgroundIo);
+                SnapshotManifest candidates = scanner.scan(staged, null, plan.getPathExclusion(),
+                    cancellation, progress, backgroundIo);
                 requirePayloadPaths(staged, input.getStagedPaths(), cancellation);
                 if (!candidates.getFiles().keySet().equals(input.getStagedPaths())) {
                     throw SnapshotChain.invalid("Payload differs from staged inventory");
@@ -582,10 +584,25 @@ public final class BackupRepository {
             BackupCancellation cancellation, CompressionProfile profile,
             boolean useCas, boolean skipUnchanged, BackupMetadataRequest metadataRequest,
             ProgressSink progress, BackgroundIoLimiter backgroundIo) throws BackupException {
+        return createBackup(worldRoot, repoRoot, worldId, displayName, mode, trigger,
+            retentionPolicy, incrementsPerBase, startedAtMillis, cancellation, profile,
+            useCas, skipUnchanged, metadataRequest, PathExclusionMatcher.NONE,
+            progress, backgroundIo);
+    }
+
+    public synchronized BackupResult createBackup(Path worldRoot, Path repoRoot,
+            String worldId, String displayName, BackupMode mode, BackupTrigger trigger,
+            RetentionPolicy retentionPolicy, int incrementsPerBase, long startedAtMillis,
+            BackupCancellation cancellation, CompressionProfile profile,
+            boolean useCas, boolean skipUnchanged, BackupMetadataRequest metadataRequest,
+            PathExclusionMatcher pathExclusion, ProgressSink progress,
+            BackgroundIoLimiter backgroundIo) throws BackupException {
         Objects.requireNonNull(retentionPolicy, "retentionPolicy");
         Objects.requireNonNull(backgroundIo, "backgroundIo");
         BackupMetadataRequest effectiveMetadata = metadataRequest == null
             ? BackupMetadataRequest.none() : metadataRequest;
+        PathExclusionMatcher effectiveExclusion = pathExclusion == null
+            ? PathExclusionMatcher.NONE : pathExclusion;
         BackupMode effectiveMode = resolveEffectiveMode(Objects.requireNonNull(mode, "mode"),
             effectiveMetadata);
         if (trigger == BackupTrigger.EXIT) backgroundIo = BackgroundIoLimiter.unlimited();
@@ -598,7 +615,7 @@ public final class BackupRepository {
                     cancellation, Objects.requireNonNull(profile, "profile"),
                     useCas && effectiveMode == BackupMode.INCREMENTAL,
                     !effectiveMetadata.isPinned() && skipUnchanged,
-                    effectiveMetadata, ProgressSink.safe(progress), backgroundIo);
+                    effectiveMetadata, effectiveExclusion, ProgressSink.safe(progress), backgroundIo);
             } finally {
                 repoLock.unlock();
             }
@@ -615,6 +632,7 @@ public final class BackupRepository {
                                              CompressionProfile profile,
                                              boolean useCas, boolean skipUnchanged,
                                              BackupMetadataRequest metadataRequest,
+                                             PathExclusionMatcher pathExclusion,
                                              ProgressSink progress,
                                              BackgroundIoLimiter backgroundIo)
             throws BackupException {
@@ -635,7 +653,7 @@ public final class BackupRepository {
                 ? latest.getManifest() : null;
             SnapshotManifest snapshot;
             try {
-                snapshot = scanner.scan(world, previousManifest, null, cancellation, progress, backgroundIo);
+                snapshot = scanner.scan(world, previousManifest, pathExclusion, cancellation, progress, backgroundIo);
             } catch (InterruptedIOException failure) {
                 throw new BackupException("worldbackup.error.cancelled", failure);
             }
@@ -648,7 +666,7 @@ public final class BackupRepository {
             ? findParent(repository, current, incrementsPerBase, cancellation, backgroundIo) : ParentState.none();
         SnapshotManifest snapshot;
         try {
-            snapshot = scanner.scan(world, parent.manifest, null, cancellation, progress, backgroundIo);
+            snapshot = scanner.scan(world, parent.manifest, pathExclusion, cancellation, progress, backgroundIo);
         } catch (InterruptedIOException failure) {
             throw new BackupException("worldbackup.error.cancelled", failure);
         }

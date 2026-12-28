@@ -4,6 +4,7 @@ import com.rlcmj.worldbackup.core.BackupMode;
 import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.CompressionProfile;
+import com.rlcmj.worldbackup.core.PathExclusionMatcher;
 import com.rlcmj.worldbackup.core.PathRelations;
 import com.rlcmj.worldbackup.core.RetentionPolicy;
 
@@ -43,6 +44,7 @@ public final class ConfigSnapshot {
     private final int incrementsPerBase;
     private final Path backupRoot;
     private final Path exportsRoot;
+    private final PathExclusionMatcher pathExclusion;
 
     private ConfigSnapshot(boolean enabled, boolean scheduledEnabled,
             boolean worldLoadEnabled, boolean exitEnabled, BackupMode mode,
@@ -56,7 +58,7 @@ public final class ConfigSnapshot {
             BackupChatNoticeMode chatNoticeMode, boolean showPauseMenuStatus,
             int intervalMinutes, int maxVersions, int dailyRetentionCount,
             int weeklyRetentionCount, int maxRepositorySizeMiB, int incrementsPerBase,
-            Path backupRoot, Path exportsRoot) {
+            Path backupRoot, Path exportsRoot, PathExclusionMatcher pathExclusion) {
         this.enabled = enabled;
         this.scheduledEnabled = scheduledEnabled;
         this.worldLoadEnabled = worldLoadEnabled;
@@ -85,6 +87,7 @@ public final class ConfigSnapshot {
         this.incrementsPerBase = incrementsPerBase;
         this.backupRoot = Objects.requireNonNull(backupRoot, "backupRoot");
         this.exportsRoot = Objects.requireNonNull(exportsRoot, "exportsRoot");
+        this.pathExclusion = pathExclusion == null ? PathExclusionMatcher.NONE : pathExclusion;
     }
 
     public static ConfigSnapshot capture(Path gameDir) throws BackupException {
@@ -145,6 +148,9 @@ public final class ConfigSnapshot {
             }
         }
 
+        PathExclusionMatcher pathExclusion = PathExclusionMatcher.compile(
+            WorldBackupConfig.excludedPaths);
+
         return new ConfigSnapshot(
             WorldBackupConfig.enabled,
             WorldBackupConfig.scheduledEnabled,
@@ -171,7 +177,8 @@ public final class ConfigSnapshot {
             Math.max(0, Math.min(1048576, WorldBackupConfig.maxRepositorySizeMiB)),
             Math.max(1, WorldBackupConfig.incrementsPerBase),
             backupRoot,
-            normalizedGameDir.resolve(EXPORTS_DIR_NAME).normalize());
+            normalizedGameDir.resolve(EXPORTS_DIR_NAME).normalize(),
+            pathExclusion);
     }
 
     public void validate(Path activeWorldRoot) {
@@ -294,5 +301,9 @@ public final class ConfigSnapshot {
 
     public Path getExportsRoot() {
         return exportsRoot;
+    }
+
+    public PathExclusionMatcher getPathExclusion() {
+        return pathExclusion;
     }
 }

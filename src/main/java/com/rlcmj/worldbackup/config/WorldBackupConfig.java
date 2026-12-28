@@ -91,5 +91,8 @@ public final class WorldBackupConfig {
     @Config.LangKey("worldbackup.config.backup_path")
     public static String backupPath = "backups";
 
+    @Config.LangKey("worldbackup.config.excluded_paths")
+    public static String[] excludedPaths = new String[0];
+
     private WorldBackupConfig() { }
 }

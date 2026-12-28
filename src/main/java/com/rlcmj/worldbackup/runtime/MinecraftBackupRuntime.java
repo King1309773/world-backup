@@ -130,14 +130,16 @@ final class MinecraftBackupRuntime implements BackupCoordinator.Runtime {
         }
         if (plan == null) {
             return snapshots.stage(prepared, cancellation,
-                Collections.singleton(context.repository), null, progress);
+                Collections.singleton(context.repository), null, progress,
+                context.config.getPathExclusion());
         }
         if (plan.getConfig() != context.config
                 || !plan.getRepository().equals(context.repository)) {
             throw new IllegalStateException("Snapshot plan differs from captured context");
         }
         return snapshots.stage(prepared, cancellation,
-            Collections.singleton(context.repository), plan, progress);
+            Collections.singleton(context.repository), plan, progress,
+            context.config.getPathExclusion());
     }
 
     @Override public void releasePrepared(Object prepared) throws Exception {

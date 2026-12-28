@@ -82,6 +82,7 @@ public class ConfigSnapshotTest {
         WorldBackupConfig.maxRepositorySizeMiB = 0;
         WorldBackupConfig.incrementsPerBase = 5;
         WorldBackupConfig.backupPath = "backups";
+        WorldBackupConfig.excludedPaths = new String[0];
     }
 
     @Test
@@ -454,5 +455,23 @@ public class ConfigSnapshotTest {
         assertEquals(104, clamped.getWeeklyRetentionCount());
         assertEquals(1048576, clamped.getMaxRepositorySizeMiB());
         assertEquals(1048576L * 1024L * 1024L, clamped.getRetentionPolicy().getMaxRepositoryBytes());
+    }
+
+    @Test
+    public void capturesExcludedPathsAndRejectsInvalidPatterns() throws Exception {
+        Path gameDir = temporaryFolder.newFolder("excluded-paths-settings").toPath();
+        ConfigSnapshot defaults = ConfigSnapshot.capture(gameDir);
+        assertTrue(defaults.getPathExclusion().isEmpty());
+
+        WorldBackupConfig.excludedPaths = new String[] { "dynmap/", "data/*.tmp" };
+        ConfigSnapshot configured = ConfigSnapshot.capture(gameDir);
+        assertTrue(configured.getPathExclusion().isExcluded("dynmap/a.png"));
+        assertTrue(configured.getPathExclusion().isExcluded("data/a.tmp"));
+        assertFalse(configured.getPathExclusion().isExcluded("level.dat"));
+
+        WorldBackupConfig.excludedPaths = new String[] { "../escape" };
+        BackupException failure = assertThrows(BackupException.class,
+            () -> ConfigSnapshot.capture(gameDir));
+        assertEquals("worldbackup.error.invalid_exclusion_pattern", failure.getTranslationKey());
     }
 }
