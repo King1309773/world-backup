@@ -7,6 +7,7 @@ import com.rlcmj.worldbackup.progress.ProgressSink;
 import com.rlcmj.worldbackup.progress.ProgressStage;
 import com.rlcmj.worldbackup.progress.ProgressStep;
 import com.rlcmj.worldbackup.progress.ProgressUnit;
+import com.rlcmj.worldbackup.core.PathExclusionMatcher;
 import com.rlcmj.worldbackup.core.PathRelations;
 import com.rlcmj.worldbackup.storage.SnapshotInput;
 import com.rlcmj.worldbackup.core.SnapshotManifest;
@@ -172,12 +173,20 @@ public final class WorldSnapshotController {
     public Handle stage(Prepared prepared, BackupCancellation cancellation,
             Set<Path> protectedPaths, com.rlcmj.worldbackup.storage.SnapshotPlan plan,
             ProgressSink progress) throws Exception {
+        return stage(prepared, cancellation, protectedPaths, plan, progress, null);
+    }
+
+    public Handle stage(Prepared prepared, BackupCancellation cancellation,
+            Set<Path> protectedPaths, com.rlcmj.worldbackup.storage.SnapshotPlan plan,
+            ProgressSink progress, PathExclusionMatcher exclusion) throws Exception {
         progress = ProgressSink.safe(progress);
         Objects.requireNonNull(prepared, "prepared");
         Objects.requireNonNull(cancellation, "cancellation").check();
+        PathExclusionMatcher effectiveExclusion = exclusion != null ? exclusion
+            : plan != null ? plan.getPathExclusion() : PathExclusionMatcher.NONE;
         StagedSnapshot staged = stager instanceof NioSnapshotStager
             ? ((NioSnapshotStager) stager).stage(prepared.sourceWorldDirectory,
-                cancellation, protectedPaths, plan, progress)
+                cancellation, protectedPaths, plan, progress, effectiveExclusion)
             : stager.stage(prepared.sourceWorldDirectory, cancellation);
         try {
             cancellation.check();
@@ -506,12 +515,15 @@ public final class WorldSnapshotController {
         private StagedSnapshot stagePlanned(Path source, BackupCancellation cancellation,
                 com.rlcmj.worldbackup.storage.SnapshotPlan parentPlan)
                 throws IOException, BackupException {
-            return stagePlanned(source, cancellation, parentPlan, ProgressSink.NONE);
+            return stagePlanned(source, cancellation, parentPlan, ProgressSink.NONE, null);
         }
 
         private StagedSnapshot stagePlanned(Path source, BackupCancellation cancellation,
-                com.rlcmj.worldbackup.storage.SnapshotPlan parentPlan, ProgressSink progress)
+                com.rlcmj.worldbackup.storage.SnapshotPlan parentPlan, ProgressSink progress,
+                PathExclusionMatcher exclusion)
                 throws IOException, BackupException {
+            PathExclusionMatcher effectiveExclusion = exclusion != null ? exclusion
+                : parentPlan != null ? parentPlan.getPathExclusion() : PathExclusionMatcher.NONE;
             long started = System.nanoTime();
             Objects.requireNonNull(cancellation, "cancellation").check();
             Path absolute = Objects.requireNonNull(source, "source")
@@ -546,7 +558,7 @@ public final class WorldSnapshotController {
             long housekeepingNanos = System.nanoTime() - housekeepingStarted;
             long scanStarted = System.nanoTime();
             ProgressStep scanning = progress.begin(ProgressStage.SCAN_FILES, ProgressUnit.FILES, -1);
-            SnapshotPlan plan = inspectTree(resolvedSource, cancellation, scanning);
+            SnapshotPlan plan = inspectTree(resolvedSource, cancellation, scanning, effectiveExclusion);
             scanning.complete();
             long scanNanos = System.nanoTime() - scanStarted;
             SnapshotManifest inherited = new SnapshotManifest();
@@ -617,6 +629,13 @@ public final class WorldSnapshotController {
         StagedSnapshot stage(Path source, BackupCancellation cancellation,
                 Set<Path> protectedPaths, com.rlcmj.worldbackup.storage.SnapshotPlan plan,
                 ProgressSink progress) throws IOException, BackupException {
+            return stage(source, cancellation, protectedPaths, plan, progress, null);
+        }
+
+        StagedSnapshot stage(Path source, BackupCancellation cancellation,
+                Set<Path> protectedPaths, com.rlcmj.worldbackup.storage.SnapshotPlan plan,
+                ProgressSink progress, PathExclusionMatcher exclusion)
+                throws IOException, BackupException {
             progress = ProgressSink.safe(progress);
             Objects.requireNonNull(protectedPaths, "protectedPaths");
             for (Path protectedPath : protectedPaths) {
@@ -632,7 +651,7 @@ public final class WorldSnapshotController {
                     throw new IOException("Unable to validate protected snapshot path", failure);
                 }
             }
-            return stagePlanned(source, cancellation, plan, progress);
+            return stagePlanned(source, cancellation, plan, progress, exclusion);
         }
 
         private static boolean hasCaseOnlyRename(SnapshotManifest previous, List<SnapshotEntry> files) {
@@ -653,8 +672,11 @@ public final class WorldSnapshotController {
         }
 
         private static SnapshotPlan inspectTree(Path source,
-                                                BackupCancellation cancellation, ProgressStep progress)
+                                                BackupCancellation cancellation, ProgressStep progress,
+                                                PathExclusionMatcher exclusion)
                 throws IOException {
+            PathExclusionMatcher effectiveExclusion = exclusion == null
+                ? PathExclusionMatcher.NONE : exclusion;
             AtomicLong total = new AtomicLong();
             List<SnapshotEntry> directories = new ArrayList<>();
             List<SnapshotEntry> files = new ArrayList<>();
@@ -663,6 +685,13 @@ public final class WorldSnapshotController {
                         BasicFileAttributes attributes) throws IOException {
                     cancellation.check();
                     requireDirectory(source, directory, attributes);
+                    if (!directory.equals(source)) {
+                        String relDir = SnapshotManifest.normalizePath(
+                            source.relativize(directory).toString());
+                        if (effectiveExclusion.isDirectoryExcluded(relDir)) {
+                            return FileVisitResult.SKIP_SUBTREE;
+                        }
+                    }
                     directories.add(SnapshotEntry.capture(source, directory, attributes));
                     return FileVisitResult.CONTINUE;
                 }
@@ -671,7 +700,9 @@ public final class WorldSnapshotController {
                         BasicFileAttributes attributes) throws IOException {
                     cancellation.check();
                     requireRegularFile(source, file, attributes);
-                    if (source.relativize(file).toString().equals("session.lock")) {
+                    String relFile = SnapshotManifest.normalizePath(
+                        source.relativize(file).toString());
+                    if ("session.lock".equals(relFile) || effectiveExclusion.isExcluded(relFile)) {
                         return FileVisitResult.CONTINUE;
                     }
                     SnapshotEntry entry = SnapshotEntry.capture(source, file, attributes);

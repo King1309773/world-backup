@@ -16,11 +16,11 @@ $env:Path = "$env:JAVA_HOME\bin;$env:JAVA_HOME\jre\bin;$env:Path"
 .\gradlew.bat clean test build --offline --no-daemon --max-workers=1
 ```
 
-本地 1.8.0 发布包位于 `build/libs/worldbackup-1.8.0.jar`，同目录有 `.jar.sha256` 校验文件（构建启用了跨时区一致的确定性归档排序与时间戳归一化）。历史发布包和更新日志见 [GitHub Releases](https://github.com/King1309773/world-backup/releases) 和 [v1.0.1 更新日志](releases/v1.0.1/更新日志.md)。
+本地 1.9.0 发布包位于 `build/libs/worldbackup-1.9.0.jar`，同目录有 `.jar.sha256` 校验文件（构建启用了跨时区一致的确定性归档排序与时间戳归一化）。历史发布包和更新日志见 [GitHub Releases](https://github.com/King1309773/world-backup/releases) 和 [v1.0.1 更新日志](releases/v1.0.1/更新日志.md)。
 
 ## 配置
 
-Forge 的 Mod Options 可修改以下 25 项设置。
+Forge 的 Mod Options 可修改以下 30 项设置。
 
 | 设置 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -42,6 +42,10 @@ Forge 的 Mod Options 可修改以下 25 项设置。
 | `backupProgressOffsetY` | `0` | 在角落定位后纵向偏移，正数向屏幕下、负数向上；单位和范围同上，最终整个面板限制在屏幕内 |
 | `chatNoticeMode` | `HUD_SMART` | 聊天栏通知策略：`HUD_SMART`（开启 HUD 时隐藏自动备份的常规开始/完成/跳过聊天刷屏，保留手动完成回执与全部失败告警）、`ALL` 全部显示、`ERRORS_ONLY` 仅显示失败与告警 |
 | `showPauseMenuStatus` | `true` | 在 `Esc` 暂停界面左下角低调显示已暂停的定时备份倒计时与本次会话最近一次备份结果（只读零磁盘 I/O） |
+| `showPauseMenuActions` | `true` | 在 `Esc` 暂停界面右下角显示紧凑的「立即备份」与「里程碑」快捷按钮（免绑快捷键，窄窗口自动隐藏防遮挡） |
+| `pauseScheduledWhenAfkMinutes` | `0` | 挂机暂停定时备份阈值（分钟，0 为关闭，范围 0～1440）：连续无移动、无视角转动且无交互超过该时长后暂停推进定时倒计时 |
+| `dimensionChangeBackupEnabled` | `false` | 切换维度（下界、末地或模组维度）时触发自动备份（`DIMENSION_CHANGE`），默认关闭 |
+| `dimensionChangeCooldownMinutes` | `10` | 维度切换自动备份冷却（分钟，范围 1～1440），避免频繁穿传送门反复触发 |
 | `intervalMinutes` | `20` | 定时备份间隔，最小 1 分钟 |
 | `maxVersions` | `10` | 每个世界最多保留的最近普通恢复点数，最小为 1。锁定恢复点不占用此额度 |
 | `dailyRetentionCount` | `0` | 按日分代保留天数（0 为关闭，范围 0～365）：在最近普通恢复点与锁定恢复点之外，额外保留至多 N 个不同自然日的每日最新普通备份 |
@@ -49,6 +53,7 @@ Forge 的 Mod Options 可修改以下 25 项设置。
 | `maxRepositorySizeMiB` | `0` | 单存档备份目录目标空间配额（单位 MiB，0 为不限制，范围 0～1048576）：超限时按批次自动淘汰最旧的未锁定普通备份并整理空间；锁定备份与刚创建的最新备份绝不自动删除 |
 | `incrementsPerBase` | `5` | 每个基线最多连续创建的增量数，最小为 1 |
 | `backupPath` | `backups` | 相对游戏目录或绝对路径；修改后不会搬迁已有备份 |
+| `excludedPaths` | `[]` | 相对存档根目录的路径排除通配规则（支持 `*`、`**`、`?`、`dir/`，如 `dynmap/`、`DIM-1/**`、`data/*.tmp`），同时在暂存与扫描阶段生效；`level.dat` 始终受硬保护不会被排除 |
 
 进入世界备份与定时备份相互独立。进入世界备份被接受时，不会重置或推迟默认 20 分钟的定时备份截止时间。
 
@@ -56,9 +61,14 @@ Forge 的 Mod Options 可修改以下 25 项设置。
 不得等于这些目录、位于其中，也不得是包含它们的祖先目录；路径校验会尽力解析已存在的
 符号链接或 Windows junction 后再判断。默认的 `<游戏目录>/backups` 不受影响。
 
-“创建手动备份”与“创建里程碑备份（命名并锁定）”两个按键默认均未绑定。进入“选项 → 控制”，在“世界备份”分类中按需绑定按键：
-- **创建手动备份**：立即在后台创建一次普通手动备份；
-- **创建里程碑备份（命名并锁定）**：立即弹出可暂停单人世界危险的快捷输入框（默认预填并全选带时间戳名称，如 `里程碑 2026-12-24 21:35`），输入备注或直接按 `Enter` 即可单次原子创建并自动锁定（`pinned = true`）该恢复点（若当前配置为 `OVERWRITE` 模式，本次里程碑会自动提升为 `FULL` 模式以支持锁定，且不受 `skipUnchangedBackups` 跳过）。按键只在已加载的单人世界中生效，并受 `enabled` 总开关控制。
+“创建手动备份”与“创建里程碑备份（命名并锁定）”两个按键默认均未绑定。除在“选项 → 控制”绑定快捷键外，**1.9.0 起也可直接通过以下免快捷键方式触发**：
+- **`Esc` 暂停菜单快捷按钮**：右下角直接点击「立即备份」或「里程碑」（可通过 `showPauseMenuActions` 关闭）；
+- **客户端命令 `/worldbackup`（别名 `/wb`）**：
+  - `/worldbackup now`：立即手动备份；
+  - `/worldbackup milestone [标签...]`：立即创建并锁定里程碑备份（省略标签时自动生成时间戳名称）；
+  - `/worldbackup status`：在聊天栏查看定时倒计时、挂机暂停状态与最近一次备份结果。
+
+按键与命令只在已加载的单人世界中生效，并受 `enabled` 总开关控制。
 
 每次备份结束后，成功消息为 `备份成功，用时 %s 秒`；失败消息同样包含耗时，并附带失败原因。
 

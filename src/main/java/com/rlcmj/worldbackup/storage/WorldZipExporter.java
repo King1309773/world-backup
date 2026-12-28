@@ -61,7 +61,8 @@ import java.util.zip.ZipOutputStream;
  * ever overwriting an existing export file.
  */
 public final class WorldZipExporter {
-    public static final String EXPORTS_DIR_NAME = "worldbackup-exports";
+    public static final String EXPORTS_DIR_NAME = com.rlcmj.worldbackup.config.ConfigSnapshot.EXPORTS_DIR_NAME;
+    static final String STAGING_TEMP_PREFIX = ".export-";
     static final long DEFAULT_IN_MEMORY_MCA_THRESHOLD_BYTES = 16L * 1024L * 1024L;
 
     private static final int STREAM_CHUNK_BYTES = 65536;
@@ -143,11 +144,9 @@ public final class WorldZipExporter {
             ? cancellation : new BackupCancellation();
         ProgressSink safeProgress = ProgressSink.safe(progress);
 
-        Path exportsDir = prepareExportsDirectoryToOpen(gameDir);
         Path repo = RestoredTreeVerifier.requireDirectory(repository);
         try {
-            if (RestoredTreeVerifier.isWindowsReparsePoint(repo)
-                    || repo.startsWith(exportsDir) || exportsDir.startsWith(repo)) {
+            if (RestoredTreeVerifier.isWindowsReparsePoint(repo)) {
                 throw RestoredTreeVerifier.pathEscape(repository);
             }
         } catch (IOException failure) {
@@ -159,7 +158,6 @@ public final class WorldZipExporter {
         readLock.lock();
         boolean readLockHeld = true;
         try {
-            BasicFileAttributes exportsIdentity = RestoredTreeVerifier.identity(exportsDir);
             ProgressStep validation = safeProgress.begin(ProgressStage.RESTORE_VALIDATE,
                 ProgressUnit.NONE, -1);
             checkCancellation(effectiveCancel);
@@ -201,6 +199,11 @@ public final class WorldZipExporter {
                     repo, chain, effectiveCancel);
                 legacySelected = RestoreChainPlanner.planSelectedPayloads(descriptions);
             }
+            Path exportsDir = prepareExportsDirectoryToOpen(gameDir);
+            if (repo.startsWith(exportsDir) || exportsDir.startsWith(repo)) {
+                throw RestoredTreeVerifier.pathEscape(repository);
+            }
+            BasicFileAttributes exportsIdentity = RestoredTreeVerifier.identity(exportsDir);
             long requiredBytes = maxTempMcaBytes > Long.MAX_VALUE - expectedBytes
                 ? Long.MAX_VALUE : expectedBytes + maxTempMcaBytes;
             DiskSpaceCheck.require("archive", exportsDir, requiredBytes, spaceProbe);
@@ -208,7 +211,7 @@ public final class WorldZipExporter {
 
             RestoredTreeVerifier.requireSameDirectory(exportsDir, exportsIdentity);
             String baseStem = formatBaseStem(safeWorldId, targetVersion);
-            staging = Files.createTempFile(exportsDir, "." + baseStem + "-", ".building");
+            staging = Files.createTempFile(exportsDir, STAGING_TEMP_PREFIX, ".building");
 
             long entryTimeMillis = Math.max(MIN_DOS_EPOCH_MILLIS, targetVersion.getCreatedAt());
             String rootPrefix = safeWorldId + "/";
@@ -285,12 +288,16 @@ public final class WorldZipExporter {
         } catch (BackupException failure) {
             throw RestoredTreeVerifier.withArchiveName(failure, version.getArchiveName());
         }
-        Map<String, FileFingerprint> expectedFiles = version.getManifest().getFiles();
-        if (!recipe.entries.keySet().equals(expectedFiles.keySet())) {
+        Map<String, FileFingerprint> expectedFiles = new TreeMap<>(version.getManifest().getFiles());
+        expectedFiles.remove(RestoreChainPlanner.SESSION_LOCK);
+        Set<String> recipeKeys = new TreeSet<>(recipe.entries.keySet());
+        recipeKeys.remove(RestoreChainPlanner.SESSION_LOCK);
+        if (!recipeKeys.equals(expectedFiles.keySet())) {
             throw RestoredTreeVerifier.withArchiveName(
                 new BackupException("worldbackup.error.archive_corrupt"),
                 version.getArchiveName());
         }
+        Set<String> requiredBlobs = new HashSet<>();
         for (Map.Entry<String, FileFingerprint> pair : expectedFiles.entrySet()) {
             CasRecipeStore.RecipeEntry entry = recipe.entries.get(pair.getKey());
             FileFingerprint expected = pair.getValue();
@@ -300,8 +307,9 @@ public final class WorldZipExporter {
                     new BackupException("worldbackup.error.archive_corrupt"),
                     version.getArchiveName());
             }
+            collectEntryBlobs(entry, requiredBlobs);
         }
-        for (String blobSha : CasRecipeStore.collectReferencedBlobs(recipe)) {
+        for (String blobSha : requiredBlobs) {
             if (packIndex.locate(blobSha) == null) {
                 throw RestoredTreeVerifier.withArchiveName(
                     new BackupException("worldbackup.error.archive_corrupt"),
@@ -309,6 +317,28 @@ public final class WorldZipExporter {
             }
         }
         return recipe;
+    }
+
+    private static void collectEntryBlobs(CasRecipeStore.RecipeEntry entry, Set<String> out) {
+        if (CasRecipeStore.TYPE_FILE_BLOB.equals(entry.type)) {
+            if (entry.sha256 != null) out.add(entry.sha256);
+        } else if (CasRecipeStore.TYPE_BLOB_LIST.equals(entry.type) && entry.blocks != null) {
+            for (CasRecipeStore.BlockRef block : entry.blocks) {
+                if (block != null && block.sha256 != null) out.add(block.sha256);
+            }
+        } else if (CasRecipeStore.TYPE_MCA_REGION.equals(entry.type) && entry.region != null) {
+            if (entry.region.headerSha256 != null) out.add(entry.region.headerSha256);
+            if (entry.region.chunks != null) {
+                for (AnvilRegionCodec.ChunkEntry chunk : entry.region.chunks) {
+                    if (chunk != null && chunk.sha256 != null) out.add(chunk.sha256);
+                }
+            }
+            if (entry.region.gaps != null) {
+                for (AnvilRegionCodec.GapEntry gap : entry.region.gaps) {
+                    if (gap != null && gap.sha256 != null) out.add(gap.sha256);
+                }
+            }
+        }
     }
 
     private List<ArchiveStore.ArchiveDescription> validateLegacyChain(
@@ -555,9 +585,12 @@ public final class WorldZipExporter {
     private static void verifyExportedZip(Path zipPath, String rootPrefix,
             Map<String, FileFingerprint> expectedFiles, ProgressStep verifying,
             BackupCancellation cancellation) throws BackupException, IOException {
-        BasicFileAttributes attr = Files.readAttributes(zipPath,
+        Path normalizedZip = zipPath.toAbsolutePath().normalize();
+        BasicFileAttributes attr = Files.readAttributes(normalizedZip,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()) {
+        if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
+                || RestoredTreeVerifier.isWindowsReparsePoint(normalizedZip)
+                || !normalizedZip.equals(normalizedZip.toRealPath())) {
             throw new BackupException("worldbackup.error.archive_write");
         }
         Set<String> exactNames = new HashSet<>();

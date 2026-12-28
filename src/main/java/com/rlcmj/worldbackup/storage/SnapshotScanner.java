@@ -9,6 +9,7 @@ import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.BackgroundIoLimiter;
 import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.FileFingerprint;
+import com.rlcmj.worldbackup.core.PathExclusionMatcher;
 import com.rlcmj.worldbackup.core.PortablePaths;
 import com.rlcmj.worldbackup.core.SnapshotManifest;
 
@@ -111,7 +112,10 @@ public final class SnapshotScanner {
                     } catch (BackupException escape) {
                         throw new PathEscapeIOException(escape);
                     }
-                    if (exclusion != null && exclusion.test(relativePath)) {
+                    boolean dirExcluded = exclusion instanceof PathExclusionMatcher
+                        ? ((PathExclusionMatcher) exclusion).isDirectoryExcluded(relativePath)
+                        : exclusion != null && exclusion.test(relativePath);
+                    if (dirExcluded) {
                         FileState.validateContainment(directory, resolvedRoot, relativePath);
                         return FileVisitResult.SKIP_SUBTREE;
                     }

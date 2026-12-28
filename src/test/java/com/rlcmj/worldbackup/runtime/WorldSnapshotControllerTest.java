@@ -548,6 +548,35 @@ public class WorldSnapshotControllerTest {
         }
     }
 
+    @Test
+    public void stagerSkipsExcludedFilesAndSubtreesWhilePreservingLevelDat() throws Exception {
+        Path game = temporaryFolder.newFolder("game-stage-excl").toPath();
+        Path world = Files.createDirectories(game.resolve("saves/world"));
+        Files.write(world.resolve("level.dat"), "level".getBytes(StandardCharsets.UTF_8));
+        Files.createDirectories(world.resolve("region"));
+        Files.write(world.resolve("region/r.0.0.mca"), "region".getBytes(StandardCharsets.UTF_8));
+        Files.createDirectories(world.resolve("dynmap/tiles"));
+        Files.write(world.resolve("dynmap/tiles/tile.png"), "huge".getBytes(StandardCharsets.UTF_8));
+        Files.write(world.resolve("temp.tmp"), "tmp".getBytes(StandardCharsets.UTF_8));
+
+        com.rlcmj.worldbackup.core.PathExclusionMatcher matcher =
+            com.rlcmj.worldbackup.core.PathExclusionMatcher.compile(
+                Arrays.asList("dynmap/", "*.tmp", "level.dat"));
+        WorldSnapshotController.NioSnapshotStager stager =
+            new WorldSnapshotController.NioSnapshotStager(game.resolve(".worldbackup-staging"));
+        try (WorldSnapshotController.StagedSnapshot staged = stager.stage(
+                world, new BackupCancellation(), java.util.Collections.<Path>emptySet(),
+                null, com.rlcmj.worldbackup.progress.ProgressSink.NONE, matcher)) {
+            assertTrue(Files.exists(staged.root().resolve("level.dat")));
+            assertTrue(Files.exists(staged.root().resolve("region/r.0.0.mca")));
+            assertFalse(Files.exists(staged.root().resolve("dynmap")));
+            assertFalse(Files.exists(staged.root().resolve("temp.tmp")));
+            assertEquals(new java.util.TreeSet<>(Arrays.asList("level.dat", "region/r.0.0.mca")),
+                staged.input().getObservedPaths());
+            assertEquals(staged.input().getObservedPaths(), staged.input().getStagedPaths());
+        }
+    }
+
     private static final class FakeServer implements WorldSnapshotController.SnapshotServer {
         private final List<String> calls;
         private final List<WorldSnapshotController.SnapshotWorld> worlds;

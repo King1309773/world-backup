@@ -25,11 +25,22 @@ public final class PauseMenuStatusFormatter {
                                 ProgressSnapshot lastSnapshot,
                                 long nowNanos,
                                 ProgressDisplayModel.Translator translator) {
+        return format(scheduledEnabled, remainingNanos, false, lastSnapshot, nowNanos, translator);
+    }
+
+    public static String format(boolean scheduledEnabled,
+                                long remainingNanos,
+                                boolean afkPaused,
+                                ProgressSnapshot lastSnapshot,
+                                long nowNanos,
+                                ProgressDisplayModel.Translator translator) {
         String scheduledSegment;
         if (!scheduledEnabled) {
             scheduledSegment = translator.translate("gui.worldbackup.pause_status.scheduled_off");
         } else if (remainingNanos >= 0L) {
-            scheduledSegment = translator.translate("gui.worldbackup.pause_status.next_paused",
+            scheduledSegment = translator.translate(
+                afkPaused ? "gui.worldbackup.pause_status.next_afk"
+                    : "gui.worldbackup.pause_status.next_paused",
                 formatClockMmSs(remainingNanos));
         } else {
             scheduledSegment = translator.translate("gui.worldbackup.pause_status.scheduled_pending");

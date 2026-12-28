@@ -10,6 +10,7 @@ import com.rlcmj.worldbackup.core.BackupQuotaWarning;
 import com.rlcmj.worldbackup.core.BackupResult;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.CompressionProfile;
+import com.rlcmj.worldbackup.core.PathExclusionMatcher;
 import com.rlcmj.worldbackup.core.RetentionPolicy;
 import com.rlcmj.worldbackup.progress.ProgressSink;
 import com.rlcmj.worldbackup.progress.ProgressSnapshot;
@@ -856,6 +857,7 @@ public final class BackupCoordinator {
         final boolean skipUnchanged;
         final RetentionPolicy retentionPolicy;
         final BackupMetadataRequest metadataRequest;
+        final PathExclusionMatcher pathExclusion;
 
         BackupJob(Path worldRoot, Path repository, String worldId, String displayName,
                   BackupMode mode, BackupTrigger trigger, int maxVersions,
@@ -904,6 +906,20 @@ public final class BackupCoordinator {
                   SnapshotPlan snapshotPlan, BackgroundIoLimiter backgroundIo,
                   boolean useCas, boolean skipUnchanged,
                   RetentionPolicy retentionPolicy, BackupMetadataRequest metadataRequest) {
+            this(worldRoot, repository, worldId, displayName, mode, trigger, maxVersions,
+                incrementsPerBase, startedAtMillis, compressionProfile, snapshotInput, snapshotPlan,
+                backgroundIo, useCas, skipUnchanged, retentionPolicy, metadataRequest,
+                PathExclusionMatcher.NONE);
+        }
+
+        BackupJob(Path worldRoot, Path repository, String worldId, String displayName,
+                  BackupMode mode, BackupTrigger trigger, int maxVersions,
+                  int incrementsPerBase, long startedAtMillis,
+                  CompressionProfile compressionProfile, SnapshotInput snapshotInput,
+                  SnapshotPlan snapshotPlan, BackgroundIoLimiter backgroundIo,
+                  boolean useCas, boolean skipUnchanged,
+                  RetentionPolicy retentionPolicy, BackupMetadataRequest metadataRequest,
+                  PathExclusionMatcher pathExclusion) {
             this.worldRoot = worldRoot;
             this.repository = repository;
             this.worldId = worldId;
@@ -925,6 +941,8 @@ public final class BackupCoordinator {
                 ? RetentionPolicy.recentOnly(Math.max(1, maxVersions)) : retentionPolicy;
             this.metadataRequest = metadataRequest == null
                 ? BackupMetadataRequest.none() : metadataRequest;
+            this.pathExclusion = pathExclusion == null
+                ? PathExclusionMatcher.NONE : pathExclusion;
         }
 
         BackupResult run(BackupRepository backups, BackupCancellation cancellation,
@@ -935,7 +953,8 @@ public final class BackupCoordinator {
             }
             return backups.createBackup(worldRoot, repository, worldId, displayName, mode, trigger,
                 retentionPolicy, incrementsPerBase, startedAtMillis, cancellation,
-                compressionProfile, useCas, skipUnchanged, metadataRequest, progress, backgroundIo);
+                compressionProfile, useCas, skipUnchanged, metadataRequest, pathExclusion,
+                progress, backgroundIo);
         }
     }
 
@@ -1008,7 +1027,7 @@ public final class BackupCoordinator {
                 config.getCompressionProfile(trigger), input, plan, backgroundIo,
                 config.getMode() == BackupMode.INCREMENTAL && config.isChunkDeduplicationEnabled(),
                 !metadataRequest.isPinned() && config.isSkipUnchangedBackups(),
-                config.getRetentionPolicy(), metadataRequest);
+                config.getRetentionPolicy(), metadataRequest, config.getPathExclusion());
         }
     }
 

@@ -4,6 +4,7 @@ import com.rlcmj.worldbackup.core.BackupMode;
 import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.CompressionProfile;
+import com.rlcmj.worldbackup.core.PathExclusionMatcher;
 import com.rlcmj.worldbackup.core.PathRelations;
 import com.rlcmj.worldbackup.core.RetentionPolicy;
 
@@ -35,6 +36,10 @@ public final class ConfigSnapshot {
     private final int backupProgressOffsetY;
     private final BackupChatNoticeMode chatNoticeMode;
     private final boolean showPauseMenuStatus;
+    private final boolean showPauseMenuActions;
+    private final int pauseScheduledWhenAfkMinutes;
+    private final boolean dimensionChangeBackupEnabled;
+    private final int dimensionChangeCooldownMinutes;
     private final int intervalMinutes;
     private final int maxVersions;
     private final int dailyRetentionCount;
@@ -43,6 +48,7 @@ public final class ConfigSnapshot {
     private final int incrementsPerBase;
     private final Path backupRoot;
     private final Path exportsRoot;
+    private final PathExclusionMatcher pathExclusion;
 
     private ConfigSnapshot(boolean enabled, boolean scheduledEnabled,
             boolean worldLoadEnabled, boolean exitEnabled, BackupMode mode,
@@ -54,9 +60,11 @@ public final class ConfigSnapshot {
             boolean showBackupProgress, BackupProgressPosition backupProgressPosition,
             BackupProgressStyle backupProgressStyle, int backupProgressOffsetX, int backupProgressOffsetY,
             BackupChatNoticeMode chatNoticeMode, boolean showPauseMenuStatus,
+            boolean showPauseMenuActions, int pauseScheduledWhenAfkMinutes,
+            boolean dimensionChangeBackupEnabled, int dimensionChangeCooldownMinutes,
             int intervalMinutes, int maxVersions, int dailyRetentionCount,
             int weeklyRetentionCount, int maxRepositorySizeMiB, int incrementsPerBase,
-            Path backupRoot, Path exportsRoot) {
+            Path backupRoot, Path exportsRoot, PathExclusionMatcher pathExclusion) {
         this.enabled = enabled;
         this.scheduledEnabled = scheduledEnabled;
         this.worldLoadEnabled = worldLoadEnabled;
@@ -77,6 +85,10 @@ public final class ConfigSnapshot {
         this.backupProgressOffsetY = clampDisplayOffset(backupProgressOffsetY);
         this.chatNoticeMode = chatNoticeMode == null ? BackupChatNoticeMode.HUD_SMART : chatNoticeMode;
         this.showPauseMenuStatus = showPauseMenuStatus;
+        this.showPauseMenuActions = showPauseMenuActions;
+        this.pauseScheduledWhenAfkMinutes = pauseScheduledWhenAfkMinutes;
+        this.dimensionChangeBackupEnabled = dimensionChangeBackupEnabled;
+        this.dimensionChangeCooldownMinutes = dimensionChangeCooldownMinutes;
         this.intervalMinutes = intervalMinutes;
         this.maxVersions = maxVersions;
         this.dailyRetentionCount = dailyRetentionCount;
@@ -85,17 +97,15 @@ public final class ConfigSnapshot {
         this.incrementsPerBase = incrementsPerBase;
         this.backupRoot = Objects.requireNonNull(backupRoot, "backupRoot");
         this.exportsRoot = Objects.requireNonNull(exportsRoot, "exportsRoot");
+        this.pathExclusion = pathExclusion == null ? PathExclusionMatcher.NONE : pathExclusion;
     }
 
-    public static ConfigSnapshot capture(Path gameDir) throws BackupException {
-        return capture(gameDir, null);
+    public static Path resolveBackupRoot(Path gameDir) throws BackupException {
+        return resolveBackupRoot(gameDir, null);
     }
 
-    public static ConfigSnapshot capture(Path gameDir, Path activeWorldRoot)
+    private static Path resolveBackupRoot(Path gameDir, Path activeWorldRoot)
             throws BackupException {
-        CompressionProfile compressionProfile = Objects.requireNonNull(
-            WorldBackupConfig.compressionProfile, "compressionProfile");
-        boolean incrementalSnapshotEnabled = WorldBackupConfig.incrementalSnapshotEnabled;
         Path normalizedGameDir = absolute(gameDir, "gameDir");
         String configuredPath = WorldBackupConfig.backupPath;
         if (configuredPath == null || configuredPath.trim().isEmpty()) {
@@ -144,6 +154,23 @@ public final class ConfigSnapshot {
                     invalidPath, backupRoot.toString());
             }
         }
+        return backupRoot;
+    }
+
+    public static ConfigSnapshot capture(Path gameDir) throws BackupException {
+        return capture(gameDir, null);
+    }
+
+    public static ConfigSnapshot capture(Path gameDir, Path activeWorldRoot)
+            throws BackupException {
+        CompressionProfile compressionProfile = Objects.requireNonNull(
+            WorldBackupConfig.compressionProfile, "compressionProfile");
+        boolean incrementalSnapshotEnabled = WorldBackupConfig.incrementalSnapshotEnabled;
+        Path normalizedGameDir = absolute(gameDir, "gameDir");
+        Path backupRoot = resolveBackupRoot(normalizedGameDir, activeWorldRoot);
+
+        PathExclusionMatcher pathExclusion = PathExclusionMatcher.compile(
+            WorldBackupConfig.excludedPaths);
 
         return new ConfigSnapshot(
             WorldBackupConfig.enabled,
@@ -164,6 +191,10 @@ public final class ConfigSnapshot {
             WorldBackupConfig.backupProgressOffsetY,
             WorldBackupConfig.chatNoticeMode,
             WorldBackupConfig.showPauseMenuStatus,
+            WorldBackupConfig.showPauseMenuActions,
+            Math.max(0, Math.min(1440, WorldBackupConfig.pauseScheduledWhenAfkMinutes)),
+            WorldBackupConfig.dimensionChangeBackupEnabled,
+            Math.max(1, Math.min(1440, WorldBackupConfig.dimensionChangeCooldownMinutes)),
             Math.max(1, WorldBackupConfig.intervalMinutes),
             Math.max(1, WorldBackupConfig.maxVersions),
             Math.max(0, Math.min(365, WorldBackupConfig.dailyRetentionCount)),
@@ -171,7 +202,8 @@ public final class ConfigSnapshot {
             Math.max(0, Math.min(1048576, WorldBackupConfig.maxRepositorySizeMiB)),
             Math.max(1, WorldBackupConfig.incrementsPerBase),
             backupRoot,
-            normalizedGameDir.resolve(EXPORTS_DIR_NAME).normalize());
+            normalizedGameDir.resolve(EXPORTS_DIR_NAME).normalize(),
+            pathExclusion);
     }
 
     public void validate(Path activeWorldRoot) {
@@ -258,6 +290,10 @@ public final class ConfigSnapshot {
     public int getBackupProgressOffsetY() { return backupProgressOffsetY; }
     public BackupChatNoticeMode getChatNoticeMode() { return chatNoticeMode; }
     public boolean isShowPauseMenuStatus() { return showPauseMenuStatus; }
+    public boolean isShowPauseMenuActions() { return showPauseMenuActions; }
+    public int getPauseScheduledWhenAfkMinutes() { return pauseScheduledWhenAfkMinutes; }
+    public boolean isDimensionChangeBackupEnabled() { return dimensionChangeBackupEnabled; }
+    public int getDimensionChangeCooldownMinutes() { return dimensionChangeCooldownMinutes; }
 
     public static int clampDisplayOffset(int offset) { return Math.max(-10000, Math.min(10000, offset)); }
 
@@ -294,5 +330,9 @@ public final class ConfigSnapshot {
 
     public Path getExportsRoot() {
         return exportsRoot;
+    }
+
+    public PathExclusionMatcher getPathExclusion() {
+        return pathExclusion;
     }
 }

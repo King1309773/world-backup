@@ -17,6 +17,7 @@ import com.rlcmj.worldbackup.core.DiskSpaceCheck;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.core.FileFingerprint;
+import com.rlcmj.worldbackup.core.PathExclusionMatcher;
 import com.rlcmj.worldbackup.core.PortablePaths;
 import com.rlcmj.worldbackup.core.RetentionPolicy;
 import com.rlcmj.worldbackup.core.SnapshotManifest;
@@ -373,7 +374,8 @@ public final class BackupRepository {
             try {
                 requirePayloadPaths(staged, input.getStagedPaths(), cancellation);
                 // Always hash every detached candidate. An old fingerprint is never used here.
-                SnapshotManifest candidates = scanner.scan(staged, null, null, cancellation, progress, backgroundIo);
+                SnapshotManifest candidates = scanner.scan(staged, null, plan.getPathExclusion(),
+                    cancellation, progress, backgroundIo);
                 requirePayloadPaths(staged, input.getStagedPaths(), cancellation);
                 if (!candidates.getFiles().keySet().equals(input.getStagedPaths())) {
                     throw SnapshotChain.invalid("Payload differs from staged inventory");
@@ -582,10 +584,25 @@ public final class BackupRepository {
             BackupCancellation cancellation, CompressionProfile profile,
             boolean useCas, boolean skipUnchanged, BackupMetadataRequest metadataRequest,
             ProgressSink progress, BackgroundIoLimiter backgroundIo) throws BackupException {
+        return createBackup(worldRoot, repoRoot, worldId, displayName, mode, trigger,
+            retentionPolicy, incrementsPerBase, startedAtMillis, cancellation, profile,
+            useCas, skipUnchanged, metadataRequest, PathExclusionMatcher.NONE,
+            progress, backgroundIo);
+    }
+
+    public synchronized BackupResult createBackup(Path worldRoot, Path repoRoot,
+            String worldId, String displayName, BackupMode mode, BackupTrigger trigger,
+            RetentionPolicy retentionPolicy, int incrementsPerBase, long startedAtMillis,
+            BackupCancellation cancellation, CompressionProfile profile,
+            boolean useCas, boolean skipUnchanged, BackupMetadataRequest metadataRequest,
+            PathExclusionMatcher pathExclusion, ProgressSink progress,
+            BackgroundIoLimiter backgroundIo) throws BackupException {
         Objects.requireNonNull(retentionPolicy, "retentionPolicy");
         Objects.requireNonNull(backgroundIo, "backgroundIo");
         BackupMetadataRequest effectiveMetadata = metadataRequest == null
             ? BackupMetadataRequest.none() : metadataRequest;
+        PathExclusionMatcher effectiveExclusion = pathExclusion == null
+            ? PathExclusionMatcher.NONE : pathExclusion;
         BackupMode effectiveMode = resolveEffectiveMode(Objects.requireNonNull(mode, "mode"),
             effectiveMetadata);
         if (trigger == BackupTrigger.EXIT) backgroundIo = BackgroundIoLimiter.unlimited();
@@ -598,7 +615,7 @@ public final class BackupRepository {
                     cancellation, Objects.requireNonNull(profile, "profile"),
                     useCas && effectiveMode == BackupMode.INCREMENTAL,
                     !effectiveMetadata.isPinned() && skipUnchanged,
-                    effectiveMetadata, ProgressSink.safe(progress), backgroundIo);
+                    effectiveMetadata, effectiveExclusion, ProgressSink.safe(progress), backgroundIo);
             } finally {
                 repoLock.unlock();
             }
@@ -615,6 +632,7 @@ public final class BackupRepository {
                                              CompressionProfile profile,
                                              boolean useCas, boolean skipUnchanged,
                                              BackupMetadataRequest metadataRequest,
+                                             PathExclusionMatcher pathExclusion,
                                              ProgressSink progress,
                                              BackgroundIoLimiter backgroundIo)
             throws BackupException {
@@ -635,7 +653,7 @@ public final class BackupRepository {
                 ? latest.getManifest() : null;
             SnapshotManifest snapshot;
             try {
-                snapshot = scanner.scan(world, previousManifest, null, cancellation, progress, backgroundIo);
+                snapshot = scanner.scan(world, previousManifest, pathExclusion, cancellation, progress, backgroundIo);
             } catch (InterruptedIOException failure) {
                 throw new BackupException("worldbackup.error.cancelled", failure);
             }
@@ -648,7 +666,7 @@ public final class BackupRepository {
             ? findParent(repository, current, incrementsPerBase, cancellation, backgroundIo) : ParentState.none();
         SnapshotManifest snapshot;
         try {
-            snapshot = scanner.scan(world, parent.manifest, null, cancellation, progress, backgroundIo);
+            snapshot = scanner.scan(world, parent.manifest, pathExclusion, cancellation, progress, backgroundIo);
         } catch (InterruptedIOException failure) {
             throw new BackupException("worldbackup.error.cancelled", failure);
         }
@@ -1131,36 +1149,110 @@ public final class BackupRepository {
                 .thenComparingInt(c -> c.index));
 
             Set<String> initialVisibleIds = new java.util.LinkedHashSet<>(keptVisibleIds);
-            long initialModelBytes = estimateRetainedBytes(catalog, keptVisibleIds,
-                indexJsonBytes, archiveSizes, blobsByCasVersion, blobStoredLengths,
-                packSummaryCount);
-            long fixedExtraBytes = (allowCompaction || !hasCasOrPacks)
-                ? Math.max(0L, diskBytes - initialModelBytes) : 0L;
-
-            for (IndexedCandidate candidate : eligibleOldestFirst) {
-                long currentEstimate = fixedExtraBytes + estimateRetainedBytes(
-                    catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
-                    blobsByCasVersion, blobStoredLengths, packSummaryCount);
-                if (currentEstimate <= maxBytes) {
+            boolean allCasVisibleOnly = true;
+            for (BackupVersion v : allVersions) {
+                if (!v.isCas() || !v.isVisible()) {
+                    allCasVisibleOnly = false;
                     break;
                 }
-                keptVisibleIds.remove(candidate.version.getId());
             }
 
-            // Never hide a legacy incremental ancestor whose archive must remain on disk anyway
-            // to support a surviving/protected descendant (hiding it saves 0 bytes).
-            BackupCatalog tentativeCatalog = retentionPlanner
-                .planKeepingVisibleIds(catalog, keptVisibleIds).getCatalog();
-            for (BackupVersion surviving : tentativeCatalog.getVersions()) {
-                if (initialVisibleIds.contains(surviving.getId())) {
-                    keptVisibleIds.add(surviving.getId());
+            long fixedExtraBytes;
+            long finalEstimate;
+            if (allCasVisibleOnly) {
+                // O(V + |B|) incremental CAS blob refcount simulation instead of rebuilding sets per candidate.
+                Map<String, Integer> blobRefCounts = new HashMap<>();
+                long liveBlobBytes = 0L;
+                long retainedRecipeBytes = 0L;
+                Set<String> countedArchives = new HashSet<>();
+                for (BackupVersion v : allVersions) {
+                    if (countedArchives.add(v.getArchiveName())) {
+                        Long size = archiveSizes.get(v.getArchiveName());
+                        if (size != null) retainedRecipeBytes += size;
+                    }
+                    Set<String> blobs = blobsByCasVersion.get(v.getId());
+                    if (blobs != null) {
+                        for (String sha : blobs) {
+                            Integer prev = blobRefCounts.get(sha);
+                            if (prev == null) {
+                                blobRefCounts.put(sha, 1);
+                                Integer stored = blobStoredLengths.get(sha);
+                                if (stored != null) {
+                                    liveBlobBytes += stored.longValue() + PackStore.INDEX_ENTRY_BYTES;
+                                }
+                            } else {
+                                blobRefCounts.put(sha, prev + 1);
+                            }
+                        }
+                    }
                 }
+                long packFixedOverhead = (long) (PackStore.HEADER_BYTES + 4 + PackStore.FOOTER_BYTES)
+                    * Math.max(1, packSummaryCount);
+                long currentModelBytes = indexJsonBytes + retainedRecipeBytes
+                    + (blobRefCounts.isEmpty() ? 0L : packFixedOverhead + liveBlobBytes);
+                fixedExtraBytes = allowCompaction ? Math.max(0L, diskBytes - currentModelBytes) : 0L;
+
+                for (IndexedCandidate candidate : eligibleOldestFirst) {
+                    if (fixedExtraBytes + currentModelBytes <= maxBytes) {
+                        break;
+                    }
+                    keptVisibleIds.remove(candidate.version.getId());
+                    Long recipeSize = archiveSizes.get(candidate.version.getArchiveName());
+                    if (recipeSize != null) {
+                        retainedRecipeBytes = Math.max(0L, retainedRecipeBytes - recipeSize);
+                    }
+                    Set<String> blobs = blobsByCasVersion.get(candidate.version.getId());
+                    if (blobs != null) {
+                        for (String sha : blobs) {
+                            Integer count = blobRefCounts.get(sha);
+                            if (count == null) continue;
+                            if (count <= 1) {
+                                blobRefCounts.remove(sha);
+                                Integer stored = blobStoredLengths.get(sha);
+                                if (stored != null) {
+                                    liveBlobBytes = Math.max(0L,
+                                        liveBlobBytes - (stored.longValue() + PackStore.INDEX_ENTRY_BYTES));
+                                }
+                            } else {
+                                blobRefCounts.put(sha, count - 1);
+                            }
+                        }
+                    }
+                    currentModelBytes = indexJsonBytes + retainedRecipeBytes
+                        + (blobRefCounts.isEmpty() ? 0L : packFixedOverhead + liveBlobBytes);
+                }
+                finalEstimate = fixedExtraBytes + currentModelBytes;
+            } else {
+                long initialModelBytes = estimateRetainedBytes(catalog, keptVisibleIds,
+                    indexJsonBytes, archiveSizes, blobsByCasVersion, blobStoredLengths,
+                    packSummaryCount);
+                fixedExtraBytes = (allowCompaction || !hasCasOrPacks)
+                    ? Math.max(0L, diskBytes - initialModelBytes) : 0L;
+
+                for (IndexedCandidate candidate : eligibleOldestFirst) {
+                    long currentEstimate = fixedExtraBytes + estimateRetainedBytes(
+                        catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
+                        blobsByCasVersion, blobStoredLengths, packSummaryCount);
+                    if (currentEstimate <= maxBytes) {
+                        break;
+                    }
+                    keptVisibleIds.remove(candidate.version.getId());
+                }
+
+                // Never hide a legacy incremental ancestor whose archive must remain on disk anyway
+                // to support a surviving/protected descendant (hiding it saves 0 bytes).
+                BackupCatalog tentativeCatalog = retentionPlanner
+                    .planKeepingVisibleIds(catalog, keptVisibleIds).getCatalog();
+                for (BackupVersion surviving : tentativeCatalog.getVersions()) {
+                    if (initialVisibleIds.contains(surviving.getId())) {
+                        keptVisibleIds.add(surviving.getId());
+                    }
+                }
+                finalEstimate = fixedExtraBytes + estimateRetainedBytes(
+                    catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
+                    blobsByCasVersion, blobStoredLengths, packSummaryCount);
             }
             boolean evictedAny = !keptVisibleIds.equals(initialVisibleIds);
-
-            long finalEstimate = fixedExtraBytes + estimateRetainedBytes(
-                catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
-                blobsByCasVersion, blobStoredLengths, packSummaryCount);
 
             if (!evictedAny) {
                 return finalEstimate > maxBytes

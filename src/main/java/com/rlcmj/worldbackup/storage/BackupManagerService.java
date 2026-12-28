@@ -6,6 +6,7 @@ import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 import com.rlcmj.worldbackup.core.PortablePaths;
+import com.rlcmj.worldbackup.progress.ProgressSink;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -337,6 +338,22 @@ public final class BackupManagerService {
         return BackupRepository.mutateCatalog(repository, () -> compactLocked(repository, expectedWorldId));
     }
 
+    public static boolean hasLegacyVersions(BackupCatalog catalog) {
+        if (catalog == null) return false;
+        for (BackupVersion version : catalog.getVersions()) {
+            if (!version.isCas()) return true;
+        }
+        return false;
+    }
+
+    public MigrationResult migrateLegacyToCas(Path repository, String expectedWorldId,
+                                              BackupCancellation cancellation,
+                                              ProgressSink progress) throws BackupException {
+        return new LegacyToCasMigrator(new ArchiveStore(), catalogs,
+            path -> Files.getFileStore(path).getUsableSpace())
+            .migrate(repository, expectedWorldId, cancellation, progress);
+    }
+
     private CompactResult compactLocked(Path repository, String expectedWorldId) throws BackupException {
         if (repository == null || !Files.exists(repository, LinkOption.NOFOLLOW_LINKS)) {
             return new CompactResult(0L, 0L, 0L, false, null, 0);
@@ -553,6 +570,33 @@ public final class BackupManagerService {
         public boolean isAbortedForSafety() { return abortedForSafety; }
         public String getBlockingArchiveName() { return blockingArchiveName; }
         public int getCleanedItems() { return cleanedItems; }
+    }
+
+    public static final class MigrationResult {
+        private final int migratedVersions;
+        private final int removedLegacyArchives;
+        private final long bytesBefore;
+        private final long bytesAfter;
+        private final long reclaimedBytes;
+        private final List<String> warnings;
+
+        MigrationResult(int migratedVersions, int removedLegacyArchives,
+                        long bytesBefore, long bytesAfter, long reclaimedBytes,
+                        List<String> warnings) {
+            this.migratedVersions = migratedVersions;
+            this.removedLegacyArchives = removedLegacyArchives;
+            this.bytesBefore = bytesBefore;
+            this.bytesAfter = bytesAfter;
+            this.reclaimedBytes = reclaimedBytes;
+            this.warnings = Collections.unmodifiableList(new ArrayList<>(warnings));
+        }
+
+        public int getMigratedVersions() { return migratedVersions; }
+        public int getRemovedLegacyArchives() { return removedLegacyArchives; }
+        public long getBytesBefore() { return bytesBefore; }
+        public long getBytesAfter() { return bytesAfter; }
+        public long getReclaimedBytes() { return reclaimedBytes; }
+        public List<String> getWarnings() { return warnings; }
     }
 
     public static final class DeleteResult {
