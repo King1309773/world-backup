@@ -1131,36 +1131,110 @@ public final class BackupRepository {
                 .thenComparingInt(c -> c.index));
 
             Set<String> initialVisibleIds = new java.util.LinkedHashSet<>(keptVisibleIds);
-            long initialModelBytes = estimateRetainedBytes(catalog, keptVisibleIds,
-                indexJsonBytes, archiveSizes, blobsByCasVersion, blobStoredLengths,
-                packSummaryCount);
-            long fixedExtraBytes = (allowCompaction || !hasCasOrPacks)
-                ? Math.max(0L, diskBytes - initialModelBytes) : 0L;
-
-            for (IndexedCandidate candidate : eligibleOldestFirst) {
-                long currentEstimate = fixedExtraBytes + estimateRetainedBytes(
-                    catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
-                    blobsByCasVersion, blobStoredLengths, packSummaryCount);
-                if (currentEstimate <= maxBytes) {
+            boolean allCasVisibleOnly = true;
+            for (BackupVersion v : allVersions) {
+                if (!v.isCas() || !v.isVisible()) {
+                    allCasVisibleOnly = false;
                     break;
                 }
-                keptVisibleIds.remove(candidate.version.getId());
             }
 
-            // Never hide a legacy incremental ancestor whose archive must remain on disk anyway
-            // to support a surviving/protected descendant (hiding it saves 0 bytes).
-            BackupCatalog tentativeCatalog = retentionPlanner
-                .planKeepingVisibleIds(catalog, keptVisibleIds).getCatalog();
-            for (BackupVersion surviving : tentativeCatalog.getVersions()) {
-                if (initialVisibleIds.contains(surviving.getId())) {
-                    keptVisibleIds.add(surviving.getId());
+            long fixedExtraBytes;
+            long finalEstimate;
+            if (allCasVisibleOnly) {
+                // O(V + |B|) incremental CAS blob refcount simulation instead of rebuilding sets per candidate.
+                Map<String, Integer> blobRefCounts = new HashMap<>();
+                long liveBlobBytes = 0L;
+                long retainedRecipeBytes = 0L;
+                Set<String> countedArchives = new HashSet<>();
+                for (BackupVersion v : allVersions) {
+                    if (countedArchives.add(v.getArchiveName())) {
+                        Long size = archiveSizes.get(v.getArchiveName());
+                        if (size != null) retainedRecipeBytes += size;
+                    }
+                    Set<String> blobs = blobsByCasVersion.get(v.getId());
+                    if (blobs != null) {
+                        for (String sha : blobs) {
+                            Integer prev = blobRefCounts.get(sha);
+                            if (prev == null) {
+                                blobRefCounts.put(sha, 1);
+                                Integer stored = blobStoredLengths.get(sha);
+                                if (stored != null) {
+                                    liveBlobBytes += stored.longValue() + PackStore.INDEX_ENTRY_BYTES;
+                                }
+                            } else {
+                                blobRefCounts.put(sha, prev + 1);
+                            }
+                        }
+                    }
                 }
+                long packFixedOverhead = (long) (PackStore.HEADER_BYTES + 4 + PackStore.FOOTER_BYTES)
+                    * Math.max(1, packSummaryCount);
+                long currentModelBytes = indexJsonBytes + retainedRecipeBytes
+                    + (blobRefCounts.isEmpty() ? 0L : packFixedOverhead + liveBlobBytes);
+                fixedExtraBytes = allowCompaction ? Math.max(0L, diskBytes - currentModelBytes) : 0L;
+
+                for (IndexedCandidate candidate : eligibleOldestFirst) {
+                    if (fixedExtraBytes + currentModelBytes <= maxBytes) {
+                        break;
+                    }
+                    keptVisibleIds.remove(candidate.version.getId());
+                    Long recipeSize = archiveSizes.get(candidate.version.getArchiveName());
+                    if (recipeSize != null) {
+                        retainedRecipeBytes = Math.max(0L, retainedRecipeBytes - recipeSize);
+                    }
+                    Set<String> blobs = blobsByCasVersion.get(candidate.version.getId());
+                    if (blobs != null) {
+                        for (String sha : blobs) {
+                            Integer count = blobRefCounts.get(sha);
+                            if (count == null) continue;
+                            if (count <= 1) {
+                                blobRefCounts.remove(sha);
+                                Integer stored = blobStoredLengths.get(sha);
+                                if (stored != null) {
+                                    liveBlobBytes = Math.max(0L,
+                                        liveBlobBytes - (stored.longValue() + PackStore.INDEX_ENTRY_BYTES));
+                                }
+                            } else {
+                                blobRefCounts.put(sha, count - 1);
+                            }
+                        }
+                    }
+                    currentModelBytes = indexJsonBytes + retainedRecipeBytes
+                        + (blobRefCounts.isEmpty() ? 0L : packFixedOverhead + liveBlobBytes);
+                }
+                finalEstimate = fixedExtraBytes + currentModelBytes;
+            } else {
+                long initialModelBytes = estimateRetainedBytes(catalog, keptVisibleIds,
+                    indexJsonBytes, archiveSizes, blobsByCasVersion, blobStoredLengths,
+                    packSummaryCount);
+                fixedExtraBytes = (allowCompaction || !hasCasOrPacks)
+                    ? Math.max(0L, diskBytes - initialModelBytes) : 0L;
+
+                for (IndexedCandidate candidate : eligibleOldestFirst) {
+                    long currentEstimate = fixedExtraBytes + estimateRetainedBytes(
+                        catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
+                        blobsByCasVersion, blobStoredLengths, packSummaryCount);
+                    if (currentEstimate <= maxBytes) {
+                        break;
+                    }
+                    keptVisibleIds.remove(candidate.version.getId());
+                }
+
+                // Never hide a legacy incremental ancestor whose archive must remain on disk anyway
+                // to support a surviving/protected descendant (hiding it saves 0 bytes).
+                BackupCatalog tentativeCatalog = retentionPlanner
+                    .planKeepingVisibleIds(catalog, keptVisibleIds).getCatalog();
+                for (BackupVersion surviving : tentativeCatalog.getVersions()) {
+                    if (initialVisibleIds.contains(surviving.getId())) {
+                        keptVisibleIds.add(surviving.getId());
+                    }
+                }
+                finalEstimate = fixedExtraBytes + estimateRetainedBytes(
+                    catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
+                    blobsByCasVersion, blobStoredLengths, packSummaryCount);
             }
             boolean evictedAny = !keptVisibleIds.equals(initialVisibleIds);
-
-            long finalEstimate = fixedExtraBytes + estimateRetainedBytes(
-                catalog, keptVisibleIds, indexJsonBytes, archiveSizes,
-                blobsByCasVersion, blobStoredLengths, packSummaryCount);
 
             if (!evictedAny) {
                 return finalEstimate > maxBytes

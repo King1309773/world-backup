@@ -301,6 +301,85 @@ public class WorldZipExporterTest {
         assertNoFilesAtAll(exportsDir);
     }
 
+    @Test
+    public void exportValidatesIdentityBeforeCreatingExportsDirAndUsesShortTempPrefixAndSkipsSessionLock()
+            throws Exception {
+        // 1) Shared constant with ConfigSnapshot
+        assertEquals(com.rlcmj.worldbackup.config.ConfigSnapshot.EXPORTS_DIR_NAME,
+            WorldZipExporter.EXPORTS_DIR_NAME);
+        assertTrue(WorldZipExporter.STAGING_TEMP_PREFIX.length() <= 16);
+
+        // 2) Mismatched worldId must fail BEFORE creating worldbackup-exports/
+        Path gameDir = temp.newFolder("game-export-order").toPath();
+        Path world = Files.createDirectories(gameDir.resolve("saves/RealWorld"));
+        Path repo = Files.createDirectories(gameDir.resolve("backups/RealWorld"));
+        Files.write(world.resolve("level.dat"), randomBytes(1024, 910L));
+        BackupResult backup = new BackupRepository().createBackup(world, repo, "RealWorld", "Real",
+            BackupMode.INCREMENTAL, BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5,
+            70_000L, new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+        try {
+            new WorldZipExporter().exportWorldZip(gameDir, "WrongWorld", repo,
+                backup.getVersionId(), new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected catalog_mismatch");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.catalog_mismatch", expected.getTranslationKey());
+        }
+        assertFalse("worldbackup-exports/ must not be created when catalog identity check fails",
+            Files.exists(gameDir.resolve(WorldZipExporter.EXPORTS_DIR_NAME)));
+
+        // 3) CAS recipe/manifest containing session.lock pointing to an unstored SHA still exports cleanly
+        BackupCatalog catalog = new CatalogStore().load(repo);
+        com.rlcmj.worldbackup.core.BackupVersion v = catalog.getVersions().get(0);
+        CasRecipeStore.CasRecipe oldRecipe = CasRecipeStore.readVerified(
+            repo, v.getArchiveName(), v.getRecipeSha256(), new BackupCancellation());
+        Map<String, CasRecipeStore.RecipeEntry> entriesWithLock = new java.util.TreeMap<>(oldRecipe.entries);
+        String missingLockSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        entriesWithLock.put("session.lock", CasRecipeStore.RecipeEntry.fileBlob(8L, missingLockSha, null));
+        CasRecipeStore.CasRecipe patchedRecipe = new CasRecipeStore.CasRecipe(
+            oldRecipe.worldId, oldRecipe.versionId, entriesWithLock);
+        CasRecipeStore.WrittenRecipe written = CasRecipeStore.write(
+            repo, v.getArchiveName(), patchedRecipe, new BackupCancellation());
+        com.rlcmj.worldbackup.core.SnapshotManifest patchedManifest =
+            new com.rlcmj.worldbackup.core.SnapshotManifest(v.getManifest());
+        patchedManifest.put("session.lock",
+            new com.rlcmj.worldbackup.core.FileFingerprint(8L, 0L, missingLockSha));
+        com.rlcmj.worldbackup.core.BackupVersion patchedVersion =
+            com.rlcmj.worldbackup.core.BackupVersion.cas(v.getId(), v.getCreatedAt(), v.getTrigger(),
+                v.getArchiveName(), v.getOriginalBytes() + 8L, v.getArchiveBytes(),
+                v.getDurationMillis(), patchedManifest, written.sha256, v.getSemanticHash());
+        BackupCatalog patchedCatalog = BackupCatalog.empty(catalog.getWorldId(),
+            catalog.getDisplayName(), catalog.getFormatVersion());
+        patchedCatalog.add(patchedVersion);
+        new CatalogStore().save(repo, patchedCatalog);
+
+        WorldZipExporter.ExportResult lockExport = new WorldZipExporter().exportWorldZip(
+            gameDir, "RealWorld", repo, v.getId(), new BackupCancellation(), ProgressSink.NONE);
+        assertEquals(1, lockExport.getExportedFiles());
+        assertTrue(Files.exists(lockExport.getZipPath()));
+
+        // 4) Long CJK worldId exports cleanly without staging temp filename overflow
+        StringBuilder longWorldBuilder = new StringBuilder();
+        for (int i = 0; i < 40; i++) longWorldBuilder.append("存档测试");
+        String longWorldId = longWorldBuilder.toString();
+        Path longGame = temp.newFolder("game-long-cjk").toPath();
+        Path longWorld = Files.createDirectories(longGame.resolve("saves").resolve(longWorldId));
+        Path longRepo = Files.createDirectories(longGame.resolve("backups").resolve(longWorldId));
+        byte[] longLevel = randomBytes(512, 911L);
+        Files.write(longWorld.resolve("level.dat"), longLevel);
+        BackupResult longBackup = new BackupRepository().createBackup(longWorld, longRepo,
+            longWorldId, longWorldId, BackupMode.INCREMENTAL, BackupTrigger.MANUAL,
+            RetentionPolicy.recentOnly(10), 5, 80_000L, new BackupCancellation(),
+            CompressionProfile.BALANCED, true, false, BackupMetadataRequest.none(),
+            ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+        WorldZipExporter.ExportResult longExport = new WorldZipExporter().exportWorldZip(
+            longGame, longWorldId, longRepo, longBackup.getVersionId(),
+            new BackupCancellation(), ProgressSink.NONE);
+        assertEquals(1, longExport.getExportedFiles());
+        assertZipMatchesExpectedFiles(longExport.getZipPath(), longWorldId,
+            expectedMap("level.dat", longLevel));
+    }
+
     private static void assertZipMatchesExpectedFiles(Path zipPath, String worldFolder,
             Map<String, byte[]> expectedRelativeFiles) throws IOException {
         Map<String, byte[]> actual = new HashMap<>();

@@ -84,6 +84,19 @@ public class V180ClientUiLogicTest {
         assertTrue(GuiExportZip.exportLayoutFits(427, 240, 9));
         assertFalse(GuiExportZip.exportLayoutFits(140, 240, 9));
         assertFalse(GuiExportZip.exportLayoutFits(427, 100, 9));
+
+        // GuiExportZip stale progress suppression & error status color
+        assertFalse(GuiExportZip.shouldShowProgress(true, false));
+        assertFalse(GuiExportZip.shouldShowProgress(false, false));
+        assertTrue(GuiExportZip.shouldShowProgress(false, true));
+        assertEquals(0xFF7777, GuiExportZip.succeededOutcomeColor("worldbackup.error.path_escape"));
+        assertEquals(0x66FF66, GuiExportZip.succeededOutcomeColor("gui.worldbackup.status.folder_opened"));
+        assertEquals(0x66FF66, GuiExportZip.succeededOutcomeColor(null));
+
+        // GuiMilestonePrompt Ctrl+V requires field visible and focused
+        assertTrue(GuiMilestonePrompt.canHandlePaste(true, true));
+        assertFalse(GuiMilestonePrompt.canHandlePaste(false, true));
+        assertFalse(GuiMilestonePrompt.canHandlePaste(true, false));
     }
 
     @Test

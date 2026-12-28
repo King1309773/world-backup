@@ -86,6 +86,10 @@ public final class GuiMilestonePrompt extends GuiScreen {
         return width >= 140 && height >= 110 + Math.max(1, fontHeight);
     }
 
+    static boolean canHandlePaste(boolean visible, boolean focused) {
+        return visible && focused;
+    }
+
     @Override
     public void initGui() {
         boolean firstOpen = labelField == null;
@@ -182,7 +186,8 @@ public final class GuiMilestonePrompt extends GuiScreen {
         } else if ((keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER)
                 && confirmButton != null && confirmButton.enabled) {
             actionPerformed(confirmButton);
-        } else if (labelField != null && isKeyComboCtrlV(keyCode) && labelField.isFocused()) {
+        } else if (labelField != null && isKeyComboCtrlV(keyCode)
+                && canHandlePaste(labelField.getVisible(), labelField.isFocused())) {
             String clipboard = getClipboardString();
             String merged = evaluatePasteReplacement(labelField.getText(),
                 labelField.getCursorPosition(), labelField.getSelectionEnd(), clipboard);

@@ -46,6 +46,7 @@ public final class GuiExportZip extends GuiScreen {
         DateFormat.MEDIUM, DateFormat.MEDIUM, Locale.getDefault());
 
     private State state = State.READY;
+    private boolean exportAttemptStarted;
     private WorldZipExporter.ExportResult exportedResult;
     private Throwable exportFailure;
     private String statusMessageKey;
@@ -65,6 +66,15 @@ public final class GuiExportZip extends GuiScreen {
 
     static boolean exportLayoutFits(int width, int height, int fontHeight) {
         return width >= 160 && height >= 120 + 2 * Math.max(1, fontHeight);
+    }
+
+    static boolean shouldShowProgress(boolean readyState, boolean startedAttempt) {
+        return !readyState && startedAttempt;
+    }
+
+    static int succeededOutcomeColor(String statusKey) {
+        return statusKey != null && statusKey.startsWith("worldbackup.error.")
+            ? 0xFF7777 : 0x66FF66;
     }
 
     @Override
@@ -155,6 +165,7 @@ public final class GuiExportZip extends GuiScreen {
     private void startExport() {
         final Path gameDir = mc.gameDir.toPath();
         state = State.RUNNING;
+        exportAttemptStarted = false;
         exportedResult = null;
         exportFailure = null;
         statusMessageKey = null;
@@ -189,7 +200,9 @@ public final class GuiExportZip extends GuiScreen {
                     updateButtons();
                 }
             });
-        if (!accepted) {
+        if (accepted) {
+            exportAttemptStarted = true;
+        } else {
             state = State.FAILED;
             statusMessageKey = "worldbackup.message.busy";
             statusArguments = new Object[0];
@@ -248,7 +261,8 @@ public final class GuiExportZip extends GuiScreen {
             }
         }
 
-        ProgressSnapshot snapshot = state == State.READY ? null : coordinator.getExportProgress();
+        ProgressSnapshot snapshot = shouldShowProgress(state == State.READY, exportAttemptStarted)
+            ? coordinator.getExportProgress() : null;
         if (snapshot != null) {
             int panelWidth = Math.max(80, Math.min(320, width - 24));
             int panelHeight = Math.min(ProgressRenderer.getHeight(fontRenderer),
@@ -269,7 +283,7 @@ public final class GuiExportZip extends GuiScreen {
             outcomeLine = I18n.format("gui.worldbackup.export.succeeded",
                 BackupErrorFormatter.sanitizeDisplayText(exportedResult.getFileName()),
                 BackupManagerHeaderFormatter.formatBytes(exportedResult.getZipBytes()));
-            outcomeColor = 0x66FF66;
+            outcomeColor = succeededOutcomeColor(statusMessageKey);
             if (statusMessageKey != null) {
                 String sub = BackupErrorFormatter.format(statusMessageKey, statusArguments,
                     (k, v) -> I18n.format(k, v));

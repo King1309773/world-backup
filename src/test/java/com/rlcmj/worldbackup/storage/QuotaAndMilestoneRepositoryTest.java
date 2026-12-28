@@ -219,6 +219,61 @@ public class QuotaAndMilestoneRepositoryTest {
             BackupRepository.classifyCompactionAbort(transientIoReport));
     }
 
+    @Test
+    public void exitTriggerCasQuotaEvictionSweepsZeroLivePacksWithoutRewritingPartialPacks()
+            throws Exception {
+        Path world = temp.newFolder("world-exit-cas-quota").toPath();
+        Path repo = temp.newFolder("repo-exit-cas-quota").toPath();
+        BackupRepository repository = new BackupRepository();
+
+        // v1: unique 300 KiB file -> pack 1 (will become 0-live when v1 is evicted)
+        Files.write(world.resolve("v1-only.bin"), randomBytes(300 * 1024, 801L));
+        repository.createBackup(world, repo, "w", "W", BackupMode.INCREMENTAL,
+            BackupTrigger.SCHEDULED, RetentionPolicy.recentOnly(10), 5, 1000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+        Path pack1 = singlePackIn(repo.resolve(PackStore.PACKS_DIR), null);
+        Files.delete(world.resolve("v1-only.bin"));
+
+        // v2: shared 120 KiB file + unique 260 KiB file -> pack 2 (partially live when v2 evicted but v3 keeps shared)
+        Files.write(world.resolve("shared.bin"), randomBytes(120 * 1024, 802L));
+        Files.write(world.resolve("v2-only.bin"), randomBytes(260 * 1024, 803L));
+        repository.createBackup(world, repo, "w", "W", BackupMode.INCREMENTAL,
+            BackupTrigger.SCHEDULED, RetentionPolicy.recentOnly(10), 5, 2000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+        Path pack2 = singlePackIn(repo.resolve(PackStore.PACKS_DIR), pack1);
+        long pack2OriginalSize = Files.size(pack2);
+        Files.delete(world.resolve("v2-only.bin"));
+
+        // v3 (EXIT trigger): keeps shared.bin + adds small 40 KiB file, quota = 300 KiB.
+        // Evicts v1 and v2; EXIT must sweep 0-live pack1, while NOT rewriting partially-live pack2!
+        Files.write(world.resolve("v3-small.bin"), randomBytes(40 * 1024, 804L));
+        RetentionPolicy exitQuota = RetentionPolicy.of(10, 0, 0, 300L * 1024L, ZoneOffset.UTC);
+        BackupResult exitRes = repository.createBackup(world, repo, "w", "W", BackupMode.INCREMENTAL,
+            BackupTrigger.EXIT, exitQuota, 5, 3000L, new BackupCancellation(),
+            CompressionProfile.BALANCED, true, false, BackupMetadataRequest.none(),
+            ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        assertTrue(exitRes.isSuccess());
+        assertEquals(BackupQuotaWarning.NONE, exitRes.getQuotaWarning());
+        BackupCatalog after = new CatalogStore().load(repo);
+        assertEquals(1, after.getVersions().size());
+        assertEquals(exitRes.getVersionId(), after.getVersions().get(0).getId());
+        assertFalse("Zero-live pack1 must be swept even on EXIT trigger", Files.exists(pack1));
+        assertTrue("Partially-live pack2 must NOT be rewritten on EXIT trigger", Files.exists(pack2));
+        assertEquals("Partially-live pack2 size must remain untouched on EXIT trigger",
+            pack2OriginalSize, Files.size(pack2));
+    }
+
+    private static Path singlePackIn(Path packsDir, Path exclude) throws Exception {
+        try (java.util.stream.Stream<Path> s = Files.list(packsDir)) {
+            return s.filter(p -> p.getFileName().toString().endsWith(".wbpk"))
+                .filter(p -> exclude == null || !p.equals(exclude))
+                .findFirst().orElseThrow(() -> new AssertionError("Expected new pack in " + packsDir));
+        }
+    }
+
     private static byte[] randomBytes(int len, long seed) {
         byte[] out = new byte[len];
         new Random(seed).nextBytes(out);
