@@ -131,12 +131,14 @@ public final class ClientEventHandler {
         }
         long now = System.nanoTime();
         boolean afkPaused = false;
-        if (loaded && minecraft.player != null) {
+        if (shouldResetSessionTrackers(server)) {
+            afkTracker.reset();
+            dimensionChangePolicy.reset();
+        } else if (loaded && minecraft.player != null) {
             long afkThreshold = TimeUnit.MINUTES.toNanos(
                 Math.max(0, WorldBackupConfig.pauseScheduledWhenAfkMinutes));
-            boolean interacting = minecraft.player.isSwingInProgress
-                || minecraft.player.isHandActive()
-                || (minecraft.currentScreen != null && !minecraft.isGamePaused());
+            boolean interacting = isPlayerActivelyInteracting(
+                minecraft.player.isSwingInProgress, minecraft.player.isHandActive());
             afkPaused = afkTracker.update(server, true, minecraft.isGamePaused(),
                 minecraft.player.posX, minecraft.player.posY, minecraft.player.posZ,
                 minecraft.player.rotationYaw, minecraft.player.rotationPitch,
@@ -149,9 +151,6 @@ public final class ClientEventHandler {
                     minecraft.player.dimension, dimCooldown, now, coordinator.isBusy())) {
                 coordinator.requestSilently(server, BackupTrigger.DIMENSION_CHANGE);
             }
-        } else {
-            afkTracker.reset();
-            dimensionChangePolicy.reset();
         }
         boolean worldLoad = loaded && WorldBackupConfig.enabled
             && WorldBackupConfig.worldLoadEnabled;
@@ -218,8 +217,16 @@ public final class ClientEventHandler {
             12, 0xFFCC66);
     }
 
+    static boolean shouldResetSessionTrackers(Object server) {
+        return server == null;
+    }
+
+    static boolean isPlayerActivelyInteracting(boolean swingInProgress, boolean handActive) {
+        return swingInProgress || handActive;
+    }
+
     static boolean pauseActionsFit(int width, int height) {
-        return width >= 360 && height >= 180;
+        return width >= 360 && height >= 208;
     }
 
     @SubscribeEvent

@@ -477,5 +477,8 @@ public class ConfigSnapshotTest {
         BackupException failure = assertThrows(BackupException.class,
             () -> ConfigSnapshot.capture(gameDir));
         assertEquals("worldbackup.error.invalid_exclusion_pattern", failure.getTranslationKey());
+        // Resolving backupRoot alone for Backup Manager UI must still succeed despite invalid excludedPaths!
+        assertEquals(gameDir.resolve("backups").toAbsolutePath().normalize(),
+            ConfigSnapshot.resolveBackupRoot(gameDir));
     }
 }

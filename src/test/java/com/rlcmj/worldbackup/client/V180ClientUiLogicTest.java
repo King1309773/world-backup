@@ -106,6 +106,9 @@ public class V180ClientUiLogicTest {
         assertFalse(GuiBackupManager.migrateCasVisible(false, true, true, 180));
 
         assertTrue(ClientEventHandler.pauseActionsFit(427, 240));
+        assertTrue(ClientEventHandler.pauseActionsFit(360, 208));
+        assertFalse(ClientEventHandler.pauseActionsFit(360, 180));
+        assertFalse(ClientEventHandler.pauseActionsFit(360, 199));
         assertFalse(ClientEventHandler.pauseActionsFit(300, 240));
         assertFalse(ClientEventHandler.pauseActionsFit(427, 150));
     }

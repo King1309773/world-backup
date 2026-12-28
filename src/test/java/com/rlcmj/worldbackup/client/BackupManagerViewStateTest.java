@@ -118,4 +118,18 @@ public class BackupManagerViewStateTest {
         assertFalse(BackupManagerViewState.isRowHit(317, 40, 34, 43, 20, 300));
         assertTrue(BackupManagerViewState.isRowHit(20, 40, 34, 43, 20, 300));
     }
+
+    @Test
+    public void managerLayoutRowCountIsStableAcrossSelectionChangesIncluding256And300Heights() {
+        for (int height : new int[] { 220, 240, 256, 257, 295, 300, 340, 480 }) {
+            BackupManagerViewState.Layout unselected = GuiBackupManager.buildLayout(
+                427, height, 9, false, true, false);
+            BackupManagerViewState.Layout selected = GuiBackupManager.buildLayout(
+                427, height, 9, false, true, true);
+            assertEquals("Row count must not shrink when selecting a row at height=" + height,
+                unselected.rows, selected.rows);
+            assertEquals("rowsBottom must stay invariant across selection at height=" + height,
+                unselected.rowsBottom, selected.rowsBottom);
+        }
+    }
 }

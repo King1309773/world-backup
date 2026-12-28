@@ -387,4 +387,17 @@ public class ClientEventHandlerTest {
         policy.tick(server, false, true, interval, 112L * second, false, requester);
         assertEquals(1, requester.requests);
     }
+
+    @Test
+    public void transientNullPlayerOnSameServerPreservesDimensionTrackerAndIdleScreenDoesNotBlockAfk() {
+        assertFalse("Same server with transient null world/player during portal load must NOT reset trackers",
+            ClientEventHandler.shouldResetSessionTrackers(new Object()));
+        assertTrue("Disconnect (server == null) must reset trackers",
+            ClientEventHandler.shouldResetSessionTrackers(null));
+
+        assertFalse("Idle player with chat/inventory open must not be treated as actively interacting",
+            ClientEventHandler.isPlayerActivelyInteracting(false, false));
+        assertTrue(ClientEventHandler.isPlayerActivelyInteracting(true, false));
+        assertTrue(ClientEventHandler.isPlayerActivelyInteracting(false, true));
+    }
 }

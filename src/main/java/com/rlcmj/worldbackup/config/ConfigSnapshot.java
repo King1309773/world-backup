@@ -100,15 +100,12 @@ public final class ConfigSnapshot {
         this.pathExclusion = pathExclusion == null ? PathExclusionMatcher.NONE : pathExclusion;
     }
 
-    public static ConfigSnapshot capture(Path gameDir) throws BackupException {
-        return capture(gameDir, null);
+    public static Path resolveBackupRoot(Path gameDir) throws BackupException {
+        return resolveBackupRoot(gameDir, null);
     }
 
-    public static ConfigSnapshot capture(Path gameDir, Path activeWorldRoot)
+    private static Path resolveBackupRoot(Path gameDir, Path activeWorldRoot)
             throws BackupException {
-        CompressionProfile compressionProfile = Objects.requireNonNull(
-            WorldBackupConfig.compressionProfile, "compressionProfile");
-        boolean incrementalSnapshotEnabled = WorldBackupConfig.incrementalSnapshotEnabled;
         Path normalizedGameDir = absolute(gameDir, "gameDir");
         String configuredPath = WorldBackupConfig.backupPath;
         if (configuredPath == null || configuredPath.trim().isEmpty()) {
@@ -157,6 +154,20 @@ public final class ConfigSnapshot {
                     invalidPath, backupRoot.toString());
             }
         }
+        return backupRoot;
+    }
+
+    public static ConfigSnapshot capture(Path gameDir) throws BackupException {
+        return capture(gameDir, null);
+    }
+
+    public static ConfigSnapshot capture(Path gameDir, Path activeWorldRoot)
+            throws BackupException {
+        CompressionProfile compressionProfile = Objects.requireNonNull(
+            WorldBackupConfig.compressionProfile, "compressionProfile");
+        boolean incrementalSnapshotEnabled = WorldBackupConfig.incrementalSnapshotEnabled;
+        Path normalizedGameDir = absolute(gameDir, "gameDir");
+        Path backupRoot = resolveBackupRoot(normalizedGameDir, activeWorldRoot);
 
         PathExclusionMatcher pathExclusion = PathExclusionMatcher.compile(
             WorldBackupConfig.excludedPaths);

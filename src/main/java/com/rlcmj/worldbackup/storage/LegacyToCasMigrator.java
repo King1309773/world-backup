@@ -60,20 +60,35 @@ final class LegacyToCasMigrator {
     private static final int STREAM_BUFFER_BYTES = 65536;
     private static final String LEGACY_DATA_PREFIX = "data/";
 
+    @FunctionalInterface
+    interface RecipeWriter {
+        CasRecipeStore.WrittenRecipe write(Path repository, String archiveName,
+                                           CasRecipeStore.CasRecipe recipe,
+                                           BackupCancellation cancellation) throws BackupException;
+    }
+
     private final ArchiveStore archiveStore;
     private final CatalogStore catalogStore;
     private final DiskSpaceCheck.Probe spaceProbe;
+    private final RecipeWriter recipeWriter;
 
     LegacyToCasMigrator() {
         this(new ArchiveStore(), new CatalogStore(),
-            path -> Files.getFileStore(path).getUsableSpace());
+            path -> Files.getFileStore(path).getUsableSpace(),
+            CasRecipeStore::write);
     }
 
     LegacyToCasMigrator(ArchiveStore archiveStore, CatalogStore catalogStore,
                         DiskSpaceCheck.Probe spaceProbe) {
+        this(archiveStore, catalogStore, spaceProbe, CasRecipeStore::write);
+    }
+
+    LegacyToCasMigrator(ArchiveStore archiveStore, CatalogStore catalogStore,
+                        DiskSpaceCheck.Probe spaceProbe, RecipeWriter recipeWriter) {
         this.archiveStore = Objects.requireNonNull(archiveStore, "archiveStore");
         this.catalogStore = Objects.requireNonNull(catalogStore, "catalogStore");
         this.spaceProbe = Objects.requireNonNull(spaceProbe, "spaceProbe");
+        this.recipeWriter = Objects.requireNonNull(recipeWriter, "recipeWriter");
     }
 
     BackupManagerService.MigrationResult migrate(Path repository, String expectedWorldId,
@@ -101,8 +116,11 @@ final class LegacyToCasMigrator {
         long bytesBefore = storageHelper.measureInitialStorage(repo, sourceCatalog, cancellation)
             .getDiskBytes();
 
+        RestoreChainPlanner.indexVersions(sourceCatalog);
+
         List<BackupVersion> visibleLegacy = new ArrayList<>();
         Set<String> legacyArchiveNames = new LinkedHashSet<>();
+        Set<String> existingCasArchives = new HashSet<>();
         boolean hasAnyLegacy = false;
         for (BackupVersion version : sourceCatalog.getVersions()) {
             if (!version.isCas()) {
@@ -111,6 +129,8 @@ final class LegacyToCasMigrator {
                 if (version.isVisible()) {
                     visibleLegacy.add(version);
                 }
+            } else {
+                existingCasArchives.add(version.getArchiveName());
             }
         }
         if (!hasAnyLegacy) {
@@ -123,11 +143,21 @@ final class LegacyToCasMigrator {
 
         ProgressStep validating = progress.begin(ProgressStage.RESTORE_VALIDATE,
             ProgressUnit.FILES, visibleLegacy.size());
-        // Phase 1: Validate existing packs (if any) and every visible legacy restore chain BEFORE mutating disk.
+        // Phase 1: Validate existing packs, collision safety, and every visible legacy restore chain BEFORE mutating disk.
         boolean packsDirExisted = Files.exists(repo.resolve(PackStore.PACKS_DIR), LinkOption.NOFOLLOW_LINKS);
         boolean snapshotsDirExisted = Files.exists(repo.resolve(CasRecipeStore.SNAPSHOTS_DIR), LinkOption.NOFOLLOW_LINKS);
-        PackStore.PackIndex existingPackIndex = packsDirExisted
-            ? PackStore.openIndex(repo, cancellation) : PackStore.openIndex(repo, cancellation);
+        Path existingSnapshotsDir = CasRecipeStore.resolveSnapshotsDir(repo, false);
+        for (BackupVersion target : visibleLegacy) {
+            String plannedRecipeName = PortablePaths.requireSafeBasename(
+                target.getId() + CasRecipeStore.RECIPE_EXT);
+            if (existingCasArchives.contains(plannedRecipeName)
+                    || (existingSnapshotsDir != null
+                        && Files.exists(existingSnapshotsDir.resolve(plannedRecipeName),
+                            LinkOption.NOFOLLOW_LINKS))) {
+                throw new BackupException("worldbackup.error.restore_chain");
+            }
+        }
+        PackStore.PackIndex existingPackIndex = PackStore.openIndex(repo, cancellation);
         if (!existingPackIndex.getCorruptPacks().isEmpty()) {
             String badPack = existingPackIndex.getCorruptPacks().iterator().next();
             throw new BackupException("worldbackup.error.archive_corrupt_named", badPack);
@@ -164,6 +194,9 @@ final class LegacyToCasMigrator {
             List<Map<String, FileFingerprint>> selected = RestoreChainPlanner.planSelectedPayloads(descriptions);
             plans.add(new LegacyVersionPlan(target, chain, selected));
             for (Map.Entry<String, FileFingerprint> entry : target.getManifest().getFiles().entrySet()) {
+                if (RestoreChainPlanner.SESSION_LOCK.equals(entry.getKey())) {
+                    continue;
+                }
                 FileFingerprint fp = entry.getValue();
                 String dedupKey = entry.getKey() + "\0" + fp.getSize() + "\0" + fp.getSha256();
                 if (!uniquePayloadSizes.containsKey(dedupKey)) {
@@ -198,11 +231,18 @@ final class LegacyToCasMigrator {
                     Map<String, CasRecipeStore.RecipeEntry> entries = new TreeMap<>();
                     Map<String, String> semanticDigests = new TreeMap<>();
                     Map<String, SourceRef> sourcesByPath = buildSourceLookup(repo, plan);
+                    SnapshotManifest cleanedManifest = new SnapshotManifest();
+                    long cleanedOriginalBytes = 0L;
 
                     for (Map.Entry<String, FileFingerprint> item : plan.target.getManifest().getFiles().entrySet()) {
                         checkCancellation(cancellation);
                         String relPath = item.getKey();
+                        if (RestoreChainPlanner.SESSION_LOCK.equals(relPath)) {
+                            continue;
+                        }
                         FileFingerprint fp = item.getValue();
+                        cleanedManifest.put(relPath, fp);
+                        cleanedOriginalBytes = saturatingAdd(cleanedOriginalBytes, fp.getSize());
                         String cacheKey = relPath + "\0" + fp.getSize() + "\0" + fp.getSha256();
                         ConvertedFile cached = convertedCache.get(cacheKey);
                         if (cached != null) {
@@ -229,13 +269,13 @@ final class LegacyToCasMigrator {
                     }
 
                     String semanticHash = ChangeDetector.combineManifestHash(
-                        plan.target.getManifest(), semanticDigests);
+                        cleanedManifest, semanticDigests);
                     long versionPackDelta = Math.max(0L, writer.getTotalWrittenBytes() - bytesBeforeVersion);
                     CasRecipeStore.CasRecipe recipe = new CasRecipeStore.CasRecipe(
                         sourceCatalog.getWorldId(), plan.target.getId(), entries);
-                    pendingRecipes.add(new PendingRecipe(plan.target, recipe, semanticHash, versionPackDelta));
+                    pendingRecipes.add(new PendingRecipe(plan.target, cleanedManifest,
+                        cleanedOriginalBytes, recipe, semanticHash, versionPackDelta));
                 }
-                totalNewPackBytes = writer.getTotalWrittenBytes();
                 createdPacks.addAll(writer.commit());
             }
             writing.complete();
@@ -244,12 +284,15 @@ final class LegacyToCasMigrator {
             ProgressStep verifying = progress.begin(ProgressStage.ARCHIVE_VERIFY,
                 ProgressUnit.FILES, pendingRecipes.size());
             Map<String, BackupVersion> migratedById = new LinkedHashMap<>();
+            Path snapshotsDir = repo.resolve(CasRecipeStore.SNAPSHOTS_DIR).toAbsolutePath().normalize();
             for (PendingRecipe pending : pendingRecipes) {
                 checkCancellation(cancellation);
                 String recipeArchiveName = pending.original.getId() + CasRecipeStore.RECIPE_EXT;
-                CasRecipeStore.WrittenRecipe written = CasRecipeStore.write(
+                Path plannedRecipePath = snapshotsDir.resolve(recipeArchiveName).normalize();
+                // Phase 1 proved this recipe did not pre-exist; record before write so post-publish failures roll back cleanly.
+                createdRecipes.add(plannedRecipePath);
+                CasRecipeStore.WrittenRecipe written = recipeWriter.write(
                     repo, recipeArchiveName, pending.recipe, cancellation);
-                createdRecipes.add(written.path);
 
                 long archiveBytes = pending.packBytesDelta + written.bytes;
                 BackupVersion migrated = BackupVersion.cas(
@@ -257,10 +300,10 @@ final class LegacyToCasMigrator {
                     pending.original.getCreatedAt(),
                     pending.original.getTrigger(),
                     recipeArchiveName,
-                    pending.original.getOriginalBytes(),
+                    pending.cleanedOriginalBytes,
                     archiveBytes,
                     pending.original.getDurationMillis(),
-                    pending.original.getManifest(),
+                    pending.cleanedManifest,
                     written.sha256,
                     pending.semanticHash);
                 if (!pending.original.getLabel().isEmpty() || pending.original.isPinned()) {
@@ -507,8 +550,12 @@ final class LegacyToCasMigrator {
                     break;
                 }
                 if (n > 0) {
-                    fullDigest.update(blockBuf, filled, n);
                     totalRead += n;
+                    if (totalRead > expected.getSize()) {
+                        throw RestoredTreeVerifier.withArchiveName(
+                            new BackupException("worldbackup.error.archive_corrupt"), archiveName);
+                    }
+                    fullDigest.update(blockBuf, filled, n);
                     filled += n;
                     writing.advance(n);
                     if (filled == blockBuf.length) {
@@ -534,7 +581,7 @@ final class LegacyToCasMigrator {
             semanticDigest);
     }
 
-    private static void extractAndVerifyToFile(ZipFile zip, ZipEntry entry, Path target,
+    static void extractAndVerifyToFile(ZipFile zip, ZipEntry entry, Path target,
             FileFingerprint expected, String archiveName, ProgressStep writing,
             BackupCancellation cancellation) throws BackupException, IOException {
         CRC32 crc = new CRC32();
@@ -548,9 +595,13 @@ final class LegacyToCasMigrator {
             while ((n = in.read(buf)) >= 0) {
                 cancellation.check();
                 if (n > 0) {
+                    total += n;
+                    if (total > expected.getSize()) {
+                        throw RestoredTreeVerifier.withArchiveName(
+                            new BackupException("worldbackup.error.archive_corrupt"), archiveName);
+                    }
                     out.write(buf, 0, n);
                     digest.update(buf, 0, n);
-                    total += n;
                     writing.advance(n);
                 }
             }
@@ -715,13 +766,18 @@ final class LegacyToCasMigrator {
 
     private static final class PendingRecipe {
         final BackupVersion original;
+        final SnapshotManifest cleanedManifest;
+        final long cleanedOriginalBytes;
         final CasRecipeStore.CasRecipe recipe;
         final String semanticHash;
         final long packBytesDelta;
 
-        PendingRecipe(BackupVersion original, CasRecipeStore.CasRecipe recipe,
+        PendingRecipe(BackupVersion original, SnapshotManifest cleanedManifest,
+                      long cleanedOriginalBytes, CasRecipeStore.CasRecipe recipe,
                       String semanticHash, long packBytesDelta) {
             this.original = original;
+            this.cleanedManifest = cleanedManifest;
+            this.cleanedOriginalBytes = cleanedOriginalBytes;
             this.recipe = recipe;
             this.semanticHash = semanticHash;
             this.packBytesDelta = packBytesDelta;

@@ -211,7 +211,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         backupSession = requestedSession;
         final Path game = mc.gameDir.toPath();
         loadController.startStreaming((cancellation, progress, updated) -> {
-                Path loadedRepository = ConfigSnapshot.capture(game).getBackupRoot()
+                Path loadedRepository = ConfigSnapshot.resolveBackupRoot(game)
                     .resolve(worldFolder);
                 if (requestedSafetyMode) {
                     List<Path> copies = safetyStore.list(game, worldFolder, cancellation, progress);
@@ -576,7 +576,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             } else {
                 Path targetRepo = repository != null
                     ? repository
-                    : resolveSafeWorldRepository(ConfigSnapshot.capture(game).getBackupRoot(), worldFolder);
+                    : resolveSafeWorldRepository(ConfigSnapshot.resolveBackupRoot(game), worldFolder);
                 targetDir = manager.prepareDirectoryToOpen(targetRepo);
             }
             OpenGlHelper.openFile(targetDir.toFile());
@@ -594,7 +594,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             () -> {
                 Path targetRepo = knownRepo != null
                     ? knownRepo
-                    : resolveSafeWorldRepository(ConfigSnapshot.capture(gameDir).getBackupRoot(), worldFolder);
+                    : resolveSafeWorldRepository(ConfigSnapshot.resolveBackupRoot(gameDir), worldFolder);
                 return manager.compact(targetRepo, worldFolder);
             },
             new BackupCoordinator.MaintenanceCallback<BackupManagerService.CompactResult>() {
@@ -637,7 +637,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             () -> {
                 Path targetRepo = knownRepo != null
                     ? knownRepo
-                    : resolveSafeWorldRepository(ConfigSnapshot.capture(gameDir).getBackupRoot(), worldFolder);
+                    : resolveSafeWorldRepository(ConfigSnapshot.resolveBackupRoot(gameDir), worldFolder);
                 return manager.migrateLegacyToCas(targetRepo, worldFolder,
                     new BackupCancellation(), ProgressSink.NONE);
             },
@@ -1013,12 +1013,20 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             diff.getAddedCount(), diff.getModifiedCount(), diff.getDeletedCount(), dimText.toString());
     }
 
+    static BackupManagerViewState.Layout buildLayout(int width, int height, int fontHeight,
+            boolean completedBanner, boolean backupMetadata, boolean hasSelection) {
+        // Reserve filter and diff summary bars stably at height >= 220 so selecting a bottom
+        // row never shrinks layout.rows and causes reconcile() to drop the selection.
+        boolean filterBar = backupMetadata && height >= 220;
+        boolean showDiff = backupMetadata && height >= 220;
+        return new BackupManagerViewState.Layout(width, height, fontHeight,
+            completedBanner, backupMetadata, filterBar, showDiff);
+    }
+
     private BackupManagerViewState.Layout layout() {
         boolean backupMetadata = listState != null && !safetyMode;
-        boolean filterBar = showFilterBar();
-        boolean showDiff = backupMetadata && height >= 220 && selectedVersion() != null;
-        return new BackupManagerViewState.Layout(width, height, fontRenderer.FONT_HEIGHT,
-            status.completedKey != null, backupMetadata, filterBar, showDiff);
+        return buildLayout(width, height, fontRenderer.FONT_HEIGHT,
+            status.completedKey != null, backupMetadata, selectedVersion() != null);
     }
     private int visibleRows() { return layout().rows; }
     private int firstFooterTop() { return height - 76; }

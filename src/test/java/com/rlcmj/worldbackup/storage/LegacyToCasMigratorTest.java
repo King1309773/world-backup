@@ -221,6 +221,138 @@ public class LegacyToCasMigratorTest {
         assertFalse(Files.exists(repo.resolve(CasRecipeStore.SNAPSHOTS_DIR)));
     }
 
+    @Test
+    public void rejectsPreexistingCollidingRecipeWithoutOverwritingOrDeletingItAndRollsBackPostPublishFailure()
+            throws Exception {
+        Path world = temp.newFolder("world-collide-mig").toPath();
+        Path repo = temp.newFolder("repo-collide-mig").toPath();
+        BackupRepository backups = new BackupRepository();
+
+        Files.write(world.resolve("level.dat"), randomBytes(2048, 801L));
+        BackupResult r1 = backups.createBackup(world, repo, "w", "W", BackupMode.FULL,
+            BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5, 1000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, false, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        // Pre-place a colliding snapshots/<id>.wbsnap.gz file on disk (e.g. from prior state)
+        Path snapshotsDir = Files.createDirectories(repo.resolve(CasRecipeStore.SNAPSHOTS_DIR));
+        Path colliding = snapshotsDir.resolve(r1.getVersionId() + CasRecipeStore.RECIPE_EXT);
+        byte[] sentinel = "DO-NOT-DESTROY".getBytes(StandardCharsets.UTF_8);
+        Files.write(colliding, sentinel);
+
+        try {
+            new BackupManagerService().migrateLegacyToCas(
+                repo, "w", new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected restore_chain failure on pre-existing colliding recipe");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.restore_chain", expected.getTranslationKey());
+        }
+        assertArrayEquals("Pre-existing colliding recipe must NOT be overwritten or deleted",
+            sentinel, Files.readAllBytes(colliding));
+
+        // Remove colliding sentinel and test post-publish failure inside recipe writer (e.g. readVerified throws)
+        Files.delete(colliding);
+        Files.delete(snapshotsDir);
+        LegacyToCasMigrator failingAfterWrite = new LegacyToCasMigrator(
+            new ArchiveStore(), new CatalogStore(), path -> Long.MAX_VALUE,
+            (repository, archiveName, recipe, cancellation) -> {
+                Path dir = CasRecipeStore.resolveSnapshotsDir(repository, true);
+                try {
+                    Files.write(dir.resolve(archiveName), "published-before-verify-fail".getBytes(StandardCharsets.UTF_8));
+                } catch (java.io.IOException e) {
+                    throw new RuntimeException(e);
+                }
+                throw new BackupException("worldbackup.error.archive_write");
+            });
+        try {
+            failingAfterWrite.migrate(repo, "w", new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected archive_write");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.archive_write", expected.getTranslationKey());
+        }
+        assertFalse("Orphan recipe published before throw must be rolled back",
+            Files.exists(repo.resolve(CasRecipeStore.SNAPSHOTS_DIR).resolve(
+                r1.getVersionId() + CasRecipeStore.RECIPE_EXT)));
+        assertFalse("Newly created snapshots/ dir must be removed on rollback",
+            Files.exists(repo.resolve(CasRecipeStore.SNAPSHOTS_DIR)));
+    }
+
+    @Test
+    public void migratesLegacyVersionContainingSessionLockInManifestAndRejectsOversizedZipStream()
+            throws Exception {
+        Path world = temp.newFolder("world-lock-mig").toPath();
+        Path repo = temp.newFolder("repo-lock-mig").toPath();
+        BackupRepository backups = new BackupRepository();
+
+        byte[] levelBytes = randomBytes(1024, 810L);
+        Files.write(world.resolve("level.dat"), levelBytes);
+        BackupResult r1 = backups.createBackup(world, repo, "w", "W", BackupMode.FULL,
+            BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5, 1000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, false, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        // Inject session.lock into the legacy manifest (simulating older format 1/2 snapshots)
+        byte[] lockBytes = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+        Path lockFile = world.resolve("session.lock");
+        Files.write(lockFile, lockBytes);
+        long lockMtime = Files.getLastModifiedTime(lockFile).toMillis();
+        String lockSha = PackStore.sha256Hex(lockBytes);
+        CatalogStore store = new CatalogStore();
+        BackupCatalog loaded = store.load(repo);
+        BackupVersion v = loaded.getVersions().get(0);
+        com.rlcmj.worldbackup.core.SnapshotManifest withLock =
+            new com.rlcmj.worldbackup.core.SnapshotManifest(v.getManifest());
+        withLock.put("session.lock", new com.rlcmj.worldbackup.core.FileFingerprint(
+            lockBytes.length, lockMtime, lockSha));
+        BackupVersion patched = new BackupVersion(v.getId(), v.getCreatedAt(), v.getTrigger(),
+            v.getMode(), v.getArchiveName(), v.getParentId(), v.getBaseId(), v.isVisible(),
+            v.getOriginalBytes() + lockBytes.length, v.getArchiveBytes(), v.getDurationMillis(), withLock,
+            v.getChangedPaths(), v.getDeletedPaths());
+        BackupCatalog patchedCat = BackupCatalog.empty(loaded.getWorldId(),
+            loaded.getDisplayName(), loaded.getFormatVersion());
+        patchedCat.add(patched);
+        store.save(repo, patchedCat);
+
+        // Rebuild legacy zip via ArchiveStore.write so metadata.json + data/session.lock are authentic
+        Files.deleteIfExists(repo.resolve(v.getArchiveName()));
+        new ArchiveStore().write(repo, v.getArchiveName(), world, withLock,
+            Arrays.asList("level.dat", "session.lock"), java.util.Collections.emptyList(),
+            new BackupCancellation(), CompressionProfile.BALANCED, ProgressSink.NONE,
+            BackgroundIoLimiter.unlimited());
+
+        BackupManagerService.MigrationResult mig = new BackupManagerService().migrateLegacyToCas(
+            repo, "w", new BackupCancellation(), ProgressSink.NONE);
+        assertEquals(1, mig.getMigratedVersions());
+        BackupCatalog after = store.load(repo);
+        assertFalse("Migrated CAS manifest must omit session.lock",
+            after.getVersions().get(0).getManifest().getFiles().containsKey("session.lock"));
+        new BackupRestorer().validateAvailability(repo, "w", r1.getVersionId());
+
+        // Also verify extractAndVerifyToFile aborts as soon as bytes exceed expected.getSize()
+        Path oversizedZip = temp.newFile("oversized.zip").toPath();
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
+                Files.newOutputStream(oversizedZip), StandardCharsets.UTF_8)) {
+            zos.putNextEntry(new java.util.zip.ZipEntry("data/region/r.0.0.mca"));
+            zos.write(new byte[128 * 1024]); // 128 KiB actual stream
+            zos.closeEntry();
+        }
+        Path outTemp = temp.newFolder("extract-cap").toPath().resolve("out.mca");
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(oversizedZip.toFile(), StandardCharsets.UTF_8)) {
+            com.rlcmj.worldbackup.core.FileFingerprint tinyExpected =
+                new com.rlcmj.worldbackup.core.FileFingerprint(1024L, 0L,
+                    "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+            try {
+                LegacyToCasMigrator.extractAndVerifyToFile(zf, zf.getEntry("data/region/r.0.0.mca"),
+                    outTemp, tinyExpected, "oversized.zip",
+                    com.rlcmj.worldbackup.progress.ProgressStep.NONE, new BackupCancellation());
+                fail("Expected archive_corrupt on oversized stream");
+            } catch (BackupException expected) {
+                assertTrue(expected.getTranslationKey().startsWith("worldbackup.error.archive_corrupt"));
+                assertTrue("Must stop writing before streaming full 128 KiB", Files.size(outTemp) < 128 * 1024);
+            }
+        }
+    }
+
     private static byte[] randomBytes(int len, long seed) {
         byte[] out = new byte[len];
         new Random(seed).nextBytes(out);
