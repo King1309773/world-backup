@@ -88,18 +88,18 @@ final class BackupManagerViewState {
             left = Math.max(8, width / 2 - 210);
             right = Math.min(width - 8, width / 2 + 210);
             statusTop = height - 76 - Math.max(12, this.fontHeight + 3);
-            headerTop = 34 + (banner ? this.fontHeight + 4 : 0);
-            int afterHeader = headerTop + (backupMetadata ? this.fontHeight + 8 : 0);
             if (filterBar) {
-                filterTop = afterHeader - 2;
-                rowsTop = filterTop + 22;
+                headerTop = banner ? 34 + this.fontHeight + 4 : 24;
+                filterTop = headerTop + (backupMetadata ? this.fontHeight + 3 : 0);
+                rowsTop = filterTop + 19;
             } else {
+                headerTop = 34 + (banner ? this.fontHeight + 4 : 0);
                 filterTop = -1;
-                rowsTop = afterHeader;
+                rowsTop = headerTop + (backupMetadata ? this.fontHeight + 8 : 0);
             }
             if (diffSummary) {
-                diffTop = statusTop - this.fontHeight - 4;
-                rowsBottom = diffTop - 4;
+                diffTop = statusTop - this.fontHeight - 3;
+                rowsBottom = diffTop - 2;
             } else {
                 diffTop = -1;
                 rowsBottom = statusTop - 7;

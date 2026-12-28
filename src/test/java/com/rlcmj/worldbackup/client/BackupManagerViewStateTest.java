@@ -131,5 +131,10 @@ public class BackupManagerViewStateTest {
             assertEquals("rowsBottom must stay invariant across selection at height=" + height,
                 unselected.rowsBottom, selected.rowsBottom);
         }
+        // Default 854x480 window (scaled 427x240) must fit at least 2 complete backup cards alongside filter & diff bars
+        BackupManagerViewState.Layout defaultWindow = GuiBackupManager.buildLayout(
+            427, 240, 9, false, true, true);
+        assertTrue("Default 427x240 scaled window should fit >= 2 backup cards, got " + defaultWindow.rows,
+            defaultWindow.rows >= 2);
     }
 }

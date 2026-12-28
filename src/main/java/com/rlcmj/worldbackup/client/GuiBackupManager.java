@@ -166,12 +166,12 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         int filterRight = contentRight();
         int filterPinWidth = Math.max(56, Math.min(92, (filterRight - filterLeft) / 3));
         int searchWidth = Math.max(1, (filterRight - filterLeft) - filterPinWidth - 4);
-        int filterY = Math.max(28, layout().filterTop);
-        searchField = new GuiTextField(100, fontRenderer, filterLeft, filterY, searchWidth, 18);
+        int filterY = Math.max(24, layout().filterTop);
+        searchField = new GuiTextField(100, fontRenderer, filterLeft, filterY, searchWidth, 16);
         searchField.setMaxStringLength(80);
         searchField.setText(searchQuery);
-        buttonList.add(new GuiButton(FILTER_PINNED, filterLeft + searchWidth + 4, filterY - 1,
-            filterPinWidth, 20, ""));
+        buttonList.add(new GuiButton(FILTER_PINNED, filterLeft + searchWidth + 4, filterY,
+            filterPinWidth, 16, ""));
         Keyboard.enableRepeatEvents(true);
         if (newlyActive) {
             if (returningToSaveMetadata) {
@@ -410,14 +410,14 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         boolean showFilter = showFilterBar();
         if (searchField != null) {
             BackupManagerViewState.Layout currentLayout = layout();
-            searchField.y = Math.max(28, currentLayout.filterTop);
+            searchField.y = Math.max(24, currentLayout.filterTop);
             searchField.setVisible(showFilter);
         }
         GuiButton filterPinnedBtn = find(FILTER_PINNED);
         filterPinnedBtn.visible = showFilter;
         filterPinnedBtn.enabled = showFilter && navigationEnabled;
         if (showFilter) {
-            filterPinnedBtn.y = Math.max(27, layout().filterTop - 1);
+            filterPinnedBtn.y = Math.max(24, layout().filterTop);
             filterPinnedBtn.displayString = ProgressDisplayModel.fitText(
                 I18n.format(pinnedOnly ? "gui.worldbackup.filter_pinned_on"
                     : "gui.worldbackup.filter_pinned_off"),
