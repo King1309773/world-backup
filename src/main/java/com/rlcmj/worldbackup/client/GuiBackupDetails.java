@@ -57,7 +57,7 @@ public final class GuiBackupDetails extends GuiScreen {
     private final DateFormat dateFormat = DateFormat.getDateTimeInstance(
         DateFormat.MEDIUM, DateFormat.MEDIUM, Locale.getDefault());
     private final DateFormat shortDateFormat = DateFormat.getDateTimeInstance(
-        DateFormat.SHORT, DateFormat.SHORT, Locale.getDefault());
+        DateFormat.SHORT, DateFormat.MEDIUM, Locale.getDefault());
 
     private final List<BackupVersion> baselineCandidates;
     private int baselineIndex;

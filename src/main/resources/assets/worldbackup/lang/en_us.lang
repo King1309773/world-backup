@@ -352,3 +352,7 @@ gui.worldbackup.details_screen.compare_prev=Compare: Previous
 gui.worldbackup.details_screen.compare_initial=Compare: Initial (All)
 gui.worldbackup.details_screen.compare_version=Compare: %s
 gui.worldbackup.details_screen.meta_chain=Parent %s · Base %s
+gui.worldbackup.restore_safety=Restore Safety Copy
+gui.worldbackup.confirm_safety_restore.title=Restore Safety Copy
+gui.worldbackup.confirm_safety_restore.message=Restore safety copy %s back into saves/? Your current world will first be moved to a new safety copy; the source safety copy remains intact.
+gui.worldbackup.status.safety_restored=Safety copy restored. Your previous world was saved as a new safety copy.

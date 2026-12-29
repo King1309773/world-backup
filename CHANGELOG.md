@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.12.0（2026-12-29）
+
+- **一键恢复安全副本（“撤销恢复”，`SafetyCopyStore.restore` + `GuiBackupManager`）**：备份管理界面切入「安全副本」视图后，新增「恢复安全副本」按钮（经二次确认并走单飞恢复通道执行）。系统先完整校验安全副本树（拦截符号链接、特殊文件、Windows 重解析点与缺失 `level.dat`）、扫描生成清单并在 `worldbackup-tmp/` 暂存复检副本（源安全副本本身保持完好不改动），再复用与常规恢复完全一致的 `OverwriteRestoreTransaction` 原子交换事务，将当前世界移入新的安全副本保护后替换生效并自动刷新客户端存档列表缓存，任何异常均自动回滚。
+- **全仓库统一重解析点安全加固与详情页时间精化**：为 `PackCompactor.deleteRegularQuietly` 与 `BackupManagerListLoader.hasCatalog` 补齐 Windows `0x400` 重解析点拦截，使存储层与目录加载层安全校验口径 100% 统一；`GuiBackupDetails` 顶部对比按钮时间戳改为包含秒级精度，避免同一分钟内多个无标签恢复点在切换对比时文案重名。
+
 ## 1.11.0（2026-12-29）
 
 - **高性能作用域 Pack 读取会话与编解码器复用（`PackStore.PackReadSession` + `PackWriteSession`）**：新增带 LRU 上限（32 句柄）的作用域读取会话，在 CAS 恢复（`BackupRestorer`）、独立 ZIP 导出（`WorldZipExporter`）、空间整理压缩（`PackCompactor`）及深度 SHA-256 审计（`RepositoryIntegrityAuditor`）全程复用已校验的 `.wbpk` `FileChannel`、zlib `Inflater` 与 `MessageDigest`，并在 `PackWriteSession` 中复用 `Deflater`，大幅削减 Windows NTFS 上万次区块读取时的重复打开/关闭文件句柄与原生编解码器分配开销；同时为 `PackStore` 与 `CasRecipeStore` 补齐 Windows 重解析点（`0x400`）安全校验。

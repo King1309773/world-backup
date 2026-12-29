@@ -117,5 +117,12 @@ public class GuiBackupDetailsTest {
         assertEquals("b-id", forTieA.get(0).getId());
         assertEquals("c-id", forTieA.get(1).getId());
         assertNull(forTieA.get(2));
+
+        // Safety restore button gating mirrors strict restore preconditions
+        assertTrue(GuiBackupManager.safetyRestoreEnabled(true, true, true, true, true, true, false));
+        assertFalse(GuiBackupManager.safetyRestoreEnabled(true, true, true, true, true, false, false)); // world loaded
+        assertFalse(GuiBackupManager.safetyRestoreEnabled(true, true, true, true, true, true, true)); // busy
+        assertFalse(GuiBackupManager.safetyRestoreEnabled(true, true, false, true, true, true, false)); // not safety mode
+        assertFalse(GuiBackupManager.safetyRestoreEnabled(true, true, true, true, false, true, false)); // no selection
     }
 }
