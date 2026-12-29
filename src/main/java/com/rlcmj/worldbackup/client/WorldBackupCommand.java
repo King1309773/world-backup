@@ -1,10 +1,17 @@
 package com.rlcmj.worldbackup.client;
 
+import com.rlcmj.worldbackup.config.ConfigSnapshot;
 import com.rlcmj.worldbackup.config.WorldBackupConfig;
+import com.rlcmj.worldbackup.core.BackupCancellation;
+import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.BackupVersion;
+import com.rlcmj.worldbackup.core.PortablePaths;
+import com.rlcmj.worldbackup.progress.ProgressSink;
 import com.rlcmj.worldbackup.progress.ProgressSnapshot;
 import com.rlcmj.worldbackup.runtime.BackupCoordinator;
+import com.rlcmj.worldbackup.storage.BackupManagerService;
+import com.rlcmj.worldbackup.storage.RepositoryIntegrityAuditor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.command.CommandBase;
@@ -17,6 +24,7 @@ import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
 
+import java.nio.file.Path;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,19 +34,20 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Zero-keybind client-side command: {@code /worldbackup now | milestone [label...] | status}
+ * Zero-keybind client-side command: {@code /worldbackup now | milestone [label...] | status | verify}
  * (alias {@code /wb}).
  */
 @SideOnly(Side.CLIENT)
 public final class WorldBackupCommand extends CommandBase {
     private static final List<String> SUBCOMMANDS = Collections.unmodifiableList(
-        Arrays.asList("now", "milestone", "status"));
+        Arrays.asList("now", "milestone", "status", "verify"));
 
     interface CommandActions {
         boolean isSingleplayerLoaded();
         void triggerManualBackup();
         void triggerMilestoneBackup(String label);
         void showStatus();
+        void triggerVerifyIntegrity();
         void sendMessage(String translationKey, Object... args);
         String defaultMilestoneLabel();
     }
@@ -110,7 +119,8 @@ public final class WorldBackupCommand extends CommandBase {
             return;
         }
         String sub = args[0].trim().toLowerCase(Locale.ROOT);
-        if (!"now".equals(sub) && !"milestone".equals(sub) && !"status".equals(sub)) {
+        if (!"now".equals(sub) && !"milestone".equals(sub)
+                && !"status".equals(sub) && !"verify".equals(sub)) {
             actions.sendMessage("worldbackup.command.usage");
             return;
         }
@@ -137,6 +147,8 @@ public final class WorldBackupCommand extends CommandBase {
                 return;
             }
             actions.triggerMilestoneBackup(label);
+        } else if ("verify".equals(sub)) {
+            actions.triggerVerifyIntegrity();
         } else {
             actions.showStatus();
         }
@@ -198,6 +210,80 @@ public final class WorldBackupCommand extends CommandBase {
             String summary = PauseMenuStatusFormatter.format(scheduled, remaining, afkPaused,
                 last, System.nanoTime(), (key, args) -> I18n.format(key, args));
             sender.sendMessage(new TextComponentString(summary));
+        }
+
+        @Override
+        public void triggerVerifyIntegrity() {
+            Minecraft mc = Minecraft.getMinecraft();
+            IntegratedServer server = loadedServer();
+            if (mc == null || server == null) {
+                sendMessage("worldbackup.command.singleplayer_only");
+                return;
+            }
+            final Path repository;
+            final String worldId;
+            try {
+                worldId = PortablePaths.requireSafeBasename(server.getFolderName());
+                Path backupRoot = ConfigSnapshot.resolveBackupRoot(mc.gameDir.toPath());
+                repository = backupRoot.resolve(worldId);
+            } catch (BackupException failure) {
+                sendMessage(failure.getTranslationKey(), failure.getArguments());
+                return;
+            } catch (RuntimeException failure) {
+                sendMessage("worldbackup.command.verify.failed",
+                    failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage());
+                return;
+            }
+            final IntegratedServer originServer = server;
+            boolean accepted = coordinator.requestMaintenance(
+                () -> new BackupManagerService().auditIntegrity(
+                    repository, worldId, new BackupCancellation(), ProgressSink.NONE),
+                new BackupCoordinator.MaintenanceCallback<RepositoryIntegrityAuditor.AuditReport>() {
+                    private void sendIfSameWorld(String key, Object... args) {
+                        Minecraft cur = Minecraft.getMinecraft();
+                        if (cur == null || cur.world == null || cur.player == null
+                                || cur.getIntegratedServer() != originServer) {
+                            return;
+                        }
+                        cur.player.sendMessage(new TextComponentTranslation(key, args));
+                    }
+
+                    @Override
+                    public void succeeded(RepositoryIntegrityAuditor.AuditReport report) {
+                        if (report.getTotalVisibleVersions() == 0 && report.getTotalPacksScanned() == 0
+                                && report.isHealthy()) {
+                            sendIfSameWorld("worldbackup.command.verify.empty");
+                        } else if (report.isHealthy()) {
+                            sendIfSameWorld("worldbackup.command.verify.healthy",
+                                report.getHealthyVersions(),
+                                report.getVerifiedBlobs(),
+                                report.getVerifiedArchives(),
+                                BackupManagerHeaderFormatter.formatBytes(report.getTotalBytesHashed()));
+                        } else {
+                            sendIfSameWorld("worldbackup.command.verify.corrupt",
+                                report.getCorruptVersions(),
+                                report.getTotalVisibleVersions(),
+                                report.getCorruptPacks().size());
+                        }
+                    }
+
+                    @Override
+                    public void failed(Throwable failure) {
+                        if (failure instanceof BackupException) {
+                            BackupException be = (BackupException) failure;
+                            sendIfSameWorld(be.getTranslationKey(), be.getArguments());
+                        } else {
+                            String detail = failure == null || failure.getMessage() == null
+                                ? "unknown" : failure.getMessage();
+                            sendIfSameWorld("worldbackup.command.verify.failed", detail);
+                        }
+                    }
+                });
+            if (!accepted) {
+                sendMessage("worldbackup.message.busy");
+            } else {
+                sendMessage("worldbackup.command.verify.started");
+            }
         }
 
         @Override

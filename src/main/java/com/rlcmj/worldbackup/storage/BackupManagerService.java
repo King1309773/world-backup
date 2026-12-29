@@ -354,6 +354,15 @@ public final class BackupManagerService {
             .migrate(repository, expectedWorldId, cancellation, progress);
     }
 
+    public RepositoryIntegrityAuditor.AuditReport auditIntegrity(Path repository,
+                                                                 String expectedWorldId,
+                                                                 BackupCancellation cancellation,
+                                                                 ProgressSink progress)
+            throws BackupException {
+        return new RepositoryIntegrityAuditor(catalogs, new ArchiveStore())
+            .audit(repository, expectedWorldId, cancellation, progress);
+    }
+
     private CompactResult compactLocked(Path repository, String expectedWorldId) throws BackupException {
         if (repository == null || !Files.exists(repository, LinkOption.NOFOLLOW_LINKS)) {
             return new CompactResult(0L, 0L, 0L, false, null, 0);
