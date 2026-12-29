@@ -71,11 +71,11 @@ public final class RepositoryIntegrityAuditor {
         lock.lock();
         try {
             checkCancellation(effective);
-            if (!existsFailClosed(normalized)) {
+            if (!RestoredTreeVerifier.existsOrPathEscape(normalized)) {
                 return AuditReport.empty(elapsedMillis(startNanos));
             }
             Path repo = requireSafeRepository(normalized);
-            if (!existsFailClosed(repo.resolve("index.json"))) {
+            if (!RestoredTreeVerifier.existsOrPathEscape(repo.resolve("index.json"))) {
                 return AuditReport.empty(elapsedMillis(startNanos));
             }
             RestoredTreeVerifier.validateCatalogFile(repo, dosReader);
@@ -328,8 +328,10 @@ public final class RepositoryIntegrityAuditor {
             return archive;
         } catch (BackupException failure) {
             throw failure;
+        } catch (NoSuchFileException missing) {
+            throw new BackupException("worldbackup.error.archive_missing_named", missing, archiveName);
         } catch (IOException | RuntimeException failure) {
-            throw new BackupException("worldbackup.error.archive_missing_named", failure, archiveName);
+            throw new BackupException("worldbackup.error.archive_corrupt_named", failure, archiveName);
         }
     }
 
@@ -338,23 +340,12 @@ public final class RepositoryIntegrityAuditor {
             Path repo = repository.toAbsolutePath().normalize();
             BasicFileAttributes attr = Files.readAttributes(repo,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attr.isDirectory() || attr.isOther() || Files.isSymbolicLink(repo)
+            if (!attr.isDirectory() || attr.isOther() || attr.isSymbolicLink()
                     || RestoredTreeVerifier.isWindowsReparsePoint(repo, dosReader)
                     || !repo.equals(repo.toRealPath())) {
                 throw new IOException("unsafe repository");
             }
             return repo;
-        } catch (IOException | RuntimeException failure) {
-            throw new BackupException("worldbackup.error.path_escape", failure);
-        }
-    }
-
-    private static boolean existsFailClosed(Path path) throws BackupException {
-        try {
-            Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            return true;
-        } catch (NoSuchFileException missing) {
-            return false;
         } catch (IOException | RuntimeException failure) {
             throw new BackupException("worldbackup.error.path_escape", failure);
         }

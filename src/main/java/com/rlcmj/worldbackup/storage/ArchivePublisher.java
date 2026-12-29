@@ -3,7 +3,6 @@ package com.rlcmj.worldbackup.storage;
 import com.rlcmj.worldbackup.core.BackgroundIoLimiter;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 
-import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -11,7 +10,6 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -44,7 +42,7 @@ final class ArchivePublisher {
         Path rollback = null;
         try {
             Path parent = target.toAbsolutePath().normalize().getParent();
-            if (existsFailClosed(target)) {
+            if (RestoredTreeVerifier.existsFailClosed(target)) {
                 ArchiveBaseline targetBaseline = ArchiveBaseline.capture(target, cancellation);
                 rollback = copyToUniqueFile(target, targetBaseline, parent,
                     ".atomic-rollback", cancellation).path;
@@ -95,7 +93,7 @@ final class ArchivePublisher {
             validator.validate(publishTemp, cancellation, BackgroundIoLimiter.unlimited());
             publish.baseline.verifyMatches(verifiedBaseline.fingerprint, cancellation);
 
-            if (existsFailClosed(target)) {
+            if (RestoredTreeVerifier.existsFailClosed(target)) {
                 ArchiveBaseline targetBaseline = ArchiveBaseline.capture(target, cancellation);
                 PreparedFile saved = copyToUniqueFile(target, targetBaseline, parent,
                     ".rollback", cancellation);
@@ -128,7 +126,7 @@ final class ArchivePublisher {
                             StandardCopyOption.REPLACE_EXISTING);
                         rollback = null;
                     } else if (publishTemp == null
-                            || !Files.exists(publishTemp, LinkOption.NOFOLLOW_LINKS)) {
+                            || !RestoredTreeVerifier.existsFailClosed(publishTemp)) {
                         Files.deleteIfExists(target);
                     }
                 } catch (IOException restoreFailure) {
@@ -165,10 +163,9 @@ final class ArchivePublisher {
             try {
                 sourceBaseline.verify(cancellation);
                 ArchiveStore.PayloadFingerprint copied;
-                try (OutputStream opened = output;
-                     OutputStream buffered = new BufferedOutputStream(opened, PUBLISH_IO_BUFFER_BYTES)) {
-                    copied = copy(source, buffered, cancellation);
-                    buffered.flush();
+                try (OutputStream opened = output) {
+                    copied = copy(source, opened, cancellation);
+                    opened.flush();
                 }
                 sourceBaseline.verify(cancellation);
                 if (!ArchiveStore.sameFingerprint(copied, sourceBaseline.fingerprint)) {
@@ -221,15 +218,6 @@ final class ArchivePublisher {
         try (InputStream input = Files.newInputStream(file, StandardOpenOption.READ,
                 LinkOption.NOFOLLOW_LINKS)) {
             return ArchiveStore.fingerprint(input, buffer, cancellation, backgroundIo);
-        }
-    }
-
-    private static boolean existsFailClosed(Path path) throws IOException {
-        try {
-            Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            return true;
-        } catch (NoSuchFileException missing) {
-            return false;
         }
     }
 

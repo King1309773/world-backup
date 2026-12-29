@@ -248,7 +248,7 @@ public final class BackupManagerService {
             throws BackupException {
         BackupCancellation effective = cancellation != null ? cancellation : new BackupCancellation();
         checkCancellation(effective);
-        if (repository == null || !existsFailClosed(repository)) {
+        if (repository == null || !RestoredTreeVerifier.existsOrPathEscape(repository)) {
             return RepositoryStorageStats.initial(0L, sumLogicalVisibleBytes(catalog), true, 0L);
         }
         Path repo = requireRepository(repository);
@@ -280,7 +280,7 @@ public final class BackupManagerService {
             throws BackupException {
         BackupCancellation effective = cancellation != null ? cancellation : new BackupCancellation();
         checkCancellation(effective);
-        if (repository == null || !existsFailClosed(repository)) {
+        if (repository == null || !RestoredTreeVerifier.existsOrPathEscape(repository)) {
             return RepositoryStorageStats.complete(0L, sumLogicalVisibleBytes(catalog), 0L, null);
         }
         Path repo = requireRepository(repository);
@@ -380,18 +380,18 @@ public final class BackupManagerService {
                                                                  BackupCancellation cancellation,
                                                                  ProgressSink progress)
             throws BackupException {
-        return new RepositoryIntegrityAuditor(catalogs, new ArchiveStore())
+        return new RepositoryIntegrityAuditor(catalogs, new ArchiveStore(), dosReader)
             .audit(repository, expectedWorldId, cancellation, progress);
     }
 
     private CompactResult compactLocked(Path repository, String expectedWorldId,
                                         BackupCancellation cancellation) throws BackupException {
         checkCancellation(cancellation);
-        if (repository == null || !existsFailClosed(repository)) {
+        if (repository == null || !RestoredTreeVerifier.existsOrPathEscape(repository)) {
             return new CompactResult(0L, 0L, 0L, false, null, 0);
         }
         Path repo = requireRepository(repository);
-        if (!existsFailClosed(repo.resolve("index.json"))) {
+        if (!RestoredTreeVerifier.existsOrPathEscape(repo.resolve("index.json"))) {
             return new CompactResult(0L, 0L, 0L, false, null, 0);
         }
         CatalogStore.StampedCatalog stamped = catalogs.loadStamped(repo, cancellation);
@@ -546,17 +546,6 @@ public final class BackupManagerService {
 
     private boolean isWindowsReparsePoint(Path path) throws IOException {
         return RestoredTreeVerifier.isWindowsReparsePoint(path, dosReader);
-    }
-
-    private static boolean existsFailClosed(Path path) throws BackupException {
-        try {
-            Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            return true;
-        } catch (NoSuchFileException missing) {
-            return false;
-        } catch (IOException | RuntimeException failure) {
-            throw new BackupException("worldbackup.error.path_escape", failure);
-        }
     }
 
     private static long sumLogicalVisibleBytes(BackupCatalog catalog) {

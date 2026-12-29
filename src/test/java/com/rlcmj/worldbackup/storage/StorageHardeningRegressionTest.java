@@ -146,6 +146,18 @@ public class StorageHardeningRegressionTest {
             archive, p -> 0);
         ok.verifyUnchanged();
 
+        java.util.concurrent.atomic.AtomicReference<Object> flipFlag =
+            new java.util.concurrent.atomic.AtomicReference<>(0);
+        ArchivePublisher.PublishFileState flipping = ArchivePublisher.PublishFileState.capture(
+            archive, p -> flipFlag.get());
+        flipping.verifyUnchanged();
+        flipFlag.set(0x400);
+        assertThrows(IOException.class, flipping::verifyUnchanged);
+        flipFlag.set(null);
+        assertThrows(IOException.class, flipping::verifyUnchanged);
+        flipFlag.set("bad");
+        assertThrows(IOException.class, flipping::verifyUnchanged);
+
         ArchivePublisher.PublishFileState noDos = ArchivePublisher.PublishFileState.capture(
             archive, p -> { throw new UnsupportedOperationException("no dos"); });
         noDos.verifyUnchanged();
@@ -164,6 +176,18 @@ public class StorageHardeningRegressionTest {
         assertThrows(IOException.class, () -> SnapshotDependency.capture(
             index, cancel, com.rlcmj.worldbackup.core.BackgroundIoLimiter.unlimited(), p -> "bad"));
 
+        java.util.concurrent.atomic.AtomicReference<Object> flipFlag =
+            new java.util.concurrent.atomic.AtomicReference<>(0);
+        SnapshotDependency flipping = SnapshotDependency.capture(
+            index, cancel, com.rlcmj.worldbackup.core.BackgroundIoLimiter.unlimited(), p -> flipFlag.get());
+        flipping.verify(index, cancel);
+        flipFlag.set(0x400);
+        assertThrows(IOException.class, () -> flipping.verify(index, cancel));
+        flipFlag.set(null);
+        assertThrows(IOException.class, () -> flipping.verify(index, cancel));
+        flipFlag.set("bad");
+        assertThrows(IOException.class, () -> flipping.verify(index, cancel));
+
         SnapshotDependency ok = SnapshotDependency.capture(
             index, cancel, com.rlcmj.worldbackup.core.BackgroundIoLimiter.unlimited(),
             p -> { throw new UnsupportedOperationException("no dos"); });
@@ -171,7 +195,7 @@ public class StorageHardeningRegressionTest {
     }
 
     @Test
-    public void repositoryIntegrityAuditorRejectsReparseRepoAndIndex() throws Exception {
+    public void repositoryIntegrityAuditorAndManagerRejectReparseRepoIndexAndArchive() throws Exception {
         Path root = temp.newFolder("audit-reparse").toPath().toRealPath();
         Path missingRepo = root.resolve("missing-repo");
         RepositoryIntegrityAuditor.AuditReport emptyReport = new RepositoryIntegrityAuditor()
@@ -181,8 +205,23 @@ public class StorageHardeningRegressionTest {
         assertEquals(0, emptyReport.getTotalVisibleVersions());
 
         Path repo = Files.createDirectory(root.resolve("repo"));
-        new CatalogStore().save(repo, BackupCatalog.empty("World", "World"));
+        Path source = Files.createDirectory(root.resolve("source"));
+        Files.write(source.resolve("level.dat"), new byte[] { 1, 2, 3 });
+        String archiveName = "20261229-120000-000-abcdef01-full.zip";
+        com.rlcmj.worldbackup.core.SnapshotManifest manifest = new SnapshotScanner()
+            .scan(source, null, null, new BackupCancellation());
+        new ArchiveStore().write(repo, archiveName, source, manifest,
+            java.util.Collections.singletonList("level.dat"), java.util.Collections.emptyList(),
+            new BackupCancellation());
+        BackupCatalog catalog = BackupCatalog.empty("World", "World");
+        catalog.add(new com.rlcmj.worldbackup.core.BackupVersion(
+            "v1", 1000L, com.rlcmj.worldbackup.core.BackupTrigger.MANUAL,
+            com.rlcmj.worldbackup.core.BackupMode.FULL, archiveName, null, null, true,
+            3L, Files.size(repo.resolve(archiveName)), 10L, manifest,
+            java.util.Collections.singletonList("level.dat"), java.util.Collections.emptyList()));
+        new CatalogStore().save(repo, catalog);
         Path index = repo.resolve("index.json");
+        Path archive = repo.resolve(archiveName);
 
         RepositoryIntegrityAuditor flagRepo = new RepositoryIntegrityAuditor(
             new CatalogStore(), new ArchiveStore(),
@@ -200,11 +239,24 @@ public class StorageHardeningRegressionTest {
                 com.rlcmj.worldbackup.progress.ProgressSink.NONE));
         assertEquals("worldbackup.error.path_escape", indexErr.getTranslationKey());
 
-        RepositoryIntegrityAuditor nullDos = new RepositoryIntegrityAuditor(
-            new CatalogStore(), new ArchiveStore(), p -> null);
-        BackupException nullErr = assertThrows(BackupException.class,
-            () -> nullDos.audit(repo, "World", new BackupCancellation(),
+        RepositoryIntegrityAuditor flagArchive = new RepositoryIntegrityAuditor(
+            new CatalogStore(), new ArchiveStore(),
+            p -> p.toAbsolutePath().normalize().equals(archive) ? 0x400 : 0);
+        RepositoryIntegrityAuditor.AuditReport archiveReport = flagArchive.audit(
+            repo, "World", new BackupCancellation(),
+            com.rlcmj.worldbackup.progress.ProgressSink.NONE);
+        assertFalse("Reparse legacy archive must be marked corrupt by auditor", archiveReport.isHealthy());
+        assertEquals(java.util.Collections.singletonList("v1"), archiveReport.getCorruptVersionIds());
+
+        // BackupManagerService forwards dosReader to auditIntegrity and fails closed in compact/storage
+        BackupManagerService nullDosManager = new BackupManagerService(
+            new CatalogStore(), new RetentionPlanner(), p -> null);
+        BackupException mgrAuditErr = assertThrows(BackupException.class,
+            () -> nullDosManager.auditIntegrity(repo, "World", new BackupCancellation(),
                 com.rlcmj.worldbackup.progress.ProgressSink.NONE));
-        assertEquals("worldbackup.error.path_escape", nullErr.getTranslationKey());
+        assertEquals("worldbackup.error.path_escape", mgrAuditErr.getTranslationKey());
+        BackupException mgrCompactErr = assertThrows(BackupException.class,
+            () -> nullDosManager.compact(repo, "World"));
+        assertEquals("worldbackup.error.path_escape", mgrCompactErr.getTranslationKey());
     }
 }
