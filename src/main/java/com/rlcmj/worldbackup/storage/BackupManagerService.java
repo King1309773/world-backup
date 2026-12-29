@@ -146,7 +146,8 @@ public final class BackupManagerService {
                     BasicFileAttributes containerAttr = Files.readAttributes(container,
                         BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                     if (!containerAttr.isDirectory() || containerAttr.isOther()
-                            || Files.isSymbolicLink(container) || !container.equals(container.toRealPath())) {
+                            || Files.isSymbolicLink(container) || isWindowsReparsePoint(container)
+                            || !container.equals(container.toRealPath())) {
                         throw new IOException("unsafe snapshots directory");
                     }
                 }
@@ -156,7 +157,7 @@ public final class BackupManagerService {
                 BasicFileAttributes attributes = Files.readAttributes(archive,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 if (!attributes.isRegularFile() || attributes.isOther()
-                        || Files.isSymbolicLink(archive)) {
+                        || Files.isSymbolicLink(archive) || isWindowsReparsePoint(archive)) {
                     throw new IOException("archive is not a direct regular file");
                 }
                 Files.delete(archive);
@@ -335,7 +336,14 @@ public final class BackupManagerService {
     }
 
     public CompactResult compact(Path repository, String expectedWorldId) throws BackupException {
-        return BackupRepository.mutateCatalog(repository, () -> compactLocked(repository, expectedWorldId));
+        return compact(repository, expectedWorldId, new BackupCancellation());
+    }
+
+    public CompactResult compact(Path repository, String expectedWorldId,
+                                 BackupCancellation cancellation) throws BackupException {
+        BackupCancellation effective = cancellation != null ? cancellation : new BackupCancellation();
+        return BackupRepository.mutateCatalog(repository,
+            () -> compactLocked(repository, expectedWorldId, effective));
     }
 
     public static boolean hasLegacyVersions(BackupCatalog catalog) {
@@ -363,7 +371,9 @@ public final class BackupManagerService {
             .audit(repository, expectedWorldId, cancellation, progress);
     }
 
-    private CompactResult compactLocked(Path repository, String expectedWorldId) throws BackupException {
+    private CompactResult compactLocked(Path repository, String expectedWorldId,
+                                        BackupCancellation cancellation) throws BackupException {
+        checkCancellation(cancellation);
         if (repository == null || !Files.exists(repository, LinkOption.NOFOLLOW_LINKS)) {
             return new CompactResult(0L, 0L, 0L, false, null, 0);
         }
@@ -371,7 +381,6 @@ public final class BackupManagerService {
         if (!Files.exists(repo.resolve("index.json"), LinkOption.NOFOLLOW_LINKS)) {
             return new CompactResult(0L, 0L, 0L, false, null, 0);
         }
-        BackupCancellation cancellation = new BackupCancellation();
         CatalogStore.StampedCatalog stamped = catalogs.loadStamped(repo, cancellation);
         BackupCatalog catalog = stamped.getCatalog();
         validateIdentity(catalog, expectedWorldId);
@@ -386,6 +395,7 @@ public final class BackupManagerService {
             }
         }
         DiskInventory before = scanBoundedDiskInventory(repo, retainedZips, retainedRecipes, cancellation);
+        checkCancellation(cancellation);
         int cleanedItems = deleteUnreferencedManagedTopLevelFiles(repo, retainedZips);
 
         PackCompactor.CompactionReport report = PackCompactor.eager().collectAndCompact(
@@ -412,7 +422,8 @@ public final class BackupManagerService {
                 }
                 BasicFileAttributes attr = Files.readAttributes(entry,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                if (attr.isRegularFile() && !attr.isOther() && !Files.isSymbolicLink(entry)) {
+                if (attr.isRegularFile() && !attr.isOther() && !Files.isSymbolicLink(entry)
+                        && !isWindowsReparsePoint(entry)) {
                     if (Files.deleteIfExists(entry)) {
                         removed++;
                     }

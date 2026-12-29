@@ -358,6 +358,18 @@ public class WorldZipExporterTest {
         assertEquals(1, lockExport.getExportedFiles());
         assertTrue(Files.exists(lockExport.getZipPath()));
 
+        // 4) Stale .export-*.building temp files are cleaned up on next export while real ZIPs stay untouched
+        Path exportsDir = gameDir.resolve(WorldZipExporter.EXPORTS_DIR_NAME);
+        Path staleBuilding = Files.write(exportsDir.resolve(".export-stale-crash.building"),
+            new byte[] { 1, 2, 3 });
+        Path userZip = Files.write(exportsDir.resolve("keep-me.zip"), new byte[] { 4, 5 });
+        WorldZipExporter.ExportResult secondExport = new WorldZipExporter().exportWorldZip(
+            gameDir, "RealWorld", repo, v.getId(), new BackupCancellation(), ProgressSink.NONE);
+        assertTrue(Files.exists(secondExport.getZipPath()));
+        assertFalse("Stale .export-*.building must be cleaned on next export", Files.exists(staleBuilding));
+        assertTrue("Unrelated user .zip must never be touched", Files.exists(userZip));
+        assertTrue("Previous export .zip must remain intact", Files.exists(lockExport.getZipPath()));
+
         // 4) Long CJK worldId exports cleanly without staging temp filename overflow
         StringBuilder longWorldBuilder = new StringBuilder();
         for (int i = 0; i < 40; i++) longWorldBuilder.append("存档测试");

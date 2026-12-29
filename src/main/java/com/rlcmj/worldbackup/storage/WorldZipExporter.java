@@ -210,6 +210,7 @@ public final class WorldZipExporter {
             validation.complete();
 
             RestoredTreeVerifier.requireSameDirectory(exportsDir, exportsIdentity);
+            cleanupStaleTemps(exportsDir);
             String baseStem = formatBaseStem(safeWorldId, targetVersion);
             staging = Files.createTempFile(exportsDir, STAGING_TEMP_PREFIX, ".building");
 
@@ -272,6 +273,33 @@ public final class WorldZipExporter {
                 }
             }
         }
+    }
+
+    static int cleanupStaleTemps(Path exportsDir) {
+        int removed = 0;
+        try (java.nio.file.DirectoryStream<Path> stream = Files.newDirectoryStream(exportsDir)) {
+            for (Path entry : stream) {
+                String name = entry.getFileName().toString();
+                if (!name.startsWith(STAGING_TEMP_PREFIX) || !name.endsWith(".building")) {
+                    continue;
+                }
+                Path normalized = entry.toAbsolutePath().normalize();
+                if (!exportsDir.equals(normalized.getParent())) {
+                    continue;
+                }
+                BasicFileAttributes attr = Files.readAttributes(normalized,
+                    BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (attr.isRegularFile() && !attr.isOther() && !attr.isSymbolicLink()
+                        && !Files.isSymbolicLink(normalized)
+                        && !RestoredTreeVerifier.isWindowsReparsePoint(normalized)
+                        && Files.deleteIfExists(normalized)) {
+                    removed++;
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Best-effort cleanup of interrupted export temps.
+        }
+        return removed;
     }
 
     private static CasRecipeStore.CasRecipe validateCasHeaderAndLocations(
