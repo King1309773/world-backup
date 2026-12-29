@@ -316,6 +316,23 @@ final class RestoredTreeVerifier {
         return failure;
     }
 
+    static boolean existsFailClosed(Path path) throws IOException {
+        try {
+            Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return true;
+        } catch (NoSuchFileException missing) {
+            return false;
+        }
+    }
+
+    static boolean existsOrPathEscape(Path path) throws BackupException {
+        try {
+            return existsFailClosed(path);
+        } catch (IOException | RuntimeException failure) {
+            throw pathEscape(path, failure);
+        }
+    }
+
     static void validateCatalogFile(Path repository) throws BackupException {
         validateCatalogFile(repository, DEFAULT_DOS_READER);
     }
@@ -324,14 +341,15 @@ final class RestoredTreeVerifier {
             throws BackupException {
         Path index = repository.resolve("index.json").normalize();
         requireDirectChild(repository, index, "index.json");
-        if (!Files.exists(index, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
         try {
-            BasicFileAttributes attributes = Files.readAttributes(index,
-                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            BasicFileAttributes attributes;
+            try {
+                attributes = Files.readAttributes(index,
+                    BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            } catch (NoSuchFileException missing) {
+                return;
+            }
             if (!attributes.isRegularFile() || attributes.isOther() || attributes.isSymbolicLink()
-                    || Files.isSymbolicLink(index)
                     || isWindowsReparsePoint(index, dosReader)
                     || !index.toRealPath().getParent().equals(repository)) {
                 throw pathEscape(index);

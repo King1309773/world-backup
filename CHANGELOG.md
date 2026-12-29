@@ -1,5 +1,13 @@
 # 更新日志
 
+## 1.20.0（2026-12-29）
+
+- **归档发布器、增量依赖快照与深度审计安全/吞吐加固（`ArchivePublisher` + `SnapshotDependency` + `RepositoryIntegrityAuditor` + `BackupManagerService` + `RestoredTreeVerifier`）**：
+  - `ArchivePublisher.PublishFileState` 补齐 `isOther()` 与 Windows `0x400` 重解析点（fail-closed）校验；发布目标及回滚暂存探测统一改为共享 `RestoredTreeVerifier.existsFailClosed`（仅捕获 `NoSuchFileException`），避免 `AccessDeniedException` 导致跳过回滚保护或误删目标；归档指纹读取与回滚复制缓冲从 `8 KiB` 提升至 `64 KiB`。
+  - `SnapshotDependency` 补齐 `isOther()` 与 Windows `0x400` 重解析点（fail-closed）校验（持久化 `dosReader` 供 `verify` 复用、统一使用规范路径与完整 `FileTime` 精度），使预检与提交期间对 `index.json` 和父归档的身份校验与仓库层完全对齐。
+  - `RepositoryIntegrityAuditor`、`RestoredTreeVerifier.validateCatalogFile` 与 `BackupManagerService`（`measureInitialStorage`/`measureCompletedStorage` 探测 `repository`，`compactLocked` 与审计探测 `repository` 和 `index.json`，并向审计透传 `dosReader`）统一采用 `NoSuchFileException` fail-closed 存在性探测，防止不可读/权限受限仓库被静默视作“空健康仓库”，并细分缺失与损坏归档异常分类。
+- **安全副本列表文案净化（`GuiBackupManager`）**：`formatSafetyPrimaryLine` 在解析完时间戳后对展示名称执行不截断尾部时间戳的 `BackupErrorFormatter.sanitizePathText` 净化，过滤 `§` 颜色码与控制字符。
+
 ## 1.19.0（2026-12-29）
 
 - **全生产模块 DOS 重解析点 Fail-Closed 统一加固**：`RestoredTreeVerifier`、`SafetyCopyStore`、`BackupManagerService`、`WorldSnapshotController` 与 `BackupManagerListLoader` 的 Windows `dos:attributes` 检查统一收紧为 fail-closed——当文件系统支持 DOS 属性视图却返回 `null` 或非 `Number` 值时默认视作高危重解析点拒绝访问（仍仅对不支持 DOS 视图的 `UnsupportedOperationException` 放行）。
