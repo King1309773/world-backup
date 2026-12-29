@@ -187,6 +187,10 @@ public class V180ClientUiLogicTest {
             "worldbackup.command.verify.empty",
             "worldbackup.command.verify.healthy",
             "worldbackup.command.verify.corrupt",
+            "worldbackup.command.verify.corrupt_pack",
+            "worldbackup.command.verify.cancelled",
+            "worldbackup.command.verify.cancelling",
+            "worldbackup.command.verify.not_running",
             "worldbackup.command.verify.failed",
             "gui.worldbackup.details_button",
             "gui.worldbackup.details_screen.title",
@@ -201,10 +205,13 @@ public class V180ClientUiLogicTest {
             "gui.worldbackup.details_screen.no_changes",
             "gui.worldbackup.details_screen.no_filter_matches",
             "gui.worldbackup.details_screen.deep_verify",
+            "gui.worldbackup.details_screen.cancel_verify",
             "gui.worldbackup.details_screen.back",
             "gui.worldbackup.details_screen.verify_running",
+            "gui.worldbackup.details_screen.verify_cancelled",
             "gui.worldbackup.details_screen.verify_healthy",
-            "gui.worldbackup.details_screen.verify_corrupt"
+            "gui.worldbackup.details_screen.verify_corrupt",
+            "gui.worldbackup.details_screen.verify_corrupt_pack"
         };
         for (String key : requiredV180Keys) {
             assertTrue("Missing EN key: " + key, en.containsKey(key) && !en.get(key).trim().isEmpty());

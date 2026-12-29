@@ -23,6 +23,8 @@ import net.minecraft.util.text.TextComponentString;
 import net.minecraft.util.text.TextComponentTranslation;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import java.nio.file.Path;
 import java.time.ZoneId;
@@ -39,6 +41,7 @@ import java.util.Objects;
  */
 @SideOnly(Side.CLIENT)
 public final class WorldBackupCommand extends CommandBase {
+    private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final List<String> SUBCOMMANDS = Collections.unmodifiableList(
         Arrays.asList("now", "milestone", "status", "verify"));
 
@@ -48,6 +51,7 @@ public final class WorldBackupCommand extends CommandBase {
         void triggerMilestoneBackup(String label);
         void showStatus();
         void triggerVerifyIntegrity();
+        void cancelVerifyIntegrity();
         void sendMessage(String translationKey, Object... args);
         String defaultMilestoneLabel();
     }
@@ -110,6 +114,12 @@ public final class WorldBackupCommand extends CommandBase {
             }
             return matches;
         }
+        if (args.length == 2 && args[0] != null
+                && "verify".equalsIgnoreCase(args[0].trim())) {
+            String prefix = args[1] == null ? "" : args[1].toLowerCase(Locale.ROOT);
+            return "cancel".startsWith(prefix)
+                ? Collections.singletonList("cancel") : Collections.emptyList();
+        }
         return Collections.emptyList();
     }
 
@@ -148,7 +158,12 @@ public final class WorldBackupCommand extends CommandBase {
             }
             actions.triggerMilestoneBackup(label);
         } else if ("verify".equals(sub)) {
-            actions.triggerVerifyIntegrity();
+            if (args.length >= 2 && args[1] != null
+                    && "cancel".equalsIgnoreCase(args[1].trim())) {
+                actions.cancelVerifyIntegrity();
+            } else {
+                actions.triggerVerifyIntegrity();
+            }
         } else {
             actions.showStatus();
         }
@@ -226,18 +241,15 @@ public final class WorldBackupCommand extends CommandBase {
                 worldId = PortablePaths.requireSafeBasename(server.getFolderName());
                 Path backupRoot = ConfigSnapshot.resolveBackupRoot(mc.gameDir.toPath());
                 repository = backupRoot.resolve(worldId);
-            } catch (BackupException failure) {
-                sendMessage(failure.getTranslationKey(), failure.getArguments());
-                return;
-            } catch (RuntimeException failure) {
-                sendMessage("worldbackup.command.verify.failed",
-                    failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage());
+            } catch (Throwable failure) {
+                sender.sendMessage(new TextComponentString(
+                    BackupErrorFormatter.format(failure, (k, args) -> I18n.format(k, args))));
                 return;
             }
             final IntegratedServer originServer = server;
-            boolean accepted = coordinator.requestMaintenance(
-                () -> new BackupManagerService().auditIntegrity(
-                    repository, worldId, new BackupCancellation(), ProgressSink.NONE),
+            boolean accepted = coordinator.requestCancellableMaintenance(
+                cancellation -> new BackupManagerService().auditIntegrity(
+                    repository, worldId, cancellation, ProgressSink.NONE),
                 new BackupCoordinator.MaintenanceCallback<RepositoryIntegrityAuditor.AuditReport>() {
                     private void sendIfSameWorld(String key, Object... args) {
                         Minecraft cur = Minecraft.getMinecraft();
@@ -246,6 +258,15 @@ public final class WorldBackupCommand extends CommandBase {
                             return;
                         }
                         cur.player.sendMessage(new TextComponentTranslation(key, args));
+                    }
+
+                    private void sendRawIfSameWorld(String text) {
+                        Minecraft cur = Minecraft.getMinecraft();
+                        if (cur == null || cur.world == null || cur.player == null
+                                || cur.getIntegratedServer() != originServer) {
+                            return;
+                        }
+                        cur.player.sendMessage(new TextComponentString(text));
                     }
 
                     @Override
@@ -260,22 +281,31 @@ public final class WorldBackupCommand extends CommandBase {
                                 report.getVerifiedArchives(),
                                 BackupManagerHeaderFormatter.formatBytes(report.getTotalBytesHashed()));
                         } else {
-                            sendIfSameWorld("worldbackup.command.verify.corrupt",
-                                report.getCorruptVersions(),
-                                report.getTotalVisibleVersions(),
-                                report.getCorruptPacks().size());
+                            LOGGER.warn("Deep integrity audit detected damage for world {}: corruptVersions={}, corruptPacks={}",
+                                BackupErrorFormatter.sanitizeDisplayText(worldId),
+                                report.getCorruptVersionIds(), report.getCorruptPacks());
+                            if (!report.getCorruptPacks().isEmpty()) {
+                                sendIfSameWorld("worldbackup.command.verify.corrupt_pack",
+                                    report.getCorruptVersions(),
+                                    report.getTotalVisibleVersions(),
+                                    report.getCorruptPacks().size(),
+                                    BackupErrorFormatter.sanitizeDisplayText(report.getCorruptPacks().get(0)));
+                            } else {
+                                sendIfSameWorld("worldbackup.command.verify.corrupt",
+                                    report.getCorruptVersions(),
+                                    report.getTotalVisibleVersions(),
+                                    report.getCorruptPacks().size());
+                            }
                         }
                     }
 
                     @Override
                     public void failed(Throwable failure) {
-                        if (failure instanceof BackupException) {
-                            BackupException be = (BackupException) failure;
-                            sendIfSameWorld(be.getTranslationKey(), be.getArguments());
+                        if ("worldbackup.error.cancelled".equals(BackupErrorFormatter.key(failure))) {
+                            sendIfSameWorld("worldbackup.command.verify.cancelled");
                         } else {
-                            String detail = failure == null || failure.getMessage() == null
-                                ? "unknown" : failure.getMessage();
-                            sendIfSameWorld("worldbackup.command.verify.failed", detail);
+                            sendRawIfSameWorld(I18n.format("worldbackup.command.verify.failed",
+                                BackupErrorFormatter.format(failure, (k, args) -> I18n.format(k, args))));
                         }
                     }
                 });
@@ -283,6 +313,15 @@ public final class WorldBackupCommand extends CommandBase {
                 sendMessage("worldbackup.message.busy");
             } else {
                 sendMessage("worldbackup.command.verify.started");
+            }
+        }
+
+        @Override
+        public void cancelVerifyIntegrity() {
+            if (coordinator.cancelMaintenance()) {
+                sendMessage("worldbackup.command.verify.cancelling");
+            } else {
+                sendMessage("worldbackup.command.verify.not_running");
             }
         }
 

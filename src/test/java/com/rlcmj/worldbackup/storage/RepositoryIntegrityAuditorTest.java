@@ -207,6 +207,58 @@ public class RepositoryIntegrityAuditorTest {
         }
     }
 
+    @Test
+    public void rejectsCasVersionWhoseManifestDiffersFromVerifiedRecipeAndReportsUnrelatedCorruptPack()
+            throws Exception {
+        Path world = temp.newFolder("world-parity").toPath();
+        Path repo = temp.newFolder("repo-parity").toPath();
+        BackupRepository backups = new BackupRepository();
+
+        Files.write(world.resolve("level.dat"), randomBytes(512, 31L));
+        BackupResult v1 = backups.createBackup(world, repo, "ParityWorld", "Parity",
+            BackupMode.INCREMENTAL, BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5,
+            10_000L, new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+        assertTrue(v1.isSuccess());
+
+        // 1) Drop an unrelated corrupt pack into packs/ -> 0 corrupt versions, 1 corrupt pack, !isHealthy()
+        Path strayCorruptPack = repo.resolve(PackStore.PACKS_DIR).resolve("pack-zzz-corrupt.wbpk");
+        Files.write(strayCorruptPack, "not-a-valid-pack".getBytes(StandardCharsets.UTF_8));
+        BackupManagerService service = new BackupManagerService();
+        RepositoryIntegrityAuditor.AuditReport unrelated = service.auditIntegrity(
+            repo, "ParityWorld", new BackupCancellation(), ProgressSink.NONE);
+        assertFalse(unrelated.isHealthy());
+        assertEquals(1, unrelated.getHealthyVersions());
+        assertEquals(0, unrelated.getCorruptVersions());
+        assertEquals(java.util.Collections.singletonList("pack-zzz-corrupt.wbpk"),
+            unrelated.getCorruptPacks());
+        Files.delete(strayCorruptPack);
+
+        // 2) Mutate catalog manifest file size while keeping recipe + pack blobs valid -> MUST fail parity!
+        CatalogStore store = new CatalogStore();
+        BackupCatalog catalog = store.load(repo, new BackupCancellation());
+        BackupVersion orig = catalog.getVersions().get(0);
+        com.rlcmj.worldbackup.core.SnapshotManifest tampered = new com.rlcmj.worldbackup.core.SnapshotManifest();
+        com.rlcmj.worldbackup.core.FileFingerprint realFp = orig.getManifest().get("level.dat");
+        tampered.put("level.dat", new com.rlcmj.worldbackup.core.FileFingerprint(
+            realFp.getSize() + 1L, realFp.getModifiedTimeMillis(), realFp.getSha256()));
+        BackupCatalog rewritten = BackupCatalog.empty(catalog.getWorldId(), catalog.getDisplayName(),
+            catalog.getFormatVersion());
+        rewritten.add(BackupVersion.cas(orig.getId(), orig.getCreatedAt(), orig.getTrigger(),
+            orig.getArchiveName(), orig.getOriginalBytes() + 1L,
+            orig.getArchiveBytes(), orig.getDurationMillis(), tampered,
+            orig.getRecipeSha256(), orig.getSemanticHash()));
+        store.save(repo, rewritten, new BackupCancellation());
+
+        RepositoryIntegrityAuditor.AuditReport mismatch = service.auditIntegrity(
+            repo, "ParityWorld", new BackupCancellation(), ProgressSink.NONE);
+        assertFalse(mismatch.isHealthy());
+        assertEquals(0, mismatch.getHealthyVersions());
+        assertEquals(1, mismatch.getCorruptVersions());
+        assertEquals(java.util.Collections.singletonList(v1.getVersionId()),
+            mismatch.getCorruptVersionIds());
+    }
+
     private static byte[] randomBytes(int length, long seed) {
         byte[] data = new byte[length];
         new Random(seed).nextBytes(data);

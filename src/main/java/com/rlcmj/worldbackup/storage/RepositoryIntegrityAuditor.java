@@ -72,6 +72,7 @@ public final class RepositoryIntegrityAuditor {
             if (!Files.exists(repo.resolve("index.json"), LinkOption.NOFOLLOW_LINKS)) {
                 return AuditReport.empty(elapsedMillis(startNanos));
             }
+            RestoredTreeVerifier.validateCatalogFile(repo);
 
             BackupCatalog catalog = catalogs.load(repo, effective);
             if (expectedWorldId == null || !expectedWorldId.equals(catalog.getWorldId())) {
@@ -114,16 +115,35 @@ public final class RepositoryIntegrityAuditor {
                 boolean versionHealthy = true;
 
                 if (version.isCas()) {
-                    CasRecipeStore.CasRecipe recipe;
-                    try {
-                        recipe = CasRecipeStore.readVerified(
-                            repo, version.getArchiveName(), version.getRecipeSha256(), effective);
-                    } catch (BackupException failure) {
-                        rethrowIfCancelled(failure);
+                    if (duplicateVersionIds
+                            || version.getParentId() != null || version.getBaseId() != null) {
                         versionHealthy = false;
-                        recipe = null;
                     }
-                    if (recipe != null) {
+                    CasRecipeStore.CasRecipe recipe = null;
+                    if (versionHealthy) {
+                        try {
+                            recipe = CasRecipeStore.readVerified(
+                                repo, version.getArchiveName(), version.getRecipeSha256(), effective);
+                        } catch (BackupException failure) {
+                            rethrowIfCancelled(failure);
+                            versionHealthy = false;
+                        }
+                    }
+                    if (recipe != null && !matchesCatalogManifest(catalog, version, recipe)) {
+                        versionHealthy = false;
+                    }
+                    if (recipe != null && versionHealthy) {
+                        // Verify block-list blob lengths match pack index metadata
+                        for (CasRecipeStore.RecipeEntry entry : recipe.entries.values()) {
+                            if (CasRecipeStore.TYPE_BLOB_LIST.equals(entry.type) && entry.blocks != null) {
+                                for (CasRecipeStore.BlockRef block : entry.blocks) {
+                                    PackStore.PackLocation loc = packIndex.locate(block.sha256);
+                                    if (loc == null || loc.rawLen != block.size) {
+                                        versionHealthy = false;
+                                    }
+                                }
+                            }
+                        }
                         Set<String> blobHashes = CasRecipeStore.collectReferencedBlobs(recipe);
                         for (String sha : blobHashes) {
                             checkCancellation(effective);
@@ -232,6 +252,29 @@ public final class RepositoryIntegrityAuditor {
         } finally {
             lock.unlock();
         }
+    }
+
+    private static boolean matchesCatalogManifest(BackupCatalog catalog, BackupVersion version,
+                                                  CasRecipeStore.CasRecipe recipe) {
+        if (!catalog.getWorldId().equals(recipe.worldId)
+                || !version.getId().equals(recipe.versionId)) {
+            return false;
+        }
+        Map<String, com.rlcmj.worldbackup.core.FileFingerprint> expectedFiles =
+            version.getManifest().getFiles();
+        if (!recipe.entries.keySet().equals(expectedFiles.keySet())) {
+            return false;
+        }
+        for (Map.Entry<String, com.rlcmj.worldbackup.core.FileFingerprint> item : expectedFiles.entrySet()) {
+            CasRecipeStore.RecipeEntry recipeEntry = recipe.entries.get(item.getKey());
+            com.rlcmj.worldbackup.core.FileFingerprint expected = item.getValue();
+            if (recipeEntry == null || expected == null
+                    || recipeEntry.size != expected.getSize()
+                    || !expected.getSha256().equals(recipeEntry.sha256)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static Path resolveSafeArchive(Path repo, String archiveName) throws BackupException {

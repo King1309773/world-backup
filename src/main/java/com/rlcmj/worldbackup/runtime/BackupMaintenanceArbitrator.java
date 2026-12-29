@@ -101,8 +101,23 @@ final class BackupMaintenanceArbitrator {
     <T> boolean requestMaintenance(BackupCoordinator.MaintenanceOperation<T> operation,
                                    BackupCoordinator.MaintenanceCallback<T> callback) {
         Objects.requireNonNull(operation, "operation");
+        return requestMaintenanceInternal(null, ignored -> operation.run(), callback);
+    }
+
+    <T> boolean requestCancellableMaintenance(
+            BackupCoordinator.CancellableMaintenanceOperation<T> operation,
+            BackupCoordinator.MaintenanceCallback<T> callback) {
+        Objects.requireNonNull(operation, "operation");
+        return requestMaintenanceInternal(new BackupCancellation(), operation, callback);
+    }
+
+    private <T> boolean requestMaintenanceInternal(
+            BackupCancellation cancellation,
+            BackupCoordinator.CancellableMaintenanceOperation<T> operation,
+            BackupCoordinator.MaintenanceCallback<T> callback) {
+        Objects.requireNonNull(operation, "operation");
         Objects.requireNonNull(callback, "callback");
-        ActiveMaintenance candidate = new ActiveMaintenance();
+        ActiveMaintenance candidate = new ActiveMaintenance(cancellation);
         synchronized (arbitration) {
             if (backupBusy.getAsBoolean() || restoreActive.get()
                     || activeExport.get() != null
@@ -116,7 +131,7 @@ final class BackupMaintenanceArbitrator {
                 T result = null;
                 Throwable failure = null;
                 try {
-                    result = operation.run();
+                    result = operation.run(cancellation);
                 } catch (Throwable operationFailure) {
                     failure = operationFailure;
                 }
@@ -145,6 +160,15 @@ final class BackupMaintenanceArbitrator {
             callback.failed(submissionFailure);
             return false;
         }
+        return true;
+    }
+
+    boolean cancelMaintenance() {
+        ActiveMaintenance current = maintenance.get();
+        if (current == null || current.cancellation == null) {
+            return false;
+        }
+        current.cancellation.cancel();
         return true;
     }
 
@@ -303,6 +327,9 @@ final class BackupMaintenanceArbitrator {
             }
         }
         if (snapshot.maintenance != null) {
+            if (snapshot.maintenance.cancellation != null) {
+                snapshot.maintenance.cancellation.cancel();
+            }
             try {
                 long remaining = Math.max(1L, deadline - System.nanoTime());
                 snapshot.maintenance.workerDone.get(remaining, TimeUnit.NANOSECONDS);
@@ -340,9 +367,14 @@ final class BackupMaintenanceArbitrator {
     }
 
     private static final class ActiveMaintenance {
+        private final BackupCancellation cancellation;
         private final CompletableFuture<Void> workerDone = new CompletableFuture<>();
         private final AtomicBoolean terminal = new AtomicBoolean();
         private final AtomicBoolean callbackDelivered = new AtomicBoolean();
         private volatile Runnable completion;
+
+        private ActiveMaintenance(BackupCancellation cancellation) {
+            this.cancellation = cancellation;
+        }
     }
 }

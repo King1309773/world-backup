@@ -296,11 +296,17 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     @Override public void onGuiClosed() {
         Keyboard.enableRepeatEvents(false);
         screenActive = false;
+        lastClickedIndex = -1;
         viewState.deactivate();
         stopValidation();
         if (pendingConfirmation == null && !keepSessionOnClose) backupSession = null;
         keepSessionOnClose = false;
         super.onGuiClosed();
+    }
+
+    void invalidateValidationSession() {
+        backupSession = null;
+        resumeOnReturn = false;
     }
 
     @Override public void updateScreen() {
@@ -445,12 +451,15 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         if (button.id == DONE) mc.displayGuiScreen(parent);
         else if (button.id == SAFETY) {
             safetyMode = !safetyMode;
+            lastClickedIndex = -1;
             startLoad(false, null, new Object[0]);
             initGui();
         } else if (button.id == PREVIOUS) {
+            lastClickedIndex = -1;
             viewState.setPage(viewState.getPage() - 1);
             viewState.select(-1);
         } else if (button.id == NEXT) {
+            lastClickedIndex = -1;
             viewState.setPage(viewState.getPage() + 1);
             viewState.select(-1);
         } else if ((button.id == RESTORE || button.id == RESTORE_COPY) && selectedVersion() != null) {
@@ -486,6 +495,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 BackupErrorFormatter.sanitizeDisplayText(worldFolder));
             mc.displayGuiScreen(new GuiYesNo(this, title, message, CONFIRM_MIGRATE_CAS));
         } else if (button.id == FILTER_PINNED && !safetyMode) {
+            lastClickedIndex = -1;
             pinnedOnly = !pinnedOnly;
             viewState.setPage(0);
             refreshFilteredVersions();
@@ -776,6 +786,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             int nextPage = BackupManagerFilter.nextPageFromWheel(
                 viewState.getPage(), wheel, pageCount());
             if (nextPage != viewState.getPage()) {
+                lastClickedIndex = -1;
                 viewState.setPage(nextPage);
                 viewState.select(-1);
                 updateButtons();
@@ -796,6 +807,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 return;
             }
             if (searchField.textboxKeyTyped(typedChar, keyCode)) {
+                lastClickedIndex = -1;
                 searchQuery = searchField.getText();
                 viewState.setPage(0);
                 refreshFilteredVersions();
@@ -812,12 +824,14 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             return;
         }
         if (keyCode == Keyboard.KEY_PRIOR && visibleRows() > 0 && viewState.getPage() > 0) {
+            lastClickedIndex = -1;
             viewState.setPage(viewState.getPage() - 1);
             viewState.select(-1);
             updateButtons();
             return;
         }
         if (keyCode == Keyboard.KEY_NEXT && visibleRows() > 0 && viewState.getPage() + 1 < pageCount()) {
+            lastClickedIndex = -1;
             viewState.setPage(viewState.getPage() + 1);
             viewState.select(-1);
             updateButtons();
@@ -873,7 +887,11 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                         return;
                     }
                 }
+            } else {
+                lastClickedIndex = -1;
             }
+        } else {
+            lastClickedIndex = -1;
         }
         updateButtons();
     }

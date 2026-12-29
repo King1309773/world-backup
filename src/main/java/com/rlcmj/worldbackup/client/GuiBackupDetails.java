@@ -13,6 +13,8 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.resources.I18n;
 import net.minecraftforge.fml.relauncher.Side;
 import net.minecraftforge.fml.relauncher.SideOnly;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 
@@ -31,6 +33,7 @@ import java.util.Objects;
  */
 @SideOnly(Side.CLIENT)
 public final class GuiBackupDetails extends GuiScreen {
+    private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final int FILTER_ALL = 1;
     private static final int FILTER_ADDED = 2;
     private static final int FILTER_MODIFIED = 3;
@@ -42,9 +45,9 @@ public final class GuiBackupDetails extends GuiScreen {
     private final String worldFolder;
     private final Path repository;
     private final BackupVersion version;
-    private final boolean checked;
-    private final String errorKey;
-    private final Object[] errorArguments;
+    private boolean checked;
+    private String errorKey;
+    private Object[] errorArguments;
     private final BackupCoordinator coordinator;
     private final BackupManagerService manager = new BackupManagerService();
     private final DateFormat dateFormat = DateFormat.getDateTimeInstance(
@@ -127,6 +130,9 @@ public final class GuiBackupDetails extends GuiScreen {
     public void onGuiClosed() {
         Keyboard.enableRepeatEvents(false);
         screenActive = false;
+        if (verifyRunning) {
+            coordinator.cancelMaintenance();
+        }
         super.onGuiClosed();
     }
 
@@ -150,7 +156,11 @@ public final class GuiBackupDetails extends GuiScreen {
         } else if (button.id == FILTER_DELETED) {
             selectFilter(VersionDiffSummary.ChangeKind.DELETED);
         } else if (button.id == DEEP_VERIFY) {
-            triggerDeepVerify();
+            if (verifyRunning) {
+                coordinator.cancelMaintenance();
+            } else {
+                triggerDeepVerify();
+            }
         }
     }
 
@@ -168,13 +178,26 @@ public final class GuiBackupDetails extends GuiScreen {
         verifyRunning = true;
         auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_running");
         auditBannerColor = 0xFFCC66;
-        boolean accepted = coordinator.requestMaintenance(
-            () -> manager.auditIntegrity(repository, worldFolder,
-                new BackupCancellation(), ProgressSink.NONE),
+        boolean accepted = coordinator.requestCancellableMaintenance(
+            cancellation -> manager.auditIntegrity(repository, worldFolder,
+                cancellation, ProgressSink.NONE),
             new BackupCoordinator.MaintenanceCallback<RepositoryIntegrityAuditor.AuditReport>() {
                 @Override
                 public void succeeded(RepositoryIntegrityAuditor.AuditReport report) {
                     verifyRunning = false;
+                    if (!report.isHealthy()) {
+                        LOGGER.warn("Deep integrity audit detected damage for world {}: corruptVersions={}, corruptPacks={}",
+                            BackupErrorFormatter.sanitizeDisplayText(worldFolder),
+                            report.getCorruptVersionIds(), report.getCorruptPacks());
+                        if (parent instanceof GuiBackupManager) {
+                            ((GuiBackupManager) parent).invalidateValidationSession();
+                        }
+                        if (report.getCorruptVersionIds().contains(version.getId())) {
+                            checked = true;
+                            errorKey = "worldbackup.error.archive_corrupt";
+                            errorArguments = new Object[0];
+                        }
+                    }
                     if (!screenActive) return;
                     if (report.isHealthy()) {
                         auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_healthy",
@@ -183,6 +206,13 @@ public final class GuiBackupDetails extends GuiScreen {
                             report.getVerifiedArchives(),
                             BackupManagerHeaderFormatter.formatBytes(report.getTotalBytesHashed()));
                         auditBannerColor = 0x66FF66;
+                    } else if (!report.getCorruptPacks().isEmpty()) {
+                        auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_corrupt_pack",
+                            report.getCorruptVersions(),
+                            report.getTotalVisibleVersions(),
+                            report.getCorruptPacks().size(),
+                            BackupErrorFormatter.sanitizeDisplayText(report.getCorruptPacks().get(0)));
+                        auditBannerColor = 0xFF6666;
                     } else {
                         auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_corrupt",
                             report.getCorruptVersions(),
@@ -197,14 +227,14 @@ public final class GuiBackupDetails extends GuiScreen {
                 public void failed(Throwable failure) {
                     verifyRunning = false;
                     if (!screenActive) return;
-                    if (failure instanceof BackupException) {
-                        BackupException be = (BackupException) failure;
-                        auditBannerText = I18n.format(be.getTranslationKey(), be.getArguments());
+                    if ("worldbackup.error.cancelled".equals(BackupErrorFormatter.key(failure))) {
+                        auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_cancelled");
+                        auditBannerColor = 0xFFCC66;
                     } else {
                         auditBannerText = BackupErrorFormatter.format(failure,
                             (k, args) -> I18n.format(k, args));
+                        auditBannerColor = 0xFF6666;
                     }
-                    auditBannerColor = 0xFF6666;
                     refreshFilterLabelsAndButtons();
                 }
             });
@@ -292,31 +322,32 @@ public final class GuiBackupDetails extends GuiScreen {
         String formatLabel = I18n.format(version.isCas()
             ? "gui.worldbackup.details_screen.format_cas"
             : "gui.worldbackup.details_screen.format_legacy");
-        String semHash = version.getSemanticHash();
-        String hashPart = (semHash == null || semHash.isEmpty())
-            ? ""
-            : " · " + I18n.format("gui.worldbackup.details_screen.meta_hash",
-                shortHash(semHash));
         String line2 = I18n.format("gui.worldbackup.details_screen.meta_storage",
             formatLabel,
             BackupManagerHeaderFormatter.formatBytes(version.getOriginalBytes()),
             BackupManagerHeaderFormatter.formatBytes(version.getArchiveBytes()),
-            String.format(Locale.ROOT, "%.1f", version.getDurationMillis() / 1000.0D),
-            version.getId()) + hashPart;
+            String.format(Locale.ROOT, "%.1f", version.getDurationMillis() / 1000.0D));
         fontRenderer.drawStringWithShadow(
             ProgressDisplayModel.fitText(line2, maxTextWidth, fontRenderer::getStringWidth),
             layout.left, layout.headerTop + lineStep, 0xBBBBBB);
 
+        String semHash = version.getSemanticHash();
+        String idHashSegment = " · ID " + version.getId()
+            + ((semHash == null || semHash.isEmpty())
+                ? ""
+                : " · " + I18n.format("gui.worldbackup.details_screen.meta_hash",
+                    shortHash(semHash)));
         String stateText = !checked
             ? I18n.format("gui.worldbackup.status.validating")
             : errorKey == null
                 ? I18n.format("gui.worldbackup.status.recoverable")
                 : I18n.format("gui.worldbackup.status.unrecoverable",
-                    I18n.format(errorKey, errorArguments));
+                    BackupErrorFormatter.format(errorKey, errorArguments,
+                        (k, args) -> I18n.format(k, args)));
         int stateColor = !checked ? 0xFFCC66 : errorKey == null ? 0x66FF66 : 0xFF6666;
         if (layout.headerTop + 2 * lineStep + fontRenderer.FONT_HEIGHT <= layout.filterTop - 2) {
             fontRenderer.drawStringWithShadow(
-                ProgressDisplayModel.fitText(stateText, maxTextWidth, fontRenderer::getStringWidth),
+                ProgressDisplayModel.fitText(stateText + idHashSegment, maxTextWidth, fontRenderer::getStringWidth),
                 layout.left, layout.headerTop + 2 * lineStep, stateColor);
         }
 
@@ -405,9 +436,11 @@ public final class GuiBackupDetails extends GuiScreen {
         setFilterButton(FILTER_DELETED, activeFilter == VersionDiffSummary.ChangeKind.DELETED,
             I18n.format("gui.worldbackup.details_screen.filter_deleted", deletedCount));
         GuiButton verifyBtn = find(DEEP_VERIFY);
-        verifyBtn.enabled = repository != null && !verifyRunning && !coordinator.isBusy();
+        verifyBtn.enabled = verifyRunning || (repository != null && !coordinator.isBusy());
         verifyBtn.displayString = ProgressDisplayModel.fitText(
-            I18n.format("gui.worldbackup.details_screen.deep_verify"),
+            I18n.format(verifyRunning
+                ? "gui.worldbackup.details_screen.cancel_verify"
+                : "gui.worldbackup.details_screen.deep_verify"),
             Math.max(1, verifyBtn.width - 6), fontRenderer::getStringWidth);
     }
 

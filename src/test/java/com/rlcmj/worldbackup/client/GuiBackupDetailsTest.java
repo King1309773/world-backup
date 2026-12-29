@@ -54,4 +54,23 @@ public class GuiBackupDetailsTest {
         assertFalse(GuiBackupManager.isDoubleClickOnSameRow(-1, 1000L, 0, 1100L));
         assertFalse(GuiBackupManager.isDoubleClickOnSameRow(2, 1000L, 2, 900L));
     }
+
+    @Test
+    public void detectsHiddenLegacyParentsInBackupListState() {
+        com.rlcmj.worldbackup.core.SnapshotManifest manifest = new com.rlcmj.worldbackup.core.SnapshotManifest();
+        com.rlcmj.worldbackup.core.BackupVersion hiddenLegacy =
+            com.rlcmj.worldbackup.core.BackupVersion.full("v1", 1000L,
+                com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "v1-full.zip",
+                100L, 80L, 10L, manifest).withVisibility(false);
+        com.rlcmj.worldbackup.core.BackupVersion visibleCas =
+            com.rlcmj.worldbackup.core.BackupVersion.cas("v2", 2000L,
+                com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "v2.wbsnap.gz",
+                100L, 50L, 10L, manifest,
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", null);
+        BackupListState state = BackupListState.backups(
+            java.nio.file.Paths.get("repo"),
+            java.util.Arrays.asList(hiddenLegacy, visibleCas));
+        assertTrue(state.hasLegacyVersions());
+        assertEquals(1, state.getVersions().size());
+    }
 }
