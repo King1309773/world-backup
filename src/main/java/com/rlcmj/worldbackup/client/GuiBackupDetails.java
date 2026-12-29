@@ -76,6 +76,7 @@ public final class GuiBackupDetails extends GuiScreen {
     private int scrollOffset;
     private boolean screenActive;
     private boolean verifyRunning;
+    private boolean verifyButtonCancels;
     private String auditBannerText;
     private int auditBannerColor = 0xFFCC66;
 
@@ -199,11 +200,15 @@ public final class GuiBackupDetails extends GuiScreen {
                 mc.displayGuiScreen(new GuiExportZip(this, worldFolder, repository, version, coordinator));
             }
         } else if (button.id == DEEP_VERIFY) {
-            if (verifyRunning) {
-                coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.VERIFY);
+            if (verifyButtonCancels) {
+                if (coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.VERIFY)) {
+                    auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_cancelling");
+                    auditBannerColor = 0xFFCC66;
+                }
             } else {
                 triggerDeepVerify();
             }
+            refreshFilterLabelsAndButtons();
         }
     }
 
@@ -375,7 +380,8 @@ public final class GuiBackupDetails extends GuiScreen {
 
         // Metadata header lines (compactly fitted)
         int lineStep = fontRenderer.FONT_HEIGHT + 2;
-        String labelSegment = version.getLabel().isEmpty() ? "" : " · " + version.getLabel();
+        String safeLabel = sanitizeDisplay(version.getLabel());
+        String labelSegment = safeLabel.isEmpty() ? "" : " · " + safeLabel;
         String pinnedSegment = version.isPinned()
             ? " " + I18n.format("gui.worldbackup.pinned_marker") : "";
         String line1 = dateFormat.format(new Date(version.getCreatedAt()))
@@ -405,7 +411,7 @@ public final class GuiBackupDetails extends GuiScreen {
             layout.left, layout.headerTop + lineStep, 0xBBBBBB);
 
         String semHash = version.getSemanticHash();
-        String idHashSegment = " · ID " + version.getId()
+        String idHashSegment = " · ID " + sanitizeDisplay(version.getId())
             + ((semHash == null || semHash.isEmpty())
                 ? ""
                 : " · " + I18n.format("gui.worldbackup.details_screen.meta_hash",
@@ -509,15 +515,18 @@ public final class GuiBackupDetails extends GuiScreen {
         setFilterButton(FILTER_DELETED, activeFilter == VersionDiffSummary.ChangeKind.DELETED,
             I18n.format("gui.worldbackup.details_screen.filter_deleted", deletedCount));
         GuiButton verifyBtn = find(DEEP_VERIFY);
-        verifyBtn.enabled = verifyRunning || (repository != null && !coordinator.isBusy());
+        boolean cancelVerify = shouldShowVerifyCancel(verifyRunning,
+            coordinator.getActiveMaintenanceKind());
+        verifyButtonCancels = cancelVerify;
+        verifyBtn.enabled = cancelVerify || (repository != null && !coordinator.isBusy());
         verifyBtn.displayString = ProgressDisplayModel.fitText(
-            I18n.format(verifyRunning
+            I18n.format(cancelVerify
                 ? "gui.worldbackup.details_screen.cancel_verify"
                 : "gui.worldbackup.details_screen.deep_verify"),
             Math.max(1, verifyBtn.width - 6), fontRenderer::getStringWidth);
 
         GuiButton exportBtn = find(EXPORT_ZIP);
-        exportBtn.enabled = exportZipEnabled(checked, errorKey, repository, verifyRunning,
+        exportBtn.enabled = exportZipEnabled(checked, errorKey, repository, cancelVerify,
             coordinator.isBusy());
         exportBtn.displayString = ProgressDisplayModel.fitText(
             I18n.format("gui.worldbackup.export_zip"),
@@ -534,8 +543,9 @@ public final class GuiBackupDetails extends GuiScreen {
             } else if (baselineIndex == 0) {
                 label = I18n.format("gui.worldbackup.details_screen.compare_prev");
             } else {
-                String tag = !baseline.getLabel().isEmpty()
-                    ? baseline.getLabel()
+                String safeBaseLabel = sanitizeDisplay(baseline.getLabel());
+                String tag = !safeBaseLabel.isEmpty()
+                    ? safeBaseLabel
                     : formatCompareTimestamp(baseline.getCreatedAt(), ZoneId.systemDefault());
                 label = I18n.format("gui.worldbackup.details_screen.compare_version", tag);
             }
@@ -565,6 +575,15 @@ public final class GuiBackupDetails extends GuiScreen {
     static boolean exportZipEnabled(boolean checked, String errorKey, Path repository,
                                     boolean verifyRunning, boolean busy) {
         return checked && errorKey == null && repository != null && !verifyRunning && !busy;
+    }
+
+    static boolean shouldShowVerifyCancel(boolean localVerifyRunning,
+                                          BackupCoordinator.MaintenanceKind activeKind) {
+        return localVerifyRunning || activeKind == BackupCoordinator.MaintenanceKind.VERIFY;
+    }
+
+    static String sanitizeDisplay(String raw) {
+        return BackupErrorFormatter.sanitizeDisplayText(raw);
     }
 
     static int[] footerButtonBounds(int width, int left, int right) {

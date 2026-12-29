@@ -96,6 +96,33 @@ public class PackStoreTest {
         assertTrue(PackStore.shouldCompress("stats/player.json", "{\"a\":1}".getBytes(StandardCharsets.UTF_8)));
     }
 
+    @Test public void resolvePacksAndSnapshotsRejectWindowsReparsePointOnRepoAndUse64KiBChunks()
+            throws Exception {
+        assertEquals(65536, PackStore.IO_CHUNK_BYTES);
+        Path repo = temp.newFolder("reparse-repo").toPath().toRealPath();
+        Files.createDirectories(repo.resolve(PackStore.PACKS_DIR));
+        Files.createDirectories(repo.resolve(CasRecipeStore.SNAPSHOTS_DIR));
+
+        assertEquals(repo.resolve(PackStore.PACKS_DIR),
+            PackStore.resolvePacksDir(repo, false, p -> 0));
+        assertEquals(repo.resolve(CasRecipeStore.SNAPSHOTS_DIR),
+            CasRecipeStore.resolveSnapshotsDir(repo, false, p -> 0));
+
+        try {
+            PackStore.resolvePacksDir(repo, false, p -> p.equals(repo) ? 0x400 : 0);
+            fail("Expected path_escape when repo itself is a Windows reparse point");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.path_escape", expected.getTranslationKey());
+        }
+
+        try {
+            CasRecipeStore.resolveSnapshotsDir(repo, false, p -> p.equals(repo) ? 0x400 : 0);
+            fail("Expected path_escape when repo itself is a Windows reparse point");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.path_escape", expected.getTranslationKey());
+        }
+    }
+
     private static byte[] repeatText(String part, int count) {
         StringBuilder sb = new StringBuilder(part.length() * count);
         for (int i = 0; i < count; i++) sb.append(part);

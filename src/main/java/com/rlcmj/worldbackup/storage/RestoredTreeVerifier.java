@@ -40,7 +40,7 @@ final class RestoredTreeVerifier {
         Object read(Path path) throws IOException;
     }
 
-    private static final DosAttributeReader DEFAULT_DOS_READER = path ->
+    static final DosAttributeReader DEFAULT_DOS_READER = path ->
         Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
 
     private RestoredTreeVerifier() { }

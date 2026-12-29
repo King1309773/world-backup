@@ -345,6 +345,7 @@ gui.worldbackup.details_screen.deep_verify=Deep Verify (SHA-256)
 gui.worldbackup.details_screen.cancel_verify=Cancel Verify
 gui.worldbackup.details_screen.back=Back
 gui.worldbackup.details_screen.verify_running=Running deep SHA-256 repository integrity audit…
+gui.worldbackup.details_screen.verify_cancelling=Cancelling deep integrity audit…
 gui.worldbackup.details_screen.verify_cancelled=Deep integrity audit cancelled.
 gui.worldbackup.details_screen.verify_healthy=Integrity OK: %s version(s) healthy (%s blobs, %s ZIPs, %s verified).
 gui.worldbackup.details_screen.verify_corrupt=Integrity damage: %s/%s version(s) affected, %s corrupt pack(s).

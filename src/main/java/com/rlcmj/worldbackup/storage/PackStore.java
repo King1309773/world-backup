@@ -75,6 +75,8 @@ final class PackStore {
     static final int FOOTER_BYTES = 48;
     static final int FORMAT_VERSION = 1;
     static final int DEFAULT_MAX_OPEN_CHANNELS = 32;
+    static final int IO_CHUNK_BYTES = 65536;
+    private static final int DEFLATE_SCRATCH_BYTES = 16384;
     private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final int MAX_INDEX_BYTES = 64 * 1024 * 1024;
     private static final byte[] MAGIC_HEADER = new byte[] { 'W', 'B', 'P', 'K' };
@@ -83,8 +85,20 @@ final class PackStore {
     private PackStore() { }
 
     static Path resolvePacksDir(Path repository, boolean create) throws BackupException {
+        return resolvePacksDir(repository, create, RestoredTreeVerifier.DEFAULT_DOS_READER);
+    }
+
+    static Path resolvePacksDir(Path repository, boolean create,
+                                RestoredTreeVerifier.DosAttributeReader dosReader)
+            throws BackupException {
         try {
             Path repo = repository.toAbsolutePath().normalize();
+            BasicFileAttributes repoAttr = Files.readAttributes(repo,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!repoAttr.isDirectory() || repoAttr.isOther() || repoAttr.isSymbolicLink()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(repo, dosReader)) {
+                throw new BackupException("worldbackup.error.path_escape", repository.toString());
+            }
             Path realRepo = repo.toRealPath();
             if (!repo.equals(realRepo)) {
                 throw new BackupException("worldbackup.error.path_escape", repository.toString());
@@ -102,7 +116,7 @@ final class PackStore {
             BasicFileAttributes attr = Files.readAttributes(packs,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attr.isDirectory() || attr.isOther() || attr.isSymbolicLink()
-                    || RestoredTreeVerifier.isWindowsReparsePoint(packs)
+                    || RestoredTreeVerifier.isWindowsReparsePoint(packs, dosReader)
                     || !packs.equals(packs.toRealPath())) {
                 throw new BackupException("worldbackup.error.path_escape", packs.toString());
             }
@@ -346,7 +360,7 @@ final class PackStore {
     static byte[] deflate(byte[] raw, int level) {
         Deflater deflater = new Deflater(level, false);
         try {
-            return deflateWith(deflater, raw, new byte[4096]);
+            return deflateWith(deflater, raw, new byte[DEFLATE_SCRATCH_BYTES]);
         } finally {
             deflater.end();
         }
@@ -440,7 +454,7 @@ final class PackStore {
             checkCancellation(cancellation);
             int remaining = buffer.remaining();
             int oldLimit = buffer.limit();
-            int chunk = Math.min(remaining, 8192);
+            int chunk = Math.min(remaining, IO_CHUNK_BYTES);
             buffer.limit(buffer.position() + chunk);
             int read = channel.read(buffer, pos);
             buffer.limit(oldLimit);
@@ -462,7 +476,7 @@ final class PackStore {
             checkCancellation(cancellation);
             int remaining = buffer.remaining();
             int oldLimit = buffer.limit();
-            int chunk = Math.min(remaining, 8192);
+            int chunk = Math.min(remaining, IO_CHUNK_BYTES);
             buffer.limit(buffer.position() + chunk);
             int written = channel.write(buffer);
             buffer.limit(oldLimit);
@@ -828,7 +842,7 @@ final class PackStore {
         private final Set<String> writtenHashes = new HashSet<>();
         private final List<Path> committedPacks = new ArrayList<>();
         private final Deflater deflater;
-        private final byte[] deflateScratch = new byte[4096];
+        private final byte[] deflateScratch = new byte[DEFLATE_SCRATCH_BYTES];
         private boolean deflaterEnded;
 
         private Path activeTempPath;

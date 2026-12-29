@@ -353,6 +353,39 @@ public class LegacyToCasMigratorTest {
         }
     }
 
+    @Test
+    public void zipFilePoolReusesOpenHandlesEvictsLruAndClosesCleanly() throws Exception {
+        Path z1 = temp.newFile("pool-1.zip").toPath();
+        Path z2 = temp.newFile("pool-2.zip").toPath();
+        Path z3 = temp.newFile("pool-3.zip").toPath();
+        for (Path z : Arrays.asList(z1, z2, z3)) {
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
+                    Files.newOutputStream(z), StandardCharsets.UTF_8)) {
+                zos.putNextEntry(new java.util.zip.ZipEntry("data/test.txt"));
+                zos.write("hello".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+            }
+        }
+
+        try (LegacyToCasMigrator.ZipFilePool pool = new LegacyToCasMigrator.ZipFilePool(2)) {
+            java.util.zip.ZipFile h1 = pool.get(z1);
+            java.util.zip.ZipFile h1Again = pool.get(z1);
+            assertSame("Repeated access must reuse cached ZipFile handle", h1, h1Again);
+            assertEquals(1, pool.getOpenCount());
+
+            java.util.zip.ZipFile h2 = pool.get(z2);
+            assertNotNull(h2);
+            assertEquals(2, pool.getOpenCount());
+
+            // Touch z1 so z2 becomes least-recently-used; opening z3 must evict z2 and keep z1
+            assertSame(h1, pool.get(z1));
+            java.util.zip.ZipFile h3 = pool.get(z3);
+            assertNotNull(h3);
+            assertEquals(2, pool.getOpenCount());
+            assertSame("Recently used z1 must remain cached", h1, pool.get(z1));
+        }
+    }
+
     private static byte[] randomBytes(int len, long seed) {
         byte[] out = new byte[len];
         new Random(seed).nextBytes(out);
