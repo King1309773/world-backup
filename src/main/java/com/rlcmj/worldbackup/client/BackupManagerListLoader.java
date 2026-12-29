@@ -143,13 +143,24 @@ final class BackupManagerListLoader {
         }
     }
 
+    @FunctionalInterface
+    interface DosAttributeReader {
+        Object read(Path path) throws IOException;
+    }
+
     private static boolean hasCatalog(Path repository) throws BackupException {
+        return hasCatalog(repository, path -> Files.getAttribute(path, "dos:attributes",
+            LinkOption.NOFOLLOW_LINKS));
+    }
+
+    static boolean hasCatalog(Path repository, DosAttributeReader dosAttributes)
+            throws BackupException {
         try {
             BasicFileAttributes repo;
             try { repo = Files.readAttributes(repository, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
             catch (NoSuchFileException absent) { return false; }
             if (!repo.isDirectory() || repo.isOther() || repo.isSymbolicLink()
-                    || isWindowsReparsePoint(repository)) {
+                    || isWindowsReparsePoint(repository, dosAttributes)) {
                 throw new IOException("unsafe repository");
             }
             Path indexPath = repository.resolve("index.json");
@@ -157,7 +168,7 @@ final class BackupManagerListLoader {
             try { index = Files.readAttributes(indexPath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
             catch (NoSuchFileException absent) { return false; }
             if (!index.isRegularFile() || index.isOther() || index.isSymbolicLink()
-                    || isWindowsReparsePoint(indexPath)) {
+                    || isWindowsReparsePoint(indexPath, dosAttributes)) {
                 throw new IOException("unsafe catalog");
             }
             return true;
@@ -166,9 +177,10 @@ final class BackupManagerListLoader {
         }
     }
 
-    private static boolean isWindowsReparsePoint(Path path) throws IOException {
+    private static boolean isWindowsReparsePoint(Path path, DosAttributeReader dosAttributes)
+            throws IOException {
         try {
-            Object flags = Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
+            Object flags = dosAttributes.read(path);
             return flags instanceof Number
                 && (((Number) flags).intValue() & 0x400) != 0;
         } catch (UnsupportedOperationException unsupported) {

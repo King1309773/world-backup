@@ -21,6 +21,9 @@ import org.lwjgl.input.Mouse;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.text.DateFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -45,6 +48,9 @@ public final class GuiBackupDetails extends GuiScreen {
     private static final int BACK = 6;
     private static final int COMPARE_BASELINE = 7;
 
+    private static final DateTimeFormatter COMPARE_TIMESTAMP =
+        DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", Locale.ROOT);
+
     private final GuiScreen parent;
     private final String worldFolder;
     private final Path repository;
@@ -56,8 +62,6 @@ public final class GuiBackupDetails extends GuiScreen {
     private final BackupManagerService manager = new BackupManagerService();
     private final DateFormat dateFormat = DateFormat.getDateTimeInstance(
         DateFormat.MEDIUM, DateFormat.MEDIUM, Locale.getDefault());
-    private final DateFormat shortDateFormat = DateFormat.getDateTimeInstance(
-        DateFormat.SHORT, DateFormat.MEDIUM, Locale.getDefault());
 
     private final List<BackupVersion> baselineCandidates;
     private int baselineIndex;
@@ -517,7 +521,7 @@ public final class GuiBackupDetails extends GuiScreen {
             } else {
                 String tag = !baseline.getLabel().isEmpty()
                     ? baseline.getLabel()
-                    : shortDateFormat.format(new Date(baseline.getCreatedAt()));
+                    : formatCompareTimestamp(baseline.getCreatedAt(), ZoneId.systemDefault());
                 label = I18n.format("gui.worldbackup.details_screen.compare_version", tag);
             }
             compareBtn.displayString = ProgressDisplayModel.fitText(
@@ -613,6 +617,11 @@ public final class GuiBackupDetails extends GuiScreen {
         if (candidateCount <= 1) return 0;
         int next = (currentIndex + delta) % candidateCount;
         return next < 0 ? next + candidateCount : next;
+    }
+
+    static String formatCompareTimestamp(long createdAtMillis, ZoneId zone) {
+        return COMPARE_TIMESTAMP.format(Instant.ofEpochMilli(createdAtMillis).atZone(
+            zone == null ? ZoneId.systemDefault() : zone));
     }
 
     static String shortHash(String sha256) {

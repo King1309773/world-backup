@@ -10,6 +10,7 @@ import com.rlcmj.worldbackup.progress.ProgressSink;
 import com.rlcmj.worldbackup.progress.ProgressStage;
 import com.rlcmj.worldbackup.progress.ProgressStep;
 import com.rlcmj.worldbackup.progress.ProgressUnit;
+import org.apache.logging.log4j.LogManager;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -48,6 +49,8 @@ public final class SafetyCopyStore {
     private final DosAttributeReader dosAttributes;
     private final BeforeCommit beforeCommit;
     private final IdSource ids;
+    private final BackupRestorer.MoveOperations moves;
+    private final BackupRestorer.Clock clock;
 
     interface DosAttributeReader {
         Object read(Path path) throws IOException;
@@ -79,9 +82,18 @@ public final class SafetyCopyStore {
 
     SafetyCopyStore(DosAttributeReader dosAttributes, BeforeCommit beforeCommit,
                     IdSource ids) {
-        this.dosAttributes = dosAttributes;
-        this.beforeCommit = beforeCommit;
-        this.ids = ids;
+        this(dosAttributes, beforeCommit, ids,
+            (src, dst, opts) -> Files.move(src, dst, opts), System::currentTimeMillis);
+    }
+
+    SafetyCopyStore(DosAttributeReader dosAttributes, BeforeCommit beforeCommit,
+                    IdSource ids, BackupRestorer.MoveOperations moves,
+                    BackupRestorer.Clock clock) {
+        this.dosAttributes = Objects.requireNonNull(dosAttributes, "dosAttributes");
+        this.beforeCommit = Objects.requireNonNull(beforeCommit, "beforeCommit");
+        this.ids = Objects.requireNonNull(ids, "ids");
+        this.moves = Objects.requireNonNull(moves, "moves");
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     public List<Path> list(Path gameDir, String worldId) throws BackupException {
@@ -178,6 +190,9 @@ public final class SafetyCopyStore {
         repoLock.lock();
         RestoreMetrics metrics = RestoreMetrics.start(RestoreMetrics.DEFAULT);
         Path temporary = null;
+        BasicFileAttributes tempIdentity = null;
+        boolean preserveTemporary = false;
+        BackupException primaryFailure = null;
         boolean succeeded = false;
         try {
             ProgressStep validation = sink.begin(ProgressStage.RESTORE_VALIDATE, ProgressUnit.NONE, -1);
@@ -209,9 +224,7 @@ public final class SafetyCopyStore {
             } catch (java.io.InterruptedIOException interrupted) {
                 throw new BackupException("worldbackup.error.cancelled", interrupted);
             }
-            if (manifest.get("level.dat") == null) {
-                throw new BackupException("worldbackup.error.new_world_level_data");
-            }
+            validateSafetyLevelData(source, sourceAnchor, manifest);
             requireSameDirectory(safetyRoot, rootAnchor);
             requireSameDirectory(source, sourceAnchor);
             validation.complete();
@@ -220,32 +233,86 @@ public final class SafetyCopyStore {
             DiskSpaceCheck.require("restore", temporaryRoot,
                 RestoreChainPlanner.restorePayloadBytes(manifest));
             temporary = createStagingDirectory(temporaryRoot, safeWorld);
-            BasicFileAttributes tempIdentity = Files.readAttributes(temporary,
+            tempIdentity = Files.readAttributes(temporary,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
 
             copySafetyTreeToStaging(source, sourceAnchor, temporary, tempIdentity, manifest, sink);
             RestoredTreeVerifier.verifyMeasuredTree(temporary, manifest, sink,
                 ProgressStage.RESTORE_VERIFY_TEMP, metrics);
 
-            OverwriteRestoreTransaction transaction = new OverwriteRestoreTransaction(
-                (src, dst, opts) -> Files.move(src, dst, opts), System::currentTimeMillis);
+            OverwriteRestoreTransaction transaction = new OverwriteRestoreTransaction(moves, clock);
             Path restored = transaction.swap(game, world, temporary, safeWorld, manifest, sink, metrics);
+            temporary = null;
             succeeded = true;
             return restored;
         } catch (BackupException failure) {
+            preserveTemporary = "worldbackup.error.restore_rollback".equals(
+                failure.getTranslationKey());
+            primaryFailure = failure;
             throw failure;
         } catch (IOException | RuntimeException failure) {
-            throw new BackupException("worldbackup.error.restore_swap", failure);
+            BackupException wrapped = new BackupException("worldbackup.error.restore_swap", failure);
+            primaryFailure = wrapped;
+            throw wrapped;
         } finally {
             metrics.finish(succeeded);
-            if (temporary != null && Files.exists(temporary, LinkOption.NOFOLLOW_LINKS)) {
-                try {
-                    RestoredTreeVerifier.deleteTree(temporary);
-                } catch (IOException | RuntimeException ignored) {
-                    // Best-effort cleanup of staging temp directory.
+            if (temporary != null && preserveTemporary) {
+                if (Files.exists(temporary, LinkOption.NOFOLLOW_LINKS)) {
+                    LogManager.getLogger("World Backup").warn(
+                        "Safety copy restore rollback failed; verified staged copy retained at {}",
+                        temporary);
+                }
+            } else if (temporary != null) {
+                try (RestoreMetrics.Attempt cleanup = metrics.begin(RestoreMetrics.Phase.CLEANUP)) {
+                    if (Files.exists(temporary, LinkOption.NOFOLLOW_LINKS)) {
+                        if (tempIdentity == null) throw RestoredTreeVerifier.pathEscape(temporary);
+                        RestoredTreeVerifier.requireSameDirectory(temporary, tempIdentity);
+                        RestoredTreeVerifier.deleteTree(temporary);
+                    }
+                    cleanup.succeed();
+                } catch (BackupException | IOException | RuntimeException cleanupFailure) {
+                    if (primaryFailure != null) {
+                        primaryFailure.addSuppressed(cleanupFailure);
+                    }
+                    LogManager.getLogger("World Backup").warn(
+                        "Failed cleaning up safety restore staging directory {}", temporary, cleanupFailure);
                 }
             }
             repoLock.unlock();
+        }
+    }
+
+    private void validateSafetyLevelData(Path source, DirectoryAnchor sourceAnchor,
+                                         SnapshotManifest manifest) throws BackupException {
+        FileFingerprint levelFp = manifest.get(NewWorldLevelData.FILE);
+        if (levelFp == null || levelFp.getSize() <= 0L
+                || levelFp.getSize() > NewWorldLevelData.maxNbtBytes()) {
+            throw new BackupException("worldbackup.error.safety_level_data");
+        }
+        Path levelFile = source.resolve(NewWorldLevelData.FILE).normalize();
+        if (!levelFile.getParent().equals(source)) {
+            throw unsafe(null);
+        }
+        try {
+            BasicFileAttributes attr = Files.readAttributes(levelFile,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
+                    || isWindowsReparsePoint(levelFile)
+                    || !levelFile.toRealPath().startsWith(sourceAnchor.realPath)) {
+                throw unsafe(null);
+            }
+            try (InputStream in = Files.newInputStream(levelFile,
+                    StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+                net.minecraft.nbt.NBTTagCompound root = NewWorldLevelData.readBoundedGzipNbt(
+                    in, NewWorldLevelData.maxNbtBytes());
+                if (root == null || !root.hasKey("Data", net.minecraftforge.common.util.Constants.NBT.TAG_COMPOUND)) {
+                    throw new BackupException("worldbackup.error.safety_level_data");
+                }
+            }
+        } catch (BackupException failure) {
+            throw failure;
+        } catch (IOException | RuntimeException failure) {
+            throw new BackupException("worldbackup.error.safety_level_data", failure);
         }
     }
 
@@ -257,9 +324,14 @@ public final class SafetyCopyStore {
             RestoredTreeVerifier.requireDirectChild(temporaryRoot, candidate, suffix);
             try {
                 Files.createDirectory(candidate);
-                RestoredTreeVerifier.requireSameDirectory(temporaryRoot);
-                RestoredTreeVerifier.requireSameDirectory(candidate);
-                return candidate;
+                try {
+                    RestoredTreeVerifier.requireSameDirectory(temporaryRoot);
+                    RestoredTreeVerifier.requireSameDirectory(candidate);
+                    return candidate;
+                } catch (BackupException unsafeDir) {
+                    RestoredTreeVerifier.deleteTree(candidate);
+                    throw unsafeDir;
+                }
             } catch (FileAlreadyExistsException collision) {
                 // Retry on collision.
             }

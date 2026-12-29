@@ -579,12 +579,14 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             }
         } else if (id == CONFIRM_SAFETY_RESTORE && confirmedSafetyCopy != null) {
             if (mc.world != null || mc.getIntegratedServer() != null) {
-                setStatus("worldbackup.message.busy");
+                startLoad(false, "worldbackup.message.busy", new Object[0]);
                 return;
             }
             final Path game = mc.gameDir.toPath();
             final Path lockRepo = confirmedRepository;
             final String copyName = confirmedSafetyCopy;
+            restoreAdvice = null;
+            status.completed(null, new Object[0]);
             beginMaintenance("gui.worldbackup.status.restoring");
             boolean accepted = coordinator.requestRestore(
                 progress -> {
@@ -601,9 +603,9 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                         startLoad(false, "gui.worldbackup.status.safety_restored", new Object[0]);
                     }
                     @Override public void failed(Throwable failure) {
+                        restoreFailed(failure);
                         if (!screenActive) return;
-                        startLoad(false, BackupErrorFormatter.key(failure),
-                            BackupErrorFormatter.arguments(failure));
+                        startLoad(false, null, new Object[0]);
                     }
                 });
             if (!accepted) {
@@ -986,7 +988,11 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             drawCenteredString(fontRenderer, fit(I18n.format(status.completedKey, status.completedArguments)),
                 width / 2, 34, "worldbackup.message.restore_success".equals(status.completedKey) ? 0x66FF66 : 0xFF7777);
         }
-        if (listState == null && loadController.isLoading()) {
+        if (coordinator.isRestoreActive() && coordinator.getRestoreProgress() != null) {
+            ProgressRenderer.draw(fontRenderer, coordinator.getRestoreProgress(), contentLeft(),
+                layout.headerTop, Math.max(0, contentRight() - contentLeft()),
+                layout.panelHeight, System.nanoTime());
+        } else if (listState == null && loadController.isLoading()) {
             ProgressRenderer.draw(fontRenderer, loadController.getProgress(), contentLeft(), layout.headerTop,
                 Math.max(0, contentRight() - contentLeft()),
                 layout.panelHeight, System.nanoTime());
@@ -1303,6 +1309,16 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                                         boolean worldClosed, boolean busy) {
         return screenActive && loadSessionActive && safetyMode && loaded
             && hasSelection && worldClosed && !busy;
+    }
+    static int[] safetyFirstRowButtonBounds(int width) {
+        int gap = 4;
+        int buttonWidth = Math.max(1, Math.min(132, (width - 16 - 2 * gap) / 3));
+        int left = (width - 3 * buttonWidth - 2 * gap) / 2;
+        int safetyRowWidth = 3 * buttonWidth + 2 * gap;
+        int safetyHalf = Math.max(1, (safetyRowWidth - gap) / 2);
+        int cleanX = left + safetyHalf + gap;
+        int cleanW = Math.max(1, safetyRowWidth - safetyHalf - gap);
+        return new int[] { left, safetyHalf, cleanX, cleanW };
     }
     static boolean managerNavigationEnabled(boolean busy) { return !busy; }
     static String errorKey(Throwable failure) {

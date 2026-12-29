@@ -355,4 +355,5 @@ gui.worldbackup.details_screen.meta_chain=父链 %s · 基线 %s
 gui.worldbackup.restore_safety=恢复安全副本
 gui.worldbackup.confirm_safety_restore.title=恢复安全副本
 gui.worldbackup.confirm_safety_restore.message=确认将安全副本 %s 恢复回 saves/ 目录？当前存档会先移入新的安全副本保护，源安全副本本身不会被删改。
-gui.worldbackup.status.safety_restored=已恢复所选安全副本，原当前存档已移入新的安全副本。
+gui.worldbackup.status.safety_restored=已恢复所选安全副本（若原当前存档存在，已自动移入新的安全副本保护）。
+worldbackup.error.safety_level_data=所选安全副本缺少有效的 level.dat 世界数据文件。

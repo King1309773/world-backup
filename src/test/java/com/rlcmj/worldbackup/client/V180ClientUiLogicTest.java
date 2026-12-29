@@ -219,7 +219,8 @@ public class V180ClientUiLogicTest {
             "gui.worldbackup.restore_safety",
             "gui.worldbackup.confirm_safety_restore.title",
             "gui.worldbackup.confirm_safety_restore.message",
-            "gui.worldbackup.status.safety_restored"
+            "gui.worldbackup.status.safety_restored",
+            "worldbackup.error.safety_level_data"
         };
         for (String key : requiredV180Keys) {
             assertTrue("Missing EN key: " + key, en.containsKey(key) && !en.get(key).trim().isEmpty());
