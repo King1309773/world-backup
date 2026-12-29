@@ -612,6 +612,27 @@ public class WorldSnapshotControllerTest {
         assertTrue("Child inside reparse dir must not be deleted", Files.exists(victim));
     }
 
+    @Test
+    public void stagerFailsClosedWhenDosAttributesReturnsNonNumber() throws Exception {
+        Path game = temporaryFolder.newFolder("game-null-dos-stage").toPath().toRealPath();
+        Path world = Files.createDirectories(game.resolve("saves/world"));
+        Files.write(world.resolve("level.dat"), "level".getBytes(StandardCharsets.UTF_8));
+
+        WorldSnapshotController.NioSnapshotStager stager =
+            new WorldSnapshotController.NioSnapshotStager(
+                game.resolve(".worldbackup-staging"),
+                store -> store.getUsableSpace(),
+                (src, dst) -> Files.copy(src, dst),
+                p -> null);
+
+        try {
+            stager.stage(world, new BackupCancellation());
+            org.junit.Assert.fail("Expected IOException when dos:attributes returns null");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("Unsupported world snapshot"));
+        }
+    }
+
     private static final class FakeServer implements WorldSnapshotController.SnapshotServer {
         private final List<String> calls;
         private final List<WorldSnapshotController.SnapshotWorld> worlds;

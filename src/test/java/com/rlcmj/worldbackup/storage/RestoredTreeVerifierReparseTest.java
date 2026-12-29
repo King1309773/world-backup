@@ -108,4 +108,18 @@ public class RestoredTreeVerifierReparseTest {
         assertFalse(Files.exists(container));
         assertFalse(Files.exists(normalFile));
     }
+
+    @Test public void failsClosedWhenDosAttributesReturnsNullOrNonNumber() throws Exception {
+        Path root = temp.newFolder("non-number-dos").toPath().toRealPath();
+        Path file = Files.write(root.resolve("sample.dat"), new byte[] { 1, 2, 3 });
+
+        assertTrue("Null dos:attributes response must fail closed as reparse",
+            RestoredTreeVerifier.isWindowsReparsePoint(file, p -> null));
+        assertTrue("Non-Number dos:attributes response must fail closed as reparse",
+            RestoredTreeVerifier.isWindowsReparsePoint(file, p -> "not-a-number"));
+        assertFalse("UnsupportedOperationException indicates non-DOS filesystem and must return false",
+            RestoredTreeVerifier.isWindowsReparsePoint(file, p -> {
+                throw new UnsupportedOperationException("no dos view");
+            }));
+    }
 }

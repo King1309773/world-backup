@@ -707,7 +707,8 @@ public final class ArchiveStore {
             verifyComponents(root, path, relative);
             BasicFileAttributes attributes = Files.readAttributes(path,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attributes.isRegularFile() || attributes.isSymbolicLink()) {
+            if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(path)) {
                 throw new IOException("Backup source is not a regular file: " + relative);
             }
             return new SourceState(path, root, relative, attributes);
@@ -717,7 +718,8 @@ public final class ArchiveStore {
             verifyComponents(root, path, relative);
             BasicFileAttributes current = Files.readAttributes(path,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!current.isRegularFile() || current.isSymbolicLink()
+            if (!current.isRegularFile() || current.isSymbolicLink() || current.isOther()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(path)
                     || current.size() != size
                     || current.lastModifiedTime().toMillis() != modifiedTimeMillis
                     || fileKey != null && current.fileKey() != null
@@ -736,7 +738,8 @@ public final class ArchiveStore {
                 BasicFileAttributes attributes = Files.readAttributes(current,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 boolean last = ++index == withinRoot.getNameCount();
-                if (attributes.isSymbolicLink()
+                if (attributes.isSymbolicLink() || attributes.isOther()
+                        || RestoredTreeVerifier.isWindowsReparsePoint(current)
                         || last && !attributes.isRegularFile()
                         || !last && !attributes.isDirectory()) {
                     throw new BackupException("worldbackup.error.path_escape", relative);

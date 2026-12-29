@@ -9,6 +9,6 @@ final class RestoreConfirmationFormatter {
 
     static String format(String time, String worldFolder, Translation translation) {
         return translation.format("gui.worldbackup.confirm_restore.message",
-            time, worldFolder);
+            time, BackupErrorFormatter.sanitizeDisplayText(worldFolder));
     }
 }

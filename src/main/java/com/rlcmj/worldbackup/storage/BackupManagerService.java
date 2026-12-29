@@ -157,7 +157,8 @@ public final class BackupManagerService {
                 BasicFileAttributes attributes = Files.readAttributes(archive,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 if (!attributes.isRegularFile() || attributes.isOther()
-                        || Files.isSymbolicLink(archive) || isWindowsReparsePoint(archive)) {
+                        || Files.isSymbolicLink(archive) || isWindowsReparsePoint(archive)
+                        || !archive.toRealPath().getParent().equals(container)) {
                     throw new IOException("archive is not a direct regular file");
                 }
                 Files.delete(archive);
@@ -424,7 +425,8 @@ public final class BackupManagerService {
                     BasicFileAttributes attr = Files.readAttributes(entry,
                         BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                     if (attr.isRegularFile() && !attr.isOther() && !Files.isSymbolicLink(entry)
-                            && !isWindowsReparsePoint(entry)) {
+                            && !isWindowsReparsePoint(entry)
+                            && entry.toRealPath().getParent().equals(repo)) {
                         if (Files.deleteIfExists(entry)) {
                             removed++;
                         }
@@ -456,6 +458,9 @@ public final class BackupManagerService {
                 }
                 String name = entry.getFileName().toString();
                 if (attr.isRegularFile()) {
+                    if (isWindowsReparsePoint(entry)) {
+                        continue;
+                    }
                     total = saturatingAdd(total, attr.size());
                     if ((MANAGED_ZIP_NAME.matcher(name).matches() && !retainedZips.contains(name))
                             || name.endsWith(PackStore.BUILDING_SUFFIX) || name.endsWith(".tmp")) {
@@ -469,7 +474,8 @@ public final class BackupManagerService {
                                 checkCancellation(cancellation);
                                 BasicFileAttributes pAttr = Files.readAttributes(packEntry,
                                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                                if (pAttr.isRegularFile() && !pAttr.isSymbolicLink() && !pAttr.isOther()) {
+                                if (pAttr.isRegularFile() && !pAttr.isSymbolicLink() && !pAttr.isOther()
+                                        && !isWindowsReparsePoint(packEntry)) {
                                     total = saturatingAdd(total, pAttr.size());
                                     if (packEntry.getFileName().toString().endsWith(PackStore.BUILDING_SUFFIX)) {
                                         garbage = saturatingAdd(garbage, pAttr.size());
@@ -483,7 +489,8 @@ public final class BackupManagerService {
                                 checkCancellation(cancellation);
                                 BasicFileAttributes sAttr = Files.readAttributes(snapEntry,
                                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                                if (sAttr.isRegularFile() && !sAttr.isSymbolicLink() && !sAttr.isOther()) {
+                                if (sAttr.isRegularFile() && !sAttr.isSymbolicLink() && !sAttr.isOther()
+                                        && !isWindowsReparsePoint(snapEntry)) {
                                     total = saturatingAdd(total, sAttr.size());
                                     String sName = snapEntry.getFileName().toString();
                                     if (sName.endsWith(PackStore.BUILDING_SUFFIX)
@@ -526,8 +533,10 @@ public final class BackupManagerService {
     private static boolean isWindowsReparsePoint(Path path) throws IOException {
         try {
             Object flags = Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
-            return flags instanceof Number
-                && (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
+            if (!(flags instanceof Number)) {
+                return true;
+            }
+            return (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
         } catch (UnsupportedOperationException unsupported) {
             return false;
         }

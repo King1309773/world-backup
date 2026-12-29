@@ -501,13 +501,23 @@ public final class SafetyCopyStore {
                 throw unsafe(null);
             }
             Path dstParent = dstFile.getParent();
-            if (dstParent != null && !Files.exists(dstParent, LinkOption.NOFOLLOW_LINKS)) {
-                Files.createDirectories(dstParent);
+            if (dstParent != null && !dstParent.equals(temporary)) {
+                if (!Files.exists(dstParent, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createDirectories(dstParent);
+                }
+                BasicFileAttributes dstParentAttr = Files.readAttributes(dstParent,
+                    BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!dstParentAttr.isDirectory() || dstParentAttr.isOther()
+                        || dstParentAttr.isSymbolicLink() || isWindowsReparsePoint(dstParent)
+                        || !dstParent.toRealPath().startsWith(temporary)) {
+                    throw unsafe(null);
+                }
             }
             try (InputStream in = Files.newInputStream(srcFile,
                     StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
                  OutputStream out = Files.newOutputStream(dstFile,
-                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+                    LinkOption.NOFOLLOW_LINKS)) {
                 int n;
                 while ((n = in.read(buffer)) != -1) {
                     out.write(buffer, 0, n);
@@ -730,8 +740,10 @@ public final class SafetyCopyStore {
     private boolean isWindowsReparsePoint(Path entry) throws IOException {
         try {
             Object flags = dosAttributes.read(entry);
-            return flags instanceof Number
-                && (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
+            if (!(flags instanceof Number)) {
+                return true;
+            }
+            return (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
         } catch (UnsupportedOperationException unsupported) {
             return false;
         }

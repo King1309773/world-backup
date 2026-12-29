@@ -408,4 +408,29 @@ public class NewWorldRestoreTest {
 
         assertEquals("worldbackup.error.new_world_level_data", error.getTranslationKey());
     }
+
+    @Test
+    public void rejectsReparsePointWorldOrLevelDatOnNewWorldRename() throws Exception {
+        Path world = folder.newFolder("reparse-level-world").toPath().toRealPath();
+        Path level = world.resolve("level.dat");
+        Files.write(level, new byte[] { 1, 2, 3 });
+        NewWorldLevelData.LevelDataCodec passthrough = (in, name, max) -> new byte[] { 4, 5, 6 };
+
+        RestoredTreeVerifier.DosAttributeReader flagLevel = p ->
+            p.toAbsolutePath().normalize().equals(level) ? 0x400 : 0;
+        BackupException levelErr = assertThrows(BackupException.class,
+            () -> NewWorldLevelData.rename(world, "SafeWorld", passthrough, flagLevel));
+        assertEquals("worldbackup.error.path_escape", levelErr.getTranslationKey());
+
+        RestoredTreeVerifier.DosAttributeReader flagWorld = p ->
+            p.toAbsolutePath().normalize().equals(world) ? 0x400 : 0;
+        BackupException worldErr = assertThrows(BackupException.class,
+            () -> NewWorldLevelData.rename(world, "SafeWorld", passthrough, flagWorld));
+        assertEquals("worldbackup.error.path_escape", worldErr.getTranslationKey());
+
+        // Non-number dos:attributes also fails closed
+        BackupException nullDosErr = assertThrows(BackupException.class,
+            () -> NewWorldLevelData.rename(world, "SafeWorld", passthrough, p -> null));
+        assertEquals("worldbackup.error.path_escape", nullDosErr.getTranslationKey());
+    }
 }

@@ -221,7 +221,9 @@ public final class GuiRestoreConfirm extends GuiScreen {
 
     private List<String> targetLines() {
         String time = DateFormat.getDateTimeInstance().format(new Date(version.getCreatedAt()));
-        String message = asNewWorld ? I18n.format("gui.worldbackup.confirm_new_world.message", time, worldFolder)
+        String message = asNewWorld
+            ? I18n.format("gui.worldbackup.confirm_new_world.message", time,
+                BackupErrorFormatter.sanitizeDisplayText(worldFolder))
             : RestoreConfirmationFormatter.format(time, worldFolder, (key, arguments) -> I18n.format(key, arguments));
         return fontRenderer.listFormattedStringToWidth(message, Math.max(1, width - 16));
     }
@@ -243,7 +245,8 @@ public final class GuiRestoreConfirm extends GuiScreen {
         String name = newWorldName.getText();
         String error;
         if (name.equalsIgnoreCase(conflictingName)) {
-            error = I18n.format("worldbackup.error.new_world_exists", conflictingName);
+            error = I18n.format("worldbackup.error.new_world_exists",
+                BackupErrorFormatter.sanitizeDisplayText(conflictingName));
         } else if (!name.isEmpty() && !NewWorldName.isValid(name)) {
             error = I18n.format("worldbackup.error.new_world_name");
         } else {

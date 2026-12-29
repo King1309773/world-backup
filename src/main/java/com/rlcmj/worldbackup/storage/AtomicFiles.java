@@ -1,5 +1,6 @@
 package com.rlcmj.worldbackup.storage;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -35,8 +36,11 @@ public final class AtomicFiles {
 
         @Override
         public void copy(Path source, Path target, CopyOption... options) throws IOException {
-            if (Files.isSymbolicLink(source)) {
-                throw new IOException("Refusing to copy symbolic link: " + source);
+            BasicFileAttributes attrs = Files.readAttributes(source,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attrs.isRegularFile() || attrs.isSymbolicLink() || attrs.isOther()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(source)) {
+                throw new IOException("Refusing to copy unsafe file: " + source);
             }
             Files.copy(source, target, options);
         }
@@ -105,8 +109,9 @@ public final class AtomicFiles {
         AtomicBoolean rolledBack = new AtomicBoolean();
 
         try {
-            try (OutputStream output = Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW,
-                StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+            try (OutputStream raw = Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+                 OutputStream output = new BufferedOutputStream(raw, 65536)) {
                 writer.accept(output);
                 output.flush();
             }
@@ -277,7 +282,9 @@ public final class AtomicFiles {
         BasicFileAttributes backupAttrs = Files.readAttributes(backup,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!targetAttrs.isRegularFile() || targetAttrs.isSymbolicLink() || targetAttrs.isOther()
+                || RestoredTreeVerifier.isWindowsReparsePoint(target)
                 || !backupAttrs.isRegularFile() || backupAttrs.isSymbolicLink() || backupAttrs.isOther()
+                || RestoredTreeVerifier.isWindowsReparsePoint(backup)
                 || targetAttrs.size() != backupAttrs.size()) {
             return false;
         }

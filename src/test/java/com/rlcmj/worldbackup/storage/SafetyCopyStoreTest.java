@@ -330,4 +330,18 @@ public class SafetyCopyStoreTest {
             () -> store.measureSizes(game, "World1", copies, cancelled));
         assertEquals("worldbackup.error.cancelled", error.getTranslationKey());
     }
+
+    @Test
+    public void nonNumberDosAttributesFailsClosedWithoutDeleting() throws Exception {
+        Path game = temp.newFolder("game-null-dos").toPath();
+        Path root = Files.createDirectories(game.resolve("restore-safety"));
+        Path copy = Files.createDirectory(root.resolve("World1-20261009-010203-004"));
+        Path file = Files.write(copy.resolve("level.dat"), new byte[] { 1 });
+
+        SafetyCopyStore store = new SafetyCopyStore(path -> null);
+        BackupException error = assertThrows(BackupException.class,
+            () -> store.delete(game, "World1", copy.getFileName().toString()));
+        assertEquals("worldbackup.error.path_escape", error.getTranslationKey());
+        assertTrue(Files.exists(file));
+    }
 }

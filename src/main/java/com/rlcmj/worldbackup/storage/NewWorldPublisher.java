@@ -12,6 +12,7 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 
@@ -25,8 +26,17 @@ final class NewWorldPublisher {
 
     static void requireAvailableNewWorld(Path saves, Path destination, String name)
             throws BackupException, IOException {
-        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) throw newWorldExists(name);
+        if (existsFailClosed(destination)) throw newWorldExists(name);
         rejectCaseAlias(saves, destination, name);
+    }
+
+    private static boolean existsFailClosed(Path path) throws IOException {
+        try {
+            Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return true;
+        } catch (NoSuchFileException missing) {
+            return false;
+        }
     }
 
     static void rejectCaseAlias(Path saves, Path destination, String name)
@@ -52,9 +62,8 @@ final class NewWorldPublisher {
     static void requireUnlistedStagingRoot(Path stagingRoot, BasicFileAttributes identity)
             throws BackupException, IOException {
         RestoredTreeVerifier.requireSameDirectory(stagingRoot, identity);
-        if (Files.exists(stagingRoot.resolve(NewWorldLevelData.FILE), LinkOption.NOFOLLOW_LINKS)
-                || Files.exists(stagingRoot.resolve(NewWorldLevelData.BACKUP_FILE),
-                    LinkOption.NOFOLLOW_LINKS)) {
+        if (existsFailClosed(stagingRoot.resolve(NewWorldLevelData.FILE))
+                || existsFailClosed(stagingRoot.resolve(NewWorldLevelData.BACKUP_FILE))) {
             throw RestoredTreeVerifier.pathEscape(stagingRoot);
         }
     }
