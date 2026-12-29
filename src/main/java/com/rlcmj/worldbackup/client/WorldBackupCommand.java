@@ -431,6 +431,7 @@ public final class WorldBackupCommand extends CommandBase {
             }
             final IntegratedServer originServer = server;
             boolean accepted = coordinator.requestCancellableMaintenance(
+                BackupCoordinator.MaintenanceKind.COMPACT,
                 cancellation -> new BackupManagerService().compact(repository, worldId, cancellation),
                 new BackupCoordinator.MaintenanceCallback<BackupManagerService.CompactResult>() {
                     private void sendIfSameWorld(String key, Object... args) {
@@ -474,7 +475,7 @@ public final class WorldBackupCommand extends CommandBase {
 
         @Override
         public void cancelCompact() {
-            if (coordinator.cancelMaintenance()) {
+            if (coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.COMPACT)) {
                 sendMessage("worldbackup.command.compact.cancelling");
             } else {
                 sendMessage("worldbackup.command.compact.not_running");
@@ -506,23 +507,24 @@ public final class WorldBackupCommand extends CommandBase {
             boolean accepted = coordinator.requestExport(
                 (cancellation, progress) -> {
                     String targetId = requestedId;
-                    if (targetId == null) {
-                        Lock readLock = RepositoryLocks.readLock(repository);
-                        readLock.lock();
-                        try {
-                            if (!BackupManagerListLoader.hasCatalog(repository)) {
-                                throw new BackupException("worldbackup.command.list.empty");
-                            }
-                            CatalogStore.StampedCatalog stamped = new BackupManagerService()
-                                .loadStamped(repository, worldId, cancellation);
-                            targetId = selectLatestVisibleVersionId(
-                                stamped.getCatalog().getVersions());
-                        } finally {
-                            readLock.unlock();
-                        }
-                        if (targetId == null) {
+                    Lock readLock = RepositoryLocks.readLock(repository);
+                    readLock.lock();
+                    try {
+                        if (!BackupManagerListLoader.hasCatalog(repository)) {
                             throw new BackupException("worldbackup.command.list.empty");
                         }
+                        if (targetId == null) {
+                            CatalogStore.StampedCatalog stamped = new BackupManagerService()
+                                .loadStamped(repository, worldId, cancellation);
+                            BackupCatalog catalog = stamped.getCatalog();
+                            targetId = catalog == null ? null
+                                : selectLatestVisibleVersionId(catalog.getVersions());
+                        }
+                    } finally {
+                        readLock.unlock();
+                    }
+                    if (targetId == null) {
+                        throw new BackupException("worldbackup.command.list.empty");
                     }
                     return new WorldZipExporter().exportWorldZip(
                         gameDir, worldId, repository, targetId, cancellation, progress);
@@ -603,6 +605,7 @@ public final class WorldBackupCommand extends CommandBase {
             }
             final IntegratedServer originServer = server;
             boolean accepted = coordinator.requestCancellableMaintenance(
+                BackupCoordinator.MaintenanceKind.VERIFY,
                 cancellation -> new BackupManagerService().auditIntegrity(
                     repository, worldId, cancellation, ProgressSink.NONE),
                 new BackupCoordinator.MaintenanceCallback<RepositoryIntegrityAuditor.AuditReport>() {
@@ -671,7 +674,7 @@ public final class WorldBackupCommand extends CommandBase {
 
         @Override
         public void cancelVerifyIntegrity() {
-            if (coordinator.cancelMaintenance()) {
+            if (coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.VERIFY)) {
                 sendMessage("worldbackup.command.verify.cancelling");
             } else {
                 sendMessage("worldbackup.command.verify.not_running");

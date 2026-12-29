@@ -674,6 +674,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         final Path gameDir = mc.gameDir.toPath();
         beginMaintenance("gui.worldbackup.status.compacting");
         boolean accepted = coordinator.requestCancellableMaintenance(
+            BackupCoordinator.MaintenanceKind.COMPACT,
             cancellation -> {
                 Path targetRepo = knownRepo != null
                     ? knownRepo
@@ -721,6 +722,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         final Path gameDir = mc.gameDir.toPath();
         beginMaintenance("gui.worldbackup.status.migrating");
         boolean accepted = coordinator.requestCancellableMaintenance(
+            BackupCoordinator.MaintenanceKind.MIGRATE,
             cancellation -> {
                 Path targetRepo = knownRepo != null
                     ? knownRepo

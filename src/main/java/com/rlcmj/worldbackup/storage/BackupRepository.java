@@ -1222,13 +1222,26 @@ public final class BackupRepository {
             }
 
             if (hasCasOrPacks) {
-                PackCompactor.CompactionReport preReport = PackCompactor.eager()
-                    .collectAndCompact(repository, catalog, allowCompaction, cancellation, backgroundIo);
-                if (preReport.abortedForSafety) {
-                    if (!preReport.corruptArchiveDetected) {
-                        LOGGER.warn("Pre-eviction quota compaction aborted due to I/O error; preserving existing packs");
+                try {
+                    PackCompactor.CompactionReport preReport = PackCompactor.eager(spaceProbe::usableSpace)
+                        .collectAndCompact(repository, catalog, allowCompaction, cancellation, backgroundIo);
+                    if (preReport.abortedForSafety) {
+                        if (!preReport.corruptArchiveDetected) {
+                            LOGGER.warn("Pre-eviction quota compaction aborted due to I/O error; preserving existing packs");
+                        }
+                        return classifyCompactionAbort(preReport);
                     }
-                    return classifyCompactionAbort(preReport);
+                } catch (BackupException compactionFailure) {
+                    if (cancellation.isCancelled()
+                            || "worldbackup.error.cancelled".equals(compactionFailure.getTranslationKey())) {
+                        throw compactionFailure;
+                    }
+                    if (compactionFailure.getTranslationKey() != null
+                            && compactionFailure.getTranslationKey().startsWith("worldbackup.error.archive_corrupt")) {
+                        return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+                    }
+                    LOGGER.warn("Pre-eviction quota compaction deferred ({}); proceeding with quota eviction",
+                        compactionFailure.getTranslationKey());
                 }
                 diskBytes = storageService.measureInitialStorage(repository, catalog, cancellation)
                     .getDiskBytes();
@@ -1429,14 +1442,27 @@ public final class BackupRepository {
             cleanupUnreferencedArchives(repository, evictedPlan.getCatalog(),
                 evictedPlan.getArchiveNamesToDelete());
             if (hasCasOrPacks) {
-                PackCompactor.CompactionReport postReport = PackCompactor.eager()
-                    .collectAndCompact(repository, evictedPlan.getCatalog(),
-                        allowCompaction, cancellation, backgroundIo);
-                if (postReport.abortedForSafety) {
-                    if (!postReport.corruptArchiveDetected) {
-                        LOGGER.warn("Post-eviction quota compaction aborted due to I/O error; preserving existing packs");
+                try {
+                    PackCompactor.CompactionReport postReport = PackCompactor.eager(spaceProbe::usableSpace)
+                        .collectAndCompact(repository, evictedPlan.getCatalog(),
+                            allowCompaction, cancellation, backgroundIo);
+                    if (postReport.abortedForSafety) {
+                        if (!postReport.corruptArchiveDetected) {
+                            LOGGER.warn("Post-eviction quota compaction aborted due to I/O error; preserving existing packs");
+                        }
+                        return classifyCompactionAbort(postReport);
                     }
-                    return classifyCompactionAbort(postReport);
+                } catch (BackupException compactionFailure) {
+                    if (cancellation.isCancelled()
+                            || "worldbackup.error.cancelled".equals(compactionFailure.getTranslationKey())) {
+                        throw compactionFailure;
+                    }
+                    if (compactionFailure.getTranslationKey() != null
+                            && compactionFailure.getTranslationKey().startsWith("worldbackup.error.archive_corrupt")) {
+                        return BackupQuotaWarning.BLOCKED_BY_CORRUPT_ARCHIVE;
+                    }
+                    LOGGER.warn("Post-eviction quota compaction deferred ({}); continuing quota check",
+                        compactionFailure.getTranslationKey());
                 }
             }
             if (allowCompaction || !hasCasOrPacks) {

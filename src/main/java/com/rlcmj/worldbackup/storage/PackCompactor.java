@@ -181,9 +181,11 @@ final class PackCompactor {
         PackStore.PackIndex keptIndex = excludePacks(index, compactTargets);
         long estimatedNewBytes = estimateCompactionWriteBytes(survivors, compactTargets,
             liveBlobs, keptIndex);
-        long requiredBytes = Long.MAX_VALUE - estimatedNewBytes < SPACE_RESERVE_BYTES
-            ? Long.MAX_VALUE : estimatedNewBytes + SPACE_RESERVE_BYTES;
-        DiskSpaceCheck.require("archive", packsDir, requiredBytes, spaceProbe);
+        if (estimatedNewBytes > 0L) {
+            long requiredBytes = Long.MAX_VALUE - estimatedNewBytes < SPACE_RESERVE_BYTES
+                ? Long.MAX_VALUE : estimatedNewBytes + SPACE_RESERVE_BYTES;
+            DiskSpaceCheck.require("archive", packsDir, requiredBytes, spaceProbe);
+        }
 
         int compactedOld = 0;
         int compactedNew = 0;
@@ -242,7 +244,7 @@ final class PackCompactor {
                                                      Set<String> liveBlobs,
                                                      PackStore.PackIndex keptIndex) {
         Set<String> planned = new HashSet<>();
-        long total = PackStore.HEADER_BYTES + PackStore.FOOTER_BYTES;
+        long blobAndIndexBytes = 0L;
         for (PackStore.PackSummary summary : survivors) {
             if (!compactTargets.contains(summary.packName)) {
                 continue;
@@ -253,10 +255,20 @@ final class PackCompactor {
                     continue;
                 }
                 long add = (long) entry.storedLen + PackStore.INDEX_ENTRY_BYTES;
-                total = Long.MAX_VALUE - total < add ? Long.MAX_VALUE : total + add;
+                blobAndIndexBytes = Long.MAX_VALUE - blobAndIndexBytes < add
+                    ? Long.MAX_VALUE : blobAndIndexBytes + add;
             }
         }
-        return total;
+        if (planned.isEmpty()) {
+            return 0L;
+        }
+        long packCountEstimate = Math.max(1L,
+            (blobAndIndexBytes / PackStore.SOFT_MAX_PACK_BYTES) + 1L);
+        long perPackOverhead = PackStore.HEADER_BYTES + 4L + PackStore.FOOTER_BYTES;
+        long overhead = packCountEstimate > Long.MAX_VALUE / perPackOverhead
+            ? Long.MAX_VALUE : packCountEstimate * perPackOverhead;
+        return Long.MAX_VALUE - blobAndIndexBytes < overhead
+            ? Long.MAX_VALUE : blobAndIndexBytes + overhead;
     }
 
     private static long computeLiveBytes(PackStore.PackSummary summary, Set<String> liveBlobs) {

@@ -203,11 +203,21 @@ public final class BackupCoordinator {
 
     public <T> boolean requestCancellableMaintenance(CancellableMaintenanceOperation<T> operation,
                                                      MaintenanceCallback<T> callback) {
-        return maintenanceArbitrator.requestCancellableMaintenance(operation, callback);
+        return requestCancellableMaintenance(MaintenanceKind.GENERIC, operation, callback);
+    }
+
+    public <T> boolean requestCancellableMaintenance(MaintenanceKind kind,
+                                                     CancellableMaintenanceOperation<T> operation,
+                                                     MaintenanceCallback<T> callback) {
+        return maintenanceArbitrator.requestCancellableMaintenance(kind, operation, callback);
     }
 
     public boolean cancelMaintenance() {
         return maintenanceArbitrator.cancelMaintenance();
+    }
+
+    public boolean cancelMaintenance(MaintenanceKind kind) {
+        return maintenanceArbitrator.cancelMaintenance(kind);
     }
 
     public boolean requestExport(ProgressExportOperation operation, ExportCallback callback) {
@@ -239,6 +249,13 @@ public final class BackupCoordinator {
     public interface RestoreCallback {
         void succeeded(Path restored);
         void failed(Throwable failure);
+    }
+
+    public enum MaintenanceKind {
+        GENERIC,
+        COMPACT,
+        MIGRATE,
+        VERIFY
     }
 
     @FunctionalInterface

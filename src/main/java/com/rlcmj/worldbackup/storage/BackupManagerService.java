@@ -413,20 +413,24 @@ public final class BackupManagerService {
         int removed = 0;
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(repo)) {
             for (Path entry : stream) {
-                String name = entry.getFileName().toString();
-                boolean orphanManagedZip = MANAGED_ZIP_NAME.matcher(name).matches()
-                    && !retainedZips.contains(name);
-                boolean staleTemp = name.endsWith(PackStore.BUILDING_SUFFIX) || name.endsWith(".tmp");
-                if (!orphanManagedZip && !staleTemp) {
-                    continue;
-                }
-                BasicFileAttributes attr = Files.readAttributes(entry,
-                    BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                if (attr.isRegularFile() && !attr.isOther() && !Files.isSymbolicLink(entry)
-                        && !isWindowsReparsePoint(entry)) {
-                    if (Files.deleteIfExists(entry)) {
-                        removed++;
+                try {
+                    String name = entry.getFileName().toString();
+                    boolean orphanManagedZip = MANAGED_ZIP_NAME.matcher(name).matches()
+                        && !retainedZips.contains(name);
+                    boolean staleTemp = name.endsWith(PackStore.BUILDING_SUFFIX) || name.endsWith(".tmp");
+                    if (!orphanManagedZip && !staleTemp) {
+                        continue;
                     }
+                    BasicFileAttributes attr = Files.readAttributes(entry,
+                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (attr.isRegularFile() && !attr.isOther() && !Files.isSymbolicLink(entry)
+                            && !isWindowsReparsePoint(entry)) {
+                        if (Files.deleteIfExists(entry)) {
+                            removed++;
+                        }
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    // Best-effort per-entry cleanup; continue remaining files.
                 }
             }
         } catch (IOException | RuntimeException ignored) {

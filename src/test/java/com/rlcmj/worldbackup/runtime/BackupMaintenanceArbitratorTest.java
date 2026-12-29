@@ -90,6 +90,32 @@ public class BackupMaintenanceArbitratorTest {
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
             assertTrue("Shutdown should cancel quickly, took " + elapsedMs + "ms", elapsedMs < 1500L);
             assertFalse(arbitrator.isBusy());
+
+            // 3) Typed cancelMaintenance(kind) never cross-cancels a different maintenance kind
+            CountDownLatch startedVerify = new CountDownLatch(1);
+            CountDownLatch doneVerify = new CountDownLatch(1);
+            assertTrue(arbitrator.requestCancellableMaintenance(
+                BackupCoordinator.MaintenanceKind.VERIFY,
+                cancellation -> {
+                    startedVerify.countDown();
+                    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (System.nanoTime() < end) {
+                        cancellation.check();
+                        Thread.sleep(5);
+                    }
+                    return "unexpected";
+                }, new BackupCoordinator.MaintenanceCallback<String>() {
+                    @Override public void succeeded(String result) { doneVerify.countDown(); }
+                    @Override public void failed(Throwable failure) { doneVerify.countDown(); }
+                }));
+            assertTrue(startedVerify.await(2, TimeUnit.SECONDS));
+            assertFalse("cancelMaintenance(COMPACT) must NOT cancel a running VERIFY task",
+                arbitrator.cancelMaintenance(BackupCoordinator.MaintenanceKind.COMPACT));
+            assertTrue(arbitrator.isBusy());
+            assertTrue("cancelMaintenance(VERIFY) must cancel the running VERIFY task",
+                arbitrator.cancelMaintenance(BackupCoordinator.MaintenanceKind.VERIFY));
+            assertTrue(doneVerify.await(2, TimeUnit.SECONDS));
+            assertFalse(arbitrator.isBusy());
         } finally {
             worker.shutdownNow();
         }

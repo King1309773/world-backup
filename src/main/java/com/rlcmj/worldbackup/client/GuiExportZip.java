@@ -22,7 +22,8 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Cancellable standalone world ZIP export screen reachable from {@link GuiBackupManager}.
+ * Cancellable standalone world ZIP export screen reachable from {@link GuiBackupManager}
+ * or {@link GuiBackupDetails}.
  */
 @SideOnly(Side.CLIENT)
 public final class GuiExportZip extends GuiScreen {

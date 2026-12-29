@@ -168,7 +168,7 @@ public final class GuiBackupDetails extends GuiScreen {
         Keyboard.enableRepeatEvents(false);
         screenActive = false;
         if (verifyRunning) {
-            coordinator.cancelMaintenance();
+            coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.VERIFY);
         }
         super.onGuiClosed();
     }
@@ -200,7 +200,7 @@ public final class GuiBackupDetails extends GuiScreen {
             }
         } else if (button.id == DEEP_VERIFY) {
             if (verifyRunning) {
-                coordinator.cancelMaintenance();
+                coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.VERIFY);
             } else {
                 triggerDeepVerify();
             }
@@ -229,6 +229,7 @@ public final class GuiBackupDetails extends GuiScreen {
         auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_running");
         auditBannerColor = 0xFFCC66;
         boolean accepted = coordinator.requestCancellableMaintenance(
+            BackupCoordinator.MaintenanceKind.VERIFY,
             cancellation -> manager.auditIntegrity(repository, worldFolder,
                 cancellation, ProgressSink.NONE),
             new BackupCoordinator.MaintenanceCallback<RepositoryIntegrityAuditor.AuditReport>() {

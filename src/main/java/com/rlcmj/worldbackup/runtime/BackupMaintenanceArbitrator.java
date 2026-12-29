@@ -101,23 +101,35 @@ final class BackupMaintenanceArbitrator {
     <T> boolean requestMaintenance(BackupCoordinator.MaintenanceOperation<T> operation,
                                    BackupCoordinator.MaintenanceCallback<T> callback) {
         Objects.requireNonNull(operation, "operation");
-        return requestMaintenanceInternal(null, ignored -> operation.run(), callback);
+        return requestMaintenanceInternal(BackupCoordinator.MaintenanceKind.GENERIC,
+            null, ignored -> operation.run(), callback);
     }
 
     <T> boolean requestCancellableMaintenance(
             BackupCoordinator.CancellableMaintenanceOperation<T> operation,
             BackupCoordinator.MaintenanceCallback<T> callback) {
+        return requestCancellableMaintenance(BackupCoordinator.MaintenanceKind.GENERIC,
+            operation, callback);
+    }
+
+    <T> boolean requestCancellableMaintenance(
+            BackupCoordinator.MaintenanceKind kind,
+            BackupCoordinator.CancellableMaintenanceOperation<T> operation,
+            BackupCoordinator.MaintenanceCallback<T> callback) {
+        Objects.requireNonNull(kind, "kind");
         Objects.requireNonNull(operation, "operation");
-        return requestMaintenanceInternal(new BackupCancellation(), operation, callback);
+        return requestMaintenanceInternal(kind, new BackupCancellation(), operation, callback);
     }
 
     private <T> boolean requestMaintenanceInternal(
+            BackupCoordinator.MaintenanceKind kind,
             BackupCancellation cancellation,
             BackupCoordinator.CancellableMaintenanceOperation<T> operation,
             BackupCoordinator.MaintenanceCallback<T> callback) {
+        Objects.requireNonNull(kind, "kind");
         Objects.requireNonNull(operation, "operation");
         Objects.requireNonNull(callback, "callback");
-        ActiveMaintenance candidate = new ActiveMaintenance(cancellation);
+        ActiveMaintenance candidate = new ActiveMaintenance(kind, cancellation);
         synchronized (arbitration) {
             if (backupBusy.getAsBoolean() || restoreActive.get()
                     || activeExport.get() != null
@@ -166,6 +178,16 @@ final class BackupMaintenanceArbitrator {
     boolean cancelMaintenance() {
         ActiveMaintenance current = maintenance.get();
         if (current == null || current.cancellation == null) {
+            return false;
+        }
+        current.cancellation.cancel();
+        return true;
+    }
+
+    boolean cancelMaintenance(BackupCoordinator.MaintenanceKind expectedKind) {
+        Objects.requireNonNull(expectedKind, "expectedKind");
+        ActiveMaintenance current = maintenance.get();
+        if (current == null || current.cancellation == null || current.kind != expectedKind) {
             return false;
         }
         current.cancellation.cancel();
@@ -367,13 +389,16 @@ final class BackupMaintenanceArbitrator {
     }
 
     private static final class ActiveMaintenance {
+        private final BackupCoordinator.MaintenanceKind kind;
         private final BackupCancellation cancellation;
         private final CompletableFuture<Void> workerDone = new CompletableFuture<>();
         private final AtomicBoolean terminal = new AtomicBoolean();
         private final AtomicBoolean callbackDelivered = new AtomicBoolean();
         private volatile Runnable completion;
 
-        private ActiveMaintenance(BackupCancellation cancellation) {
+        private ActiveMaintenance(BackupCoordinator.MaintenanceKind kind,
+                                  BackupCancellation cancellation) {
+            this.kind = kind;
             this.cancellation = cancellation;
         }
     }
