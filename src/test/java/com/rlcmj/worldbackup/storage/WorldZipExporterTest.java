@@ -684,6 +684,46 @@ public class WorldZipExporterTest {
             clampedDotted.endsWith(".") || clampedDotted.endsWith(" "));
         assertEquals(clampedDotted,
             com.rlcmj.worldbackup.core.PortablePaths.requireSafeBasename(clampedDotted));
+
+        // Edge case: multi-byte CJK world name bounded by UTF-8 byte budget (<= 240 bytes)
+        StringBuilder cjk = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            cjk.append('\u4E16'); // '世' = 3 UTF-8 bytes
+        }
+        String cjkRaw = cjk.toString() + "-20261229-120000-abcd1234";
+        String cjkClamped = WorldZipExporter.clampExportStem(cjkRaw);
+        assertTrue("CJK clamped stem must be <= 240 UTF-8 bytes, got "
+            + cjkClamped.getBytes(StandardCharsets.UTF_8).length,
+            cjkClamped.getBytes(StandardCharsets.UTF_8).length <= 240);
+        assertTrue("CJK clamped stem should preserve suffix",
+            cjkClamped.endsWith("-20261229-120000-abcd1234"));
+
+        // Edge case: supplementary Unicode surrogate pairs must never be split in half
+        StringBuilder emoji = new StringBuilder();
+        for (int i = 0; i < 80; i++) {
+            emoji.append("\uD83D\uDE80"); // rocket emoji: 2 UTF-16 chars, 4 UTF-8 bytes
+        }
+        String emojiClamped = WorldZipExporter.clampExportStem(emoji.toString());
+        assertTrue(emojiClamped.getBytes(StandardCharsets.UTF_8).length <= 240);
+        for (int i = 0; i < emojiClamped.length(); i++) {
+            char c = emojiClamped.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                assertTrue("Lone high surrogate at index " + i,
+                    i + 1 < emojiClamped.length() && Character.isLowSurrogate(emojiClamped.charAt(i + 1)));
+                i++;
+            } else {
+                assertFalse("Lone low surrogate at index " + i, Character.isLowSurrogate(c));
+            }
+        }
+
+        // Edge case: Windows reserved name after truncation falls back while preserving suffix
+        StringBuilder reserved = new StringBuilder("CON");
+        for (int i = 0; i < 210; i++) reserved.append('.');
+        String reservedClamped = WorldZipExporter.clampExportStem(
+            reserved.toString() + "-20261229-120000-abcd1234");
+        assertTrue(reservedClamped.endsWith("-20261229-120000-abcd1234"));
+        assertEquals(reservedClamped,
+            com.rlcmj.worldbackup.core.PortablePaths.requireSafeBasename(reservedClamped));
     }
 
     @Test
@@ -723,6 +763,29 @@ public class WorldZipExporterTest {
             fail("Expected selector BackupException to propagate");
         } catch (BackupException expected) {
             assertEquals("worldbackup.command.export.unknown_version", expected.getTranslationKey());
+        }
+
+        // Missing repository notifies selector(null) cleanly without swallowing other errors
+        Path absentRepo = gameDir.resolve("never-created-repo");
+        try {
+            exporter.exportWorldZip(gameDir, "SelWorld", absentRepo,
+                catalog -> {
+                    assertNull(catalog);
+                    throw new BackupException("worldbackup.command.list.empty");
+                },
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected selector(null) exception for missing repo");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.command.list.empty", expected.getTranslationKey());
+        }
+
+        // Blank selector return throws IllegalArgumentException directly (not wrapped as archive_write)
+        try {
+            exporter.exportWorldZip(gameDir, "SelWorld", repo, catalog -> "   ",
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected IllegalArgumentException for blank selector result");
+        } catch (IllegalArgumentException expected) {
+            // expected
         }
     }
 }

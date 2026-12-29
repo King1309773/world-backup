@@ -30,8 +30,6 @@ import net.minecraftforge.fml.relauncher.SideOnly;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -627,33 +625,28 @@ public final class WorldBackupCommand extends CommandBase {
             final IntegratedServer originServer = server;
             final String requestedId = versionIdOrNull;
             boolean accepted = coordinator.requestExport(
-                (cancellation, progress) -> {
-                    if (!Files.exists(repository, LinkOption.NOFOLLOW_LINKS)
-                            || !BackupManagerListLoader.hasCatalog(repository)) {
-                        throw new BackupException("worldbackup.command.list.empty");
-                    }
-                    return new WorldZipExporter().exportWorldZip(
-                        gameDir, worldId, repository,
-                        catalog -> {
-                            VersionResolution resolution = resolveExportTarget(
-                                catalog == null ? Collections.<BackupVersion>emptyList()
-                                    : catalog.getVersions(),
-                                requestedId);
-                            if (resolution.status == VersionResolution.Status.EMPTY) {
-                                throw new BackupException("worldbackup.command.list.empty");
-                            }
-                            if (resolution.status == VersionResolution.Status.NOT_FOUND) {
-                                throw new BackupException("worldbackup.command.export.unknown_version",
-                                    BackupErrorFormatter.sanitizeDisplayText(requestedId));
-                            }
-                            if (resolution.status == VersionResolution.Status.AMBIGUOUS) {
-                                throw new BackupException("worldbackup.command.export.ambiguous_version",
-                                    BackupErrorFormatter.sanitizeDisplayText(requestedId));
-                            }
-                            return resolution.versionId;
-                        },
-                        cancellation, progress);
-                },
+                (cancellation, progress) -> new WorldZipExporter().exportWorldZip(
+                    gameDir, worldId, repository,
+                    catalog -> {
+                        if (catalog == null) {
+                            throw new BackupException("worldbackup.command.list.empty");
+                        }
+                        VersionResolution resolution = resolveExportTarget(
+                            catalog.getVersions(), requestedId);
+                        if (resolution.status == VersionResolution.Status.EMPTY) {
+                            throw new BackupException("worldbackup.command.list.empty");
+                        }
+                        if (resolution.status == VersionResolution.Status.NOT_FOUND) {
+                            throw new BackupException("worldbackup.command.export.unknown_version",
+                                BackupErrorFormatter.sanitizeDisplayText(requestedId));
+                        }
+                        if (resolution.status == VersionResolution.Status.AMBIGUOUS) {
+                            throw new BackupException("worldbackup.command.export.ambiguous_version",
+                                BackupErrorFormatter.sanitizeDisplayText(requestedId));
+                        }
+                        return resolution.versionId;
+                    },
+                    cancellation, progress),
                 new BackupCoordinator.ExportCallback() {
                     private void sendIfSameWorld(String key, Object... args) {
                         Minecraft cur = Minecraft.getMinecraft();

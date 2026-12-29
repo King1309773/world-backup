@@ -106,6 +106,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     private boolean pinnedOnly;
     private List<BackupVersion> filteredVersions = Collections.emptyList();
     private boolean hasLegacyVersions;
+    private boolean compactButtonCancels;
+    private boolean migrateButtonCancels;
     private int lastClickedIndex = -1;
     private long lastClickedMillis;
 
@@ -411,6 +413,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             activeMaint, BackupCoordinator.MaintenanceKind.COMPACT);
         boolean cancelMigrate = !safetyMode && isActiveMaintenanceCancelable(
             activeMaint, BackupCoordinator.MaintenanceKind.MIGRATE);
+        compactButtonCancels = cancelCompact;
+        migrateButtonCancels = cancelMigrate;
         boolean showMigrate = migrateCasVisible(safetyMode, hasLegacyVersions,
             WorldBackupConfig.chunkDeduplicationEnabled, width);
         boolean canMaintenance = compactEnabled(
@@ -544,8 +548,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         } else if (button.id == DETAILS && selectedVersion() != null) {
             openBackupDetails(selectedVersion());
         } else if (button.id == COMPACT_SPACE && !safetyMode) {
-            if (isActiveMaintenanceCancelable(coordinator.getActiveMaintenanceKind(),
-                    BackupCoordinator.MaintenanceKind.COMPACT)) {
+            if (compactButtonCancels) {
                 if (coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.COMPACT)) {
                     setStatus("gui.worldbackup.status.cancelling_maintenance");
                 }
@@ -553,8 +556,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 triggerManualCompaction();
             }
         } else if (button.id == MIGRATE_CAS && !safetyMode) {
-            if (isActiveMaintenanceCancelable(coordinator.getActiveMaintenanceKind(),
-                    BackupCoordinator.MaintenanceKind.MIGRATE)) {
+            if (migrateButtonCancels) {
                 if (coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.MIGRATE)) {
                     setStatus("gui.worldbackup.status.cancelling_maintenance");
                 }

@@ -71,6 +71,7 @@ public final class WorldZipExporter {
     private static final int STREAM_CHUNK_BYTES = 65536;
     private static final int MAX_COLLISION_ATTEMPTS = 999;
     static final int MAX_EXPORT_STEM_LENGTH = 200;
+    static final int MAX_EXPORT_STEM_UTF8_BYTES = 240;
     private static final java.util.regex.Pattern TRAILING_EXPORT_SUFFIX =
         java.util.regex.Pattern.compile(
             "(-[0-9]{8}-[0-9]{6}(?:-[0-9]{3}(?:-[1-9][0-9]{0,2})?|-[0-9A-Za-z]{1,8}))$");
@@ -149,13 +150,22 @@ public final class WorldZipExporter {
         if (targetVersionId == null || targetVersionId.trim().isEmpty()) {
             throw new IllegalArgumentException("targetVersionId must not be blank");
         }
-        return exportWorldZip(gameDir, worldId, repository, catalog -> targetVersionId,
-            cancellation, progress);
+        return exportWorldZipInternal(gameDir, worldId, repository, catalog -> targetVersionId,
+            false, cancellation, progress);
     }
 
     public ExportResult exportWorldZip(Path gameDir, String worldId, Path repository,
                                        VersionSelector selector, BackupCancellation cancellation,
                                        ProgressSink progress) throws BackupException {
+        return exportWorldZipInternal(gameDir, worldId, repository, selector,
+            true, cancellation, progress);
+    }
+
+    private ExportResult exportWorldZipInternal(Path gameDir, String worldId, Path repository,
+                                                VersionSelector selector,
+                                                boolean allowMissingCatalog,
+                                                BackupCancellation cancellation,
+                                                ProgressSink progress) throws BackupException {
         Objects.requireNonNull(gameDir, "gameDir");
         Objects.requireNonNull(repository, "repository");
         Objects.requireNonNull(selector, "selector");
@@ -164,23 +174,51 @@ public final class WorldZipExporter {
             ? cancellation : new BackupCancellation();
         ProgressSink safeProgress = ProgressSink.safe(progress);
 
-        Path repo = RestoredTreeVerifier.requireDirectory(repository);
-        try {
-            if (RestoredTreeVerifier.isWindowsReparsePoint(repo)) {
-                throw RestoredTreeVerifier.pathEscape(repository);
+        Path normalizedRepo = repository.toAbsolutePath().normalize();
+        Path lockKey = normalizedRepo;
+        Path repo = null;
+        if (!allowMissingCatalog) {
+            repo = RestoredTreeVerifier.requireDirectory(repository);
+            try {
+                if (RestoredTreeVerifier.isWindowsReparsePoint(repo)) {
+                    throw RestoredTreeVerifier.pathEscape(repository);
+                }
+            } catch (IOException failure) {
+                throw RestoredTreeVerifier.pathEscape(repository, failure);
             }
-        } catch (IOException failure) {
-            throw RestoredTreeVerifier.pathEscape(repository, failure);
+            lockKey = repo;
         }
 
         Path staging = null;
-        Lock readLock = RepositoryLocks.readLock(repo);
+        Lock readLock = RepositoryLocks.readLock(lockKey);
         readLock.lock();
         boolean readLockHeld = true;
         try {
             ProgressStep validation = safeProgress.begin(ProgressStage.RESTORE_VALIDATE,
                 ProgressUnit.NONE, -1);
             checkCancellation(effectiveCancel);
+
+            if (allowMissingCatalog) {
+                try {
+                    Files.readAttributes(normalizedRepo, BasicFileAttributes.class,
+                        LinkOption.NOFOLLOW_LINKS);
+                } catch (java.nio.file.NoSuchFileException missingRepo) {
+                    selector.select(null);
+                    throw new BackupException("worldbackup.error.catalog_read", missingRepo);
+                }
+                repo = RestoredTreeVerifier.requireDirectory(normalizedRepo);
+                if (RestoredTreeVerifier.isWindowsReparsePoint(repo)) {
+                    throw RestoredTreeVerifier.pathEscape(repository);
+                }
+                Path indexPath = repo.resolve("index.json");
+                try {
+                    Files.readAttributes(indexPath, BasicFileAttributes.class,
+                        LinkOption.NOFOLLOW_LINKS);
+                } catch (java.nio.file.NoSuchFileException missingIndex) {
+                    selector.select(null);
+                    throw new BackupException("worldbackup.error.catalog_read", missingIndex);
+                }
+            }
 
             RestoredTreeVerifier.validateCatalogFile(repo);
             BackupCatalog catalog = catalogStore.load(repo, effectiveCancel);
@@ -282,7 +320,7 @@ public final class WorldZipExporter {
             publishing.complete();
             return new ExportResult(published, published.getFileName().toString(),
                 zipBytes, expectedFiles.size());
-        } catch (BackupException failure) {
+        } catch (BackupException | IllegalArgumentException failure) {
             throw failure;
         } catch (InterruptedIOException interrupted) {
             throw new BackupException("worldbackup.error.cancelled", interrupted);
@@ -342,14 +380,14 @@ public final class WorldZipExporter {
                     throw RestoredTreeVerifier.pathEscape(source);
                 }
                 BasicFileAttributes sourceIdentity = RestoredTreeVerifier.identity(source);
-                Map<String, Long> plannedFiles = collectAndValidateSafetyTreeStrict(
+                Map<String, SafetyFileEntry> plannedFiles = collectAndValidateSafetyTreeStrict(
                     source, effectiveCancel);
                 if (plannedFiles.isEmpty()) {
                     throw new BackupException("worldbackup.error.safety_empty");
                 }
                 long expectedBytes = 0L;
-                for (Long size : plannedFiles.values()) {
-                    long s = Math.max(0L, size.longValue());
+                for (SafetyFileEntry entryMeta : plannedFiles.values()) {
+                    long s = Math.max(0L, entryMeta.size);
                     expectedBytes = Long.MAX_VALUE - expectedBytes < s
                         ? Long.MAX_VALUE : expectedBytes + s;
                 }
@@ -388,11 +426,11 @@ public final class WorldZipExporter {
                     zipOut.setLevel(CompressionProfile.BALANCED.getLevel());
                     byte[] buffer = new byte[STREAM_CHUNK_BYTES];
                     MessageDigest digest = ArchiveStore.sha256();
-                    for (Map.Entry<String, Long> pair : plannedFiles.entrySet()) {
+                    for (Map.Entry<String, SafetyFileEntry> pair : plannedFiles.entrySet()) {
                         effectiveCancel.check();
                         RestoredTreeVerifier.requireSameDirectory(source, sourceIdentity);
                         String relativePath = pair.getKey();
-                        long expectedSize = pair.getValue().longValue();
+                        SafetyFileEntry expected = pair.getValue();
                         Path srcFile = source.resolve(relativePath).normalize();
                         if (!srcFile.startsWith(source)) {
                             throw RestoredTreeVerifier.pathEscape(relativePath);
@@ -404,6 +442,9 @@ public final class WorldZipExporter {
                                 || RestoredTreeVerifier.isWindowsReparsePoint(srcFile)
                                 || !srcFile.toRealPath().equals(srcFile)) {
                             throw RestoredTreeVerifier.pathEscape(relativePath);
+                        }
+                        if (!expected.matches(fileAttr)) {
+                            throw new BackupException("worldbackup.error.archive_write");
                         }
                         ZipEntry zipEntry = new ZipEntry(rootPrefix + relativePath);
                         zipEntry.setTime(entryTimeMillis);
@@ -422,12 +463,19 @@ public final class WorldZipExporter {
                                 writing.advance(n);
                             }
                         }
-                        if (written != expectedSize) {
+                        BasicFileAttributes afterAttr = Files.readAttributes(srcFile,
+                            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                        if (!afterAttr.isRegularFile() || afterAttr.isOther() || afterAttr.isSymbolicLink()
+                                || RestoredTreeVerifier.isWindowsReparsePoint(srcFile)
+                                || !srcFile.toRealPath().equals(srcFile)) {
+                            throw RestoredTreeVerifier.pathEscape(relativePath);
+                        }
+                        if (written != expected.size || !expected.matches(afterAttr)) {
                             throw new BackupException("worldbackup.error.archive_write");
                         }
                         zipOut.closeEntry();
                         writtenFiles.put(relativePath, new FileFingerprint(
-                            written, fileAttr.lastModifiedTime().toMillis(),
+                            written, afterAttr.lastModifiedTime().toMillis(),
                             ArchiveStore.lowercaseHex(digest.digest())));
                     }
                 }
@@ -458,7 +506,7 @@ public final class WorldZipExporter {
                     safetyLock.unlock();
                 }
             }
-        } catch (BackupException failure) {
+        } catch (BackupException | IllegalArgumentException failure) {
             throw failure;
         } catch (InterruptedIOException interrupted) {
             throw new BackupException("worldbackup.error.cancelled", interrupted);
@@ -476,52 +524,85 @@ public final class WorldZipExporter {
         }
     }
 
-    private static Map<String, Long> collectAndValidateSafetyTreeStrict(
+    private static final class SafetyFileEntry {
+        final long size;
+        final java.nio.file.attribute.FileTime lastModifiedTime;
+        final Object fileKey;
+
+        SafetyFileEntry(BasicFileAttributes attrs) {
+            this.size = attrs.size();
+            this.lastModifiedTime = attrs.lastModifiedTime();
+            this.fileKey = attrs.fileKey();
+        }
+
+        boolean matches(BasicFileAttributes attrs) {
+            if (attrs.size() != size || !lastModifiedTime.equals(attrs.lastModifiedTime())) {
+                return false;
+            }
+            Object otherKey = attrs.fileKey();
+            return fileKey == null || otherKey == null || fileKey.equals(otherKey);
+        }
+    }
+
+    private static final class UnsafeSafetyEntryIOException extends IOException {
+        final BackupException error;
+
+        UnsafeSafetyEntryIOException(BackupException error) {
+            super(error);
+            this.error = error;
+        }
+    }
+
+    private static Map<String, SafetyFileEntry> collectAndValidateSafetyTreeStrict(
             Path source, BackupCancellation cancellation) throws BackupException, IOException {
-        Map<String, Long> files = new TreeMap<>();
-        Files.walkFileTree(source, java.util.EnumSet.noneOf(java.nio.file.FileVisitOption.class),
-            Integer.MAX_VALUE, new java.nio.file.SimpleFileVisitor<Path>() {
-                @Override
-                public java.nio.file.FileVisitResult preVisitDirectory(Path dir,
-                        BasicFileAttributes attrs) throws IOException {
-                    cancellation.check();
-                    Path normalized = dir.toAbsolutePath().normalize();
-                    if (!attrs.isDirectory() || attrs.isOther() || attrs.isSymbolicLink()
-                            || Files.isSymbolicLink(normalized)
-                            || RestoredTreeVerifier.isWindowsReparsePoint(normalized)
-                            || !normalized.startsWith(source)
-                            || !normalized.toRealPath().equals(normalized)) {
-                        throw new IOException("Unsafe safety copy directory: " + dir);
+        Map<String, SafetyFileEntry> files = new TreeMap<>();
+        try {
+            Files.walkFileTree(source, java.util.EnumSet.noneOf(java.nio.file.FileVisitOption.class),
+                Integer.MAX_VALUE, new java.nio.file.SimpleFileVisitor<Path>() {
+                    @Override
+                    public java.nio.file.FileVisitResult preVisitDirectory(Path dir,
+                            BasicFileAttributes attrs) throws IOException {
+                        cancellation.check();
+                        Path normalized = dir.toAbsolutePath().normalize();
+                        if (!attrs.isDirectory() || attrs.isOther() || attrs.isSymbolicLink()
+                                || Files.isSymbolicLink(normalized)
+                                || RestoredTreeVerifier.isWindowsReparsePoint(normalized)
+                                || !normalized.startsWith(source)
+                                || !normalized.toRealPath().equals(normalized)) {
+                            throw new UnsafeSafetyEntryIOException(RestoredTreeVerifier.pathEscape(dir));
+                        }
+                        return java.nio.file.FileVisitResult.CONTINUE;
                     }
-                    return java.nio.file.FileVisitResult.CONTINUE;
-                }
 
-                @Override
-                public java.nio.file.FileVisitResult visitFile(Path file,
-                        BasicFileAttributes attrs) throws IOException {
-                    cancellation.check();
-                    Path normalized = file.toAbsolutePath().normalize();
-                    if (!attrs.isRegularFile() || attrs.isOther() || attrs.isSymbolicLink()
-                            || Files.isSymbolicLink(normalized)
-                            || RestoredTreeVerifier.isWindowsReparsePoint(normalized)
-                            || !normalized.startsWith(source)
-                            || !normalized.toRealPath().equals(normalized)) {
-                        throw new IOException("Unsafe safety copy file: " + file);
+                    @Override
+                    public java.nio.file.FileVisitResult visitFile(Path file,
+                            BasicFileAttributes attrs) throws IOException {
+                        cancellation.check();
+                        Path normalized = file.toAbsolutePath().normalize();
+                        if (!attrs.isRegularFile() || attrs.isOther() || attrs.isSymbolicLink()
+                                || Files.isSymbolicLink(normalized)
+                                || RestoredTreeVerifier.isWindowsReparsePoint(normalized)
+                                || !normalized.startsWith(source)
+                                || !normalized.toRealPath().equals(normalized)) {
+                            throw new UnsafeSafetyEntryIOException(RestoredTreeVerifier.pathEscape(file));
+                        }
+                        String relative = PortablePaths.normalizeRelativePath(
+                            source.relativize(normalized).toString());
+                        if (!RestoreChainPlanner.SESSION_LOCK.equals(relative)) {
+                            files.put(relative, new SafetyFileEntry(attrs));
+                        }
+                        return java.nio.file.FileVisitResult.CONTINUE;
                     }
-                    String relative = PortablePaths.normalizeRelativePath(
-                        source.relativize(normalized).toString());
-                    if (!RestoreChainPlanner.SESSION_LOCK.equals(relative)) {
-                        files.put(relative, attrs.size());
-                    }
-                    return java.nio.file.FileVisitResult.CONTINUE;
-                }
 
-                @Override
-                public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException exc)
-                        throws IOException {
-                    throw exc;
-                }
-            });
+                    @Override
+                    public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException exc)
+                            throws IOException {
+                        throw exc;
+                    }
+                });
+        } catch (UnsafeSafetyEntryIOException unsafe) {
+            throw unsafe.error;
+        }
         return files;
     }
 
@@ -1030,35 +1111,67 @@ public final class WorldZipExporter {
 
     static String clampExportStem(String rawStem) {
         String stem = Objects.requireNonNull(rawStem, "rawStem");
-        if (stem.length() <= MAX_EXPORT_STEM_LENGTH) {
+        if (stem.length() <= MAX_EXPORT_STEM_LENGTH
+                && utf8ByteLength(stem) <= MAX_EXPORT_STEM_UTF8_BYTES) {
             return PortablePaths.requireSafeBasename(stem);
         }
         java.util.regex.Matcher suffixMatch = TRAILING_EXPORT_SUFFIX.matcher(stem);
+        String suffix = "";
         String candidate;
         if (suffixMatch.find()) {
-            String suffix = suffixMatch.group(1);
-            int maxPrefix = MAX_EXPORT_STEM_LENGTH - suffix.length();
-            if (maxPrefix > 0) {
+            suffix = suffixMatch.group(1);
+            int maxPrefixChars = MAX_EXPORT_STEM_LENGTH - suffix.length();
+            int maxPrefixBytes = MAX_EXPORT_STEM_UTF8_BYTES - utf8ByteLength(suffix);
+            if (maxPrefixChars > 0 && maxPrefixBytes > 0) {
+                String rawPrefix = stem.substring(0, suffixMatch.start());
                 String prefix = stripTrailingUnsafeChars(
-                    stem.substring(0, Math.min(suffixMatch.start(), maxPrefix)));
+                    truncateCodePointSafe(rawPrefix, maxPrefixChars, maxPrefixBytes));
                 if (prefix.isEmpty()) {
                     prefix = "world";
                 }
                 candidate = prefix + suffix;
             } else {
-                candidate = stripTrailingUnsafeChars(stem.substring(0, MAX_EXPORT_STEM_LENGTH));
+                suffix = "";
+                candidate = stripTrailingUnsafeChars(
+                    truncateCodePointSafe(stem, MAX_EXPORT_STEM_LENGTH, MAX_EXPORT_STEM_UTF8_BYTES));
             }
         } else {
-            candidate = stripTrailingUnsafeChars(stem.substring(0, MAX_EXPORT_STEM_LENGTH));
+            candidate = stripTrailingUnsafeChars(
+                truncateCodePointSafe(stem, MAX_EXPORT_STEM_LENGTH, MAX_EXPORT_STEM_UTF8_BYTES));
         }
         if (candidate.isEmpty()) {
-            candidate = "world";
+            candidate = suffix.isEmpty() ? "world" : "world" + suffix;
         }
         try {
             return PortablePaths.requireSafeBasename(candidate);
         } catch (IllegalArgumentException invalid) {
-            return "world";
+            String fallback = (!suffix.isEmpty()
+                    && ("world" + suffix).length() <= MAX_EXPORT_STEM_LENGTH
+                    && utf8ByteLength("world" + suffix) <= MAX_EXPORT_STEM_UTF8_BYTES)
+                ? "world" + suffix : "world";
+            return PortablePaths.requireSafeBasename(fallback);
         }
+    }
+
+    private static int utf8ByteLength(String text) {
+        return text.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    private static String truncateCodePointSafe(String text, int maxChars, int maxUtf8Bytes) {
+        int chars = 0;
+        int bytes = 0;
+        int len = text.length();
+        while (chars < len) {
+            int cp = text.codePointAt(chars);
+            int charLen = Character.charCount(cp);
+            int byteLen = cp <= 0x7F ? 1 : (cp <= 0x7FF ? 2 : (cp <= 0xFFFF ? 3 : 4));
+            if (chars + charLen > maxChars || bytes + byteLen > maxUtf8Bytes) {
+                break;
+            }
+            chars += charLen;
+            bytes += byteLen;
+        }
+        return text.substring(0, chars);
     }
 
     private static String stripTrailingUnsafeChars(String text) {
