@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.11.0（2026-12-29）
+
+- **高性能作用域 Pack 读取会话与编解码器复用（`PackStore.PackReadSession` + `PackWriteSession`）**：新增带 LRU 上限（32 句柄）的作用域读取会话，在 CAS 恢复（`BackupRestorer`）、独立 ZIP 导出（`WorldZipExporter`）、空间整理压缩（`PackCompactor`）及深度 SHA-256 审计（`RepositoryIntegrityAuditor`）全程复用已校验的 `.wbpk` `FileChannel`、zlib `Inflater` 与 `MessageDigest`，并在 `PackWriteSession` 中复用 `Deflater`，大幅削减 Windows NTFS 上万次区块读取时的重复打开/关闭文件句柄与原生编解码器分配开销；同时为 `PackStore` 与 `CasRecipeStore` 补齐 Windows 重解析点（`0x400`）安全校验。
+- **多包重复块透明故障转移与低内存旧版审计**：`PackStore.PackIndex` 现保留重复数据块的全部跨包副本位置（零额外常驻开销），当主副本包遭遇暗损但其他包中仍存有完好副本时，`BackupRestorer` 与 `WorldZipExporter` 自动切换至已验 SHA-256 的健康副本无感完成恢复与导出，而 `RepositoryIntegrityAuditor` 仍会审计全部副本并精准报告损坏包；同时优化旧版 ZIP 深度审计缓存为轻量元数据，不再在堆内重复留存完整 `SnapshotManifest` 副本。
+- **恢复点详情页支持任意历史版本对比与传统依赖链展示（`GuiBackupDetails`）**：详情页右上角新增「对比：上一版本 / 初始基线 / 任意更早版本」切换按钮（并支持 `Left`/`Right` 方向键快速切换），可直接对比任意里程碑与当前恢复点之间的全部文件变动；传统增量恢复点额外展示 `父链 / 基线` 依赖信息；同时调整备份管理页顶部按钮高度与间距，消除与顶部统计行的 2px 边缘紧贴。
+
 ## 1.10.0（2026-12-29）
 
 - **全量载荷 SHA-256 深度完整性审计器（`RepositoryIntegrityAuditor` + `/worldbackup verify` + 详情页「深度校验」）**：新增按需只读深度审计引擎，持仓库读锁遍历所有可见恢复点，校验全部 `.wbpk` 包头/索引/包尾、对全部可见 CAS 恢复点引用的数据块载荷去重解压并重新计算 SHA-256（核对配方与索引清单一致性，揪出包头/包尾完好但内部数据静默比特翻转的暗损），并对旧版 ZIP 恢复链逐条目校验 CRC-32、尺寸、SHA-256 与清单/增量元数据一致性；支持单人世界命令行 `/worldbackup verify` / `/worldbackup verify cancel`（别名 `/wb`）与备份详情页「深度校验 (SHA-256)」/「取消校验」一键触发与中止，退出世界时自动优雅取消不阻塞停服，检出损坏时自动刷新列表缓存并在日志与界面中指出受影响恢复点与首个损坏包名。

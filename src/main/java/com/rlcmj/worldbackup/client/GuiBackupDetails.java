@@ -21,6 +21,8 @@ import org.lwjgl.input.Mouse;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.text.DateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -28,8 +30,9 @@ import java.util.Objects;
 
 /**
  * Detailed restore point inspector showing full metadata, file-level diff against the
- * chronological predecessor with kind filters and scrolling, plus an on-demand deep SHA-256
- * repository integrity audit button.
+ * immediate predecessor or any older restore point / initial baseline (cycled via the
+ * top-right button or Left/Right keys) with kind filters and scrolling, plus an on-demand
+ * cancellable deep SHA-256 repository integrity audit button.
  */
 @SideOnly(Side.CLIENT)
 public final class GuiBackupDetails extends GuiScreen {
@@ -40,6 +43,7 @@ public final class GuiBackupDetails extends GuiScreen {
     private static final int FILTER_DELETED = 4;
     private static final int DEEP_VERIFY = 5;
     private static final int BACK = 6;
+    private static final int COMPARE_BASELINE = 7;
 
     private final GuiScreen parent;
     private final String worldFolder;
@@ -52,14 +56,18 @@ public final class GuiBackupDetails extends GuiScreen {
     private final BackupManagerService manager = new BackupManagerService();
     private final DateFormat dateFormat = DateFormat.getDateTimeInstance(
         DateFormat.MEDIUM, DateFormat.MEDIUM, Locale.getDefault());
+    private final DateFormat shortDateFormat = DateFormat.getDateTimeInstance(
+        DateFormat.SHORT, DateFormat.SHORT, Locale.getDefault());
 
-    private final List<VersionDiffSummary.FileChange> allChanges;
-    private final int addedCount;
-    private final int modifiedCount;
-    private final int deletedCount;
+    private final List<BackupVersion> baselineCandidates;
+    private int baselineIndex;
+    private List<VersionDiffSummary.FileChange> allChanges = Collections.emptyList();
+    private int addedCount;
+    private int modifiedCount;
+    private int deletedCount;
 
     private VersionDiffSummary.ChangeKind activeFilter;
-    private List<VersionDiffSummary.FileChange> visibleChanges;
+    private List<VersionDiffSummary.FileChange> visibleChanges = Collections.emptyList();
     private int scrollOffset;
     private boolean screenActive;
     private boolean verifyRunning;
@@ -70,6 +78,16 @@ public final class GuiBackupDetails extends GuiScreen {
                             BackupVersion version, BackupVersion previousVersion,
                             boolean checked, String errorKey, Object[] errorArguments,
                             BackupCoordinator coordinator) {
+        this(parent, worldFolder, repository, version,
+            previousVersion == null ? Collections.emptyList()
+                : Collections.singletonList(previousVersion),
+            checked, errorKey, errorArguments, coordinator);
+    }
+
+    public GuiBackupDetails(GuiScreen parent, String worldFolder, Path repository,
+                            BackupVersion version, List<BackupVersion> allVersions,
+                            boolean checked, String errorKey, Object[] errorArguments,
+                            BackupCoordinator coordinator) {
         this.parent = Objects.requireNonNull(parent, "parent");
         this.worldFolder = Objects.requireNonNull(worldFolder, "worldFolder");
         this.repository = repository;
@@ -78,9 +96,16 @@ public final class GuiBackupDetails extends GuiScreen {
         this.errorKey = errorKey;
         this.errorArguments = errorArguments == null ? new Object[0] : errorArguments.clone();
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
+        this.baselineCandidates = olderBaselineCandidates(allVersions, version);
+        this.baselineIndex = 0;
+        recomputeDiff();
+    }
 
+    private void recomputeDiff() {
+        BackupVersion baseline = baselineCandidates.isEmpty()
+            ? null : baselineCandidates.get(baselineIndex);
         this.allChanges = VersionDiffSummary.detailedBetween(
-            previousVersion == null ? null : previousVersion.getManifest(),
+            baseline == null ? null : baseline.getManifest(),
             version.getManifest());
         int added = 0;
         int modified = 0;
@@ -93,7 +118,8 @@ public final class GuiBackupDetails extends GuiScreen {
         this.addedCount = added;
         this.modifiedCount = modified;
         this.deletedCount = deleted;
-        this.visibleChanges = allChanges;
+        this.visibleChanges = VersionDiffSummary.filterChanges(allChanges, activeFilter);
+        this.scrollOffset = 0;
     }
 
     @Override
@@ -121,6 +147,10 @@ public final class GuiBackupDetails extends GuiScreen {
             bottomBtnWidth, 20, I18n.format("gui.worldbackup.details_screen.deep_verify")));
         buttonList.add(new GuiButton(BACK, bottomLeft + bottomBtnWidth + gap, layout.footerTop,
             bottomBtnWidth, 20, I18n.format("gui.worldbackup.details_screen.back")));
+
+        int compareWidth = Math.max(76, Math.min(168, panelWidth / 2 - 12));
+        buttonList.add(new GuiButton(COMPARE_BASELINE,
+            Math.max(layout.left, layout.right - compareWidth), 4, compareWidth, 18, ""));
 
         Keyboard.enableRepeatEvents(true);
         refreshFilterLabelsAndButtons();
@@ -155,6 +185,8 @@ public final class GuiBackupDetails extends GuiScreen {
             selectFilter(VersionDiffSummary.ChangeKind.MODIFIED);
         } else if (button.id == FILTER_DELETED) {
             selectFilter(VersionDiffSummary.ChangeKind.DELETED);
+        } else if (button.id == COMPARE_BASELINE) {
+            stepBaseline(1);
         } else if (button.id == DEEP_VERIFY) {
             if (verifyRunning) {
                 coordinator.cancelMaintenance();
@@ -162,6 +194,13 @@ public final class GuiBackupDetails extends GuiScreen {
                 triggerDeepVerify();
             }
         }
+    }
+
+    private void stepBaseline(int delta) {
+        if (baselineCandidates.size() <= 1) return;
+        baselineIndex = cycleBaselineIndex(baselineIndex, delta, baselineCandidates.size());
+        recomputeDiff();
+        refreshFilterLabelsAndButtons();
     }
 
     private void selectFilter(VersionDiffSummary.ChangeKind kind) {
@@ -291,6 +330,14 @@ public final class GuiBackupDetails extends GuiScreen {
                 visibleChanges.size(), layout.visibleRows);
             return;
         }
+        if (keyCode == Keyboard.KEY_LEFT) {
+            stepBaseline(-1);
+            return;
+        }
+        if (keyCode == Keyboard.KEY_RIGHT) {
+            stepBaseline(1);
+            return;
+        }
         super.keyTyped(typedChar, keyCode);
     }
 
@@ -301,10 +348,18 @@ public final class GuiBackupDetails extends GuiScreen {
         scrollOffset = clampScrollOffset(scrollOffset, visibleChanges.size(), layout.visibleRows);
         int maxTextWidth = Math.max(1, layout.right - layout.left);
 
-        drawCenteredString(fontRenderer,
-            ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.details_screen.title"),
-                Math.max(1, width - 16), fontRenderer::getStringWidth),
-            width / 2, 10, 0xFFFFFF);
+        String rawTitle = I18n.format("gui.worldbackup.details_screen.title");
+        GuiButton compareBtn = find(COMPARE_BASELINE);
+        int titleRightLimit = compareBtn.visible ? compareBtn.x - 6 : width - 8;
+        int titleWidth = fontRenderer.getStringWidth(rawTitle);
+        if ((width + titleWidth) / 2 <= titleRightLimit) {
+            drawCenteredString(fontRenderer, rawTitle, width / 2, 9, 0xFFFFFF);
+        } else if (titleRightLimit > layout.left + 8) {
+            fontRenderer.drawStringWithShadow(
+                ProgressDisplayModel.fitText(rawTitle, titleRightLimit - layout.left,
+                    fontRenderer::getStringWidth),
+                layout.left, 9, 0xFFFFFF);
+        }
 
         // Metadata header lines (compactly fitted)
         int lineStep = fontRenderer.FONT_HEIGHT + 2;
@@ -322,11 +377,17 @@ public final class GuiBackupDetails extends GuiScreen {
         String formatLabel = I18n.format(version.isCas()
             ? "gui.worldbackup.details_screen.format_cas"
             : "gui.worldbackup.details_screen.format_legacy");
+        String chainPart = (!version.isCas() && version.getParentId() != null)
+            ? " · " + I18n.format("gui.worldbackup.details_screen.meta_chain",
+                BackupErrorFormatter.sanitizeDisplayText(version.getParentId()),
+                version.getBaseId() == null ? "-"
+                    : BackupErrorFormatter.sanitizeDisplayText(version.getBaseId()))
+            : "";
         String line2 = I18n.format("gui.worldbackup.details_screen.meta_storage",
             formatLabel,
             BackupManagerHeaderFormatter.formatBytes(version.getOriginalBytes()),
             BackupManagerHeaderFormatter.formatBytes(version.getArchiveBytes()),
-            String.format(Locale.ROOT, "%.1f", version.getDurationMillis() / 1000.0D));
+            String.format(Locale.ROOT, "%.1f", version.getDurationMillis() / 1000.0D)) + chainPart;
         fontRenderer.drawStringWithShadow(
             ProgressDisplayModel.fitText(line2, maxTextWidth, fontRenderer::getStringWidth),
             layout.left, layout.headerTop + lineStep, 0xBBBBBB);
@@ -442,6 +503,26 @@ public final class GuiBackupDetails extends GuiScreen {
                 ? "gui.worldbackup.details_screen.cancel_verify"
                 : "gui.worldbackup.details_screen.deep_verify"),
             Math.max(1, verifyBtn.width - 6), fontRenderer::getStringWidth);
+
+        GuiButton compareBtn = find(COMPARE_BASELINE);
+        compareBtn.visible = baselineCandidates.size() > 1;
+        compareBtn.enabled = compareBtn.visible;
+        if (compareBtn.visible) {
+            BackupVersion baseline = baselineCandidates.get(baselineIndex);
+            String label;
+            if (baseline == null) {
+                label = I18n.format("gui.worldbackup.details_screen.compare_initial");
+            } else if (baselineIndex == 0) {
+                label = I18n.format("gui.worldbackup.details_screen.compare_prev");
+            } else {
+                String tag = !baseline.getLabel().isEmpty()
+                    ? baseline.getLabel()
+                    : shortDateFormat.format(new Date(baseline.getCreatedAt()));
+                label = I18n.format("gui.worldbackup.details_screen.compare_version", tag);
+            }
+            compareBtn.displayString = ProgressDisplayModel.fitText(
+                label, Math.max(1, compareBtn.width - 6), fontRenderer::getStringWidth);
+        }
     }
 
     private void setFilterButton(int id, boolean active, String rawLabel) {
@@ -500,6 +581,38 @@ public final class GuiBackupDetails extends GuiScreen {
         if (delta == 0L) return "0 B";
         long abs = delta == Long.MIN_VALUE ? Long.MAX_VALUE : Math.abs(delta);
         return (delta > 0L ? "+" : "-") + BackupManagerHeaderFormatter.formatBytes(abs);
+    }
+
+    static List<BackupVersion> olderBaselineCandidates(List<BackupVersion> allVersions,
+                                                       BackupVersion target) {
+        List<BackupVersion> older = new ArrayList<>();
+        if (allVersions != null && target != null) {
+            for (BackupVersion candidate : allVersions) {
+                if (candidate == null || candidate.getId().equals(target.getId())) {
+                    continue;
+                }
+                // Match BackupListState ordering (createdAt desc, then id asc):
+                // candidates after target in that order are strictly older.
+                boolean strictlyOlder = candidate.getCreatedAt() < target.getCreatedAt()
+                    || (candidate.getCreatedAt() == target.getCreatedAt()
+                        && candidate.getId().compareTo(target.getId()) > 0);
+                if (strictlyOlder) {
+                    older.add(candidate);
+                }
+            }
+            older.sort((a, b) -> {
+                int byTime = Long.compare(b.getCreatedAt(), a.getCreatedAt());
+                return byTime != 0 ? byTime : a.getId().compareTo(b.getId());
+            });
+        }
+        older.add(null); // Initial baseline (all files) always available as final choice
+        return Collections.unmodifiableList(older);
+    }
+
+    static int cycleBaselineIndex(int currentIndex, int delta, int candidateCount) {
+        if (candidateCount <= 1) return 0;
+        int next = (currentIndex + delta) % candidateCount;
+        return next < 0 ? next + candidateCount : next;
     }
 
     static String shortHash(String sha256) {

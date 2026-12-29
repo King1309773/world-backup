@@ -163,12 +163,12 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 Math.max(1, compactWidth - 6), fontRenderer::getStringWidth)));
         int openDesired = fontRenderer.getStringWidth(I18n.format("gui.worldbackup.open_folder")) + 12;
         int openWidth = Math.max(1, Math.min(Math.max(56, openDesired), Math.max(44, width / 4)));
-        buttonList.add(new GuiButton(OPEN_FOLDER, Math.max(4, width - openWidth - 8), 6, openWidth, 20,
+        buttonList.add(new GuiButton(OPEN_FOLDER, Math.max(4, width - openWidth - 8), 4, openWidth, 18,
             ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.open_folder"),
                 Math.max(1, openWidth - 6), fontRenderer::getStringWidth)));
         int detailsTopDesired = fontRenderer.getStringWidth(I18n.format("gui.worldbackup.details_button")) + 12;
         int detailsTopWidth = Math.max(1, Math.min(Math.max(48, detailsTopDesired), Math.max(44, width / 5)));
-        buttonList.add(new GuiButton(DETAILS, 8, 6, detailsTopWidth, 20,
+        buttonList.add(new GuiButton(DETAILS, 8, 4, detailsTopWidth, 18,
             ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.details_button"),
                 Math.max(1, detailsTopWidth - 6), fontRenderer::getStringWidth)));
         int filterLeft = contentLeft();
@@ -898,10 +898,10 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
 
     private void openBackupDetails(BackupVersion selected) {
         if (selected == null || listState == null) return;
-        BackupVersion prev = BackupManagerFilter.predecessorOf(listState.getVersions(), selected);
         keepSessionOnClose = true;
         resumeOnReturn = true;
-        mc.displayGuiScreen(new GuiBackupDetails(this, worldFolder, repository, selected, prev,
+        mc.displayGuiScreen(new GuiBackupDetails(this, worldFolder, repository, selected,
+            listState.getVersions(),
             listState.isChecked(selected.getId()),
             listState.getErrorKey(selected.getId()),
             listState.getErrorArguments(selected.getId()),
@@ -918,7 +918,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     @Override public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         drawDefaultBackground();
         BackupManagerViewState.Layout layout = layout();
-        if (layout.textVisible(12)) {
+        if (layout.textVisible(9)) {
             drawTitleAvoidingTopRightButton(I18n.format(safetyMode
                 ? "gui.worldbackup.safety_title" : "gui.worldbackup.title",
                 BackupErrorFormatter.sanitizeDisplayText(worldFolder)));
@@ -997,13 +997,13 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         int centeredLeft = (width - titleWidth) / 2;
         int centeredRight = centeredLeft + titleWidth;
         if (centeredLeft >= leftLimit && centeredRight <= rightLimit) {
-            drawCenteredString(fontRenderer, rawTitle, width / 2, 12, 0xFFFFFF);
+            drawCenteredString(fontRenderer, rawTitle, width / 2, 9, 0xFFFFFF);
         } else {
             String fitted = ProgressDisplayModel.fitText(rawTitle, available,
                 fontRenderer::getStringWidth);
             int fittedWidth = fontRenderer.getStringWidth(fitted);
             int drawX = leftLimit + Math.max(0, (available - fittedWidth) / 2);
-            fontRenderer.drawStringWithShadow(fitted, drawX, 12.0f, 0xFFFFFF);
+            fontRenderer.drawStringWithShadow(fitted, drawX, 9.0f, 0xFFFFFF);
         }
     }
 

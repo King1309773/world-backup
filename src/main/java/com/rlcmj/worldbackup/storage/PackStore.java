@@ -6,6 +6,8 @@ import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.core.CompressionProfile;
 import com.rlcmj.worldbackup.core.PortablePaths;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -72,6 +74,8 @@ final class PackStore {
     static final int INDEX_ENTRY_BYTES = 50;
     static final int FOOTER_BYTES = 48;
     static final int FORMAT_VERSION = 1;
+    static final int DEFAULT_MAX_OPEN_CHANNELS = 32;
+    private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final int MAX_INDEX_BYTES = 64 * 1024 * 1024;
     private static final byte[] MAGIC_HEADER = new byte[] { 'W', 'B', 'P', 'K' };
     private static final byte[] MAGIC_FOOTER = new byte[] { 'K', 'P', 'B', 'W' };
@@ -98,6 +102,7 @@ final class PackStore {
             BasicFileAttributes attr = Files.readAttributes(packs,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attr.isDirectory() || attr.isOther() || attr.isSymbolicLink()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(packs)
                     || !packs.equals(packs.toRealPath())) {
                 throw new BackupException("worldbackup.error.path_escape", packs.toString());
             }
@@ -130,6 +135,7 @@ final class PackStore {
             return PackIndex.empty();
         }
         Map<String, PackLocation> locations = new HashMap<>();
+        Map<String, List<PackLocation>> alternates = null;
         Map<String, PackSummary> summaries = new LinkedHashMap<>();
         Set<String> corruptPacks = new HashSet<>();
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(packsDir)) {
@@ -147,16 +153,24 @@ final class PackStore {
                 try {
                     BasicFileAttributes attr = Files.readAttributes(packPath,
                         BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                    if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()) {
+                    if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
+                            || RestoredTreeVerifier.isWindowsReparsePoint(packPath)) {
                         corruptPacks.add(name);
                         continue;
                     }
                     PackSummary summary = readPackSummary(packPath, name, attr.size(), cancellation);
                     summaries.put(name, summary);
                     for (PackEntry entry : summary.entries) {
-                        locations.putIfAbsent(entry.sha256,
-                            new PackLocation(name, entry.offset, entry.storedLen, entry.rawLen,
-                                entry.codec, entry.kind));
+                        PackLocation loc = new PackLocation(name, entry.offset, entry.storedLen,
+                            entry.rawLen, entry.codec, entry.kind);
+                        PackLocation existing = locations.putIfAbsent(entry.sha256, loc);
+                        if (existing != null) {
+                            if (alternates == null) {
+                                alternates = new HashMap<>();
+                            }
+                            alternates.computeIfAbsent(entry.sha256, ignored -> new ArrayList<>(2))
+                                .add(loc);
+                        }
                     }
                 } catch (InterruptedIOException interrupted) {
                     throw new BackupException("worldbackup.error.cancelled", interrupted);
@@ -169,7 +183,7 @@ final class PackStore {
         } catch (IOException failure) {
             throw new BackupException("worldbackup.error.archive_corrupt", failure);
         }
-        return new PackIndex(locations, summaries, corruptPacks);
+        return new PackIndex(locations, alternates, summaries, corruptPacks);
     }
 
     static PackSummary readPackSummary(Path packPath, String packName, long fileSize,
@@ -247,38 +261,21 @@ final class PackStore {
         }
     }
 
+    static PackReadSession openReadSession(Path repository) throws BackupException {
+        return openReadSession(repository, DEFAULT_MAX_OPEN_CHANNELS);
+    }
+
+    static PackReadSession openReadSession(Path repository, int maxOpenChannels)
+            throws BackupException {
+        Path packsDir = resolvePacksDir(repository, false);
+        return new PackReadSession(packsDir, Math.max(1, maxOpenChannels));
+    }
+
     static byte[] readBlob(Path repository, PackLocation location, String expectedSha256,
                            BackupCancellation cancellation, BackgroundIoLimiter limiter)
             throws BackupException {
-        Objects.requireNonNull(location, "location");
-        if (!BackupVersion.isValidSha256(expectedSha256)) {
-            throw new BackupException("worldbackup.error.archive_corrupt");
-        }
-        Path packsDir = resolvePacksDir(repository, false);
-        if (packsDir == null) {
-            throw new BackupException("worldbackup.error.archive_corrupt");
-        }
-        try {
-            String safeName = PortablePaths.requireSafeBasename(location.packName);
-            Path packPath = packsDir.resolve(safeName).normalize();
-            if (!packPath.getParent().equals(packsDir)) {
-                throw new BackupException("worldbackup.error.path_escape", location.packName);
-            }
-            byte[] stored = readRawStored(packPath, location.offset, location.storedLen,
-                cancellation, limiter);
-            byte[] raw = location.codec == CODEC_STORED
-                ? stored : inflateBounded(stored, location.rawLen, cancellation);
-            String actualSha = sha256Hex(raw);
-            if (!expectedSha256.equals(actualSha)) {
-                throw new BackupException("worldbackup.error.archive_corrupt");
-            }
-            return raw;
-        } catch (BackupException failure) {
-            throw failure;
-        } catch (InterruptedIOException interrupted) {
-            throw new BackupException("worldbackup.error.cancelled", interrupted);
-        } catch (IOException | RuntimeException failure) {
-            throw new BackupException("worldbackup.error.archive_corrupt", failure);
+        try (PackReadSession session = openReadSession(repository, 1)) {
+            return session.readBlob(location, expectedSha256, cancellation, limiter);
         }
     }
 
@@ -287,10 +284,12 @@ final class PackStore {
             throws IOException {
         BasicFileAttributes attr = Files.readAttributes(packPath,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()) {
+        if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
+                || RestoredTreeVerifier.isWindowsReparsePoint(packPath)) {
             throw new IOException("Packfile is not a regular file: " + packPath);
         }
-        if (offset < HEADER_BYTES || storedLen < 0 || offset + storedLen > attr.size()) {
+        if (offset < HEADER_BYTES || storedLen < 0 || storedLen > attr.size()
+                || offset > attr.size() - storedLen) {
             throw new IOException("Packfile blob offset out of bounds: " + packPath);
         }
         byte[] data = new byte[storedLen];
@@ -347,35 +346,50 @@ final class PackStore {
     static byte[] deflate(byte[] raw, int level) {
         Deflater deflater = new Deflater(level, false);
         try {
-            deflater.setInput(raw);
-            deflater.finish();
-            ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(raw.length, 4096));
-            byte[] buf = new byte[4096];
-            while (!deflater.finished()) {
-                int count = deflater.deflate(buf);
-                if (count > 0) {
-                    out.write(buf, 0, count);
-                } else if (deflater.needsInput()) {
-                    break;
-                }
-            }
-            return out.toByteArray();
+            return deflateWith(deflater, raw, new byte[4096]);
         } finally {
             deflater.end();
         }
     }
 
+    static byte[] deflateWith(Deflater deflater, byte[] raw, byte[] scratch) {
+        deflater.reset();
+        deflater.setInput(raw);
+        deflater.finish();
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(raw.length, 4096));
+        while (!deflater.finished()) {
+            int count = deflater.deflate(scratch);
+            if (count > 0) {
+                out.write(scratch, 0, count);
+            } else if (deflater.needsInput()) {
+                break;
+            }
+        }
+        return out.toByteArray();
+    }
+
     static byte[] inflateBounded(byte[] compressed, int expectedRawLen,
                                  BackupCancellation cancellation) throws IOException {
+        Inflater inflater = new Inflater(false);
+        try {
+            return inflateBoundedWith(inflater, compressed, expectedRawLen, cancellation,
+                new byte[1024]);
+        } finally {
+            inflater.end();
+        }
+    }
+
+    static byte[] inflateBoundedWith(Inflater inflater, byte[] compressed, int expectedRawLen,
+                                     BackupCancellation cancellation, byte[] scratch)
+            throws IOException {
         if (expectedRawLen < 0 || expectedRawLen > MAX_BLOB_BYTES) {
             throw new IOException("Raw blob length exceeds limit: " + expectedRawLen);
         }
-        Inflater inflater = new Inflater(false);
+        inflater.reset();
         try {
             inflater.setInput(compressed);
             byte[] out = new byte[expectedRawLen];
             int total = 0;
-            byte[] scratch = new byte[1024];
             while (!inflater.finished()) {
                 checkCancellation(cancellation);
                 if (total < expectedRawLen) {
@@ -401,8 +415,6 @@ final class PackStore {
             return out;
         } catch (DataFormatException failure) {
             throw new IOException("Corrupt deflated blob", failure);
-        } finally {
-            inflater.end();
         }
     }
 
@@ -538,19 +550,37 @@ final class PackStore {
 
     static final class PackIndex {
         private final Map<String, PackLocation> locations;
+        private final Map<String, List<PackLocation>> alternates;
         private final Map<String, PackSummary> summaries;
         private final Set<String> corruptPacks;
 
         PackIndex(Map<String, PackLocation> locations, Map<String, PackSummary> summaries,
                   Set<String> corruptPacks) {
+            this(locations, null, summaries, corruptPacks);
+        }
+
+        PackIndex(Map<String, PackLocation> locations,
+                  Map<String, List<PackLocation>> alternates,
+                  Map<String, PackSummary> summaries,
+                  Set<String> corruptPacks) {
             this.locations = Collections.unmodifiableMap(new HashMap<>(locations));
+            if (alternates == null || alternates.isEmpty()) {
+                this.alternates = Collections.emptyMap();
+            } else {
+                Map<String, List<PackLocation>> copy = new HashMap<>(alternates.size());
+                for (Map.Entry<String, List<PackLocation>> entry : alternates.entrySet()) {
+                    copy.put(entry.getKey(),
+                        Collections.unmodifiableList(new ArrayList<>(entry.getValue())));
+                }
+                this.alternates = Collections.unmodifiableMap(copy);
+            }
             this.summaries = Collections.unmodifiableMap(new LinkedHashMap<>(summaries));
             this.corruptPacks = Collections.unmodifiableSet(new java.util.TreeSet<>(corruptPacks));
         }
 
         static PackIndex empty() {
             return new PackIndex(Collections.emptyMap(), Collections.emptyMap(),
-                Collections.emptySet());
+                Collections.emptyMap(), Collections.emptySet());
         }
 
         boolean contains(String sha256) {
@@ -561,12 +591,230 @@ final class PackStore {
             return locations.get(sha256);
         }
 
+        List<PackLocation> locateAll(String sha256) {
+            PackLocation primary = locations.get(sha256);
+            if (primary == null) {
+                return Collections.emptyList();
+            }
+            List<PackLocation> extra = alternates.get(sha256);
+            if (extra == null || extra.isEmpty()) {
+                return Collections.singletonList(primary);
+            }
+            List<PackLocation> all = new ArrayList<>(1 + extra.size());
+            all.add(primary);
+            all.addAll(extra);
+            return Collections.unmodifiableList(all);
+        }
+
         Map<String, PackSummary> getSummaries() {
             return summaries;
         }
 
         Set<String> getCorruptPacks() {
             return corruptPacks;
+        }
+    }
+
+    /**
+     * Scoped high-throughput pack reader holding an LRU-bounded pool of verified open
+     * {@link FileChannel} handles plus a reusable {@link Inflater} and SHA-256
+     * {@link MessageDigest}. Eliminates per-blob OS file opens, path canonicalization, and
+     * native zlib allocations across CAS restores, exports, compaction, and deep audits.
+     */
+    static final class PackReadSession implements AutoCloseable {
+        private final Path packsDir;
+        private final int maxOpenChannels;
+        private final LinkedHashMap<String, OpenPack> openPacks;
+        private final Inflater inflater = new Inflater(false);
+        private final MessageDigest digest = sha256();
+        private final byte[] inflateScratch = new byte[1024];
+        private Set<String> warnedCorruptPacks;
+        private boolean closed;
+
+        PackReadSession(Path packsDir, int maxOpenChannels) {
+            this.packsDir = packsDir;
+            this.maxOpenChannels = Math.max(1, maxOpenChannels);
+            int initialCapacity = this.maxOpenChannels >= 16 ? 16 : this.maxOpenChannels + 1;
+            this.openPacks = new LinkedHashMap<String, OpenPack>(initialCapacity, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, OpenPack> eldest) {
+                    if (size() > PackReadSession.this.maxOpenChannels) {
+                        eldest.getValue().closeQuietly();
+                        return true;
+                    }
+                    return false;
+                }
+            };
+        }
+
+        int getOpenChannelCount() {
+            return openPacks.size();
+        }
+
+        byte[] readRawStored(String packName, long offset, int storedLen,
+                             BackupCancellation cancellation, BackgroundIoLimiter limiter)
+                throws IOException {
+            if (closed) {
+                throw new IOException("PackReadSession is closed");
+            }
+            if (packsDir == null) {
+                throw new IOException("Packs directory does not exist");
+            }
+            OpenPack pack = getOrOpen(packName);
+            if (offset < HEADER_BYTES || storedLen < 0 || storedLen > pack.fileSize
+                    || offset > pack.fileSize - storedLen) {
+                throw new IOException("Packfile blob offset out of bounds: " + packName);
+            }
+            byte[] data = new byte[storedLen];
+            readFullyChunked(pack.channel, offset, data, cancellation, limiter);
+            return data;
+        }
+
+        byte[] readBlob(PackLocation location, String expectedSha256,
+                        BackupCancellation cancellation, BackgroundIoLimiter limiter)
+                throws BackupException {
+            Objects.requireNonNull(location, "location");
+            if (closed || !BackupVersion.isValidSha256(expectedSha256) || packsDir == null) {
+                throw new BackupException("worldbackup.error.archive_corrupt");
+            }
+            try {
+                byte[] stored = readRawStored(location.packName, location.offset,
+                    location.storedLen, cancellation, limiter);
+                return inflateAndVerifyStored(stored, location.codec, location.rawLen,
+                    expectedSha256, cancellation);
+            } catch (BackupException failure) {
+                throw failure;
+            } catch (InterruptedIOException interrupted) {
+                throw new BackupException("worldbackup.error.cancelled", interrupted);
+            } catch (IOException | RuntimeException failure) {
+                throw new BackupException("worldbackup.error.archive_corrupt", failure);
+            }
+        }
+
+        byte[] readBlobWithFailover(PackIndex index, String expectedSha256,
+                                    BackupCancellation cancellation, BackgroundIoLimiter limiter)
+                throws BackupException {
+            Objects.requireNonNull(index, "index");
+            List<PackLocation> candidates = index.locateAll(expectedSha256);
+            if (candidates.isEmpty()) {
+                throw new BackupException("worldbackup.error.archive_corrupt");
+            }
+            BackupException lastFailure = null;
+            List<String> failedPacks = null;
+            for (PackLocation candidate : candidates) {
+                try {
+                    byte[] verified = readBlob(candidate, expectedSha256, cancellation, limiter);
+                    if (failedPacks != null) {
+                        warnCorruptFailover(failedPacks, candidate.packName);
+                    }
+                    return verified;
+                } catch (BackupException failure) {
+                    if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
+                        throw failure;
+                    }
+                    lastFailure = failure;
+                    if (failedPacks == null) {
+                        failedPacks = new ArrayList<>(2);
+                    }
+                    failedPacks.add(candidate.packName);
+                }
+            }
+            throw lastFailure != null ? lastFailure
+                : new BackupException("worldbackup.error.archive_corrupt");
+        }
+
+        private void warnCorruptFailover(List<String> failedPacks, String healthyPack) {
+            if (warnedCorruptPacks == null) {
+                warnedCorruptPacks = new HashSet<>();
+            }
+            for (String corruptPack : failedPacks) {
+                if (warnedCorruptPacks.add(corruptPack)) {
+                    LOGGER.warn("CAS pack {} failed blob verification; transparently failed over to healthy replica in {}. Run /worldbackup verify to inspect repository integrity.",
+                        corruptPack, healthyPack);
+                }
+            }
+        }
+
+        byte[] inflateAndVerifyStored(byte[] stored, byte codec, int rawLen, String expectedSha256,
+                                      BackupCancellation cancellation) throws BackupException {
+            if (closed || !BackupVersion.isValidSha256(expectedSha256)) {
+                throw new BackupException("worldbackup.error.archive_corrupt");
+            }
+            try {
+                byte[] raw = codec == CODEC_STORED
+                    ? stored
+                    : inflateBoundedWith(inflater, stored, rawLen, cancellation, inflateScratch);
+                digest.reset();
+                String actualSha = ArchiveStore.lowercaseHex(digest.digest(raw));
+                if (!expectedSha256.equals(actualSha)) {
+                    throw new BackupException("worldbackup.error.archive_corrupt");
+                }
+                return raw;
+            } catch (InterruptedIOException interrupted) {
+                throw new BackupException("worldbackup.error.cancelled", interrupted);
+            } catch (IOException | RuntimeException failure) {
+                throw new BackupException("worldbackup.error.archive_corrupt", failure);
+            }
+        }
+
+        private OpenPack getOrOpen(String packName) throws IOException {
+            OpenPack cached = openPacks.get(packName);
+            if (cached != null) {
+                return cached;
+            }
+            String safeName = PortablePaths.requireSafeBasename(packName);
+            Path packPath = packsDir.resolve(safeName).normalize();
+            if (!packPath.getParent().equals(packsDir)) {
+                throw new IOException("Pack path escaped packs directory: " + packName);
+            }
+            BasicFileAttributes attr = Files.readAttributes(packPath,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(packPath)) {
+                throw new IOException("Packfile is not a regular file: " + packPath);
+            }
+            FileChannel channel = FileChannel.open(packPath, StandardOpenOption.READ,
+                LinkOption.NOFOLLOW_LINKS);
+            long size;
+            try {
+                size = channel.size();
+            } catch (IOException | RuntimeException failure) {
+                try { channel.close(); } catch (IOException ignored) { }
+                throw failure;
+            }
+            OpenPack opened = new OpenPack(channel, size);
+            openPacks.put(packName, opened);
+            return opened;
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            for (OpenPack pack : openPacks.values()) {
+                pack.closeQuietly();
+            }
+            openPacks.clear();
+            inflater.end();
+        }
+
+        private static final class OpenPack {
+            final FileChannel channel;
+            final long fileSize;
+
+            OpenPack(FileChannel channel, long fileSize) {
+                this.channel = channel;
+                this.fileSize = fileSize;
+            }
+
+            void closeQuietly() {
+                try {
+                    channel.close();
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 
@@ -579,6 +827,9 @@ final class PackStore {
         private final BackgroundIoLimiter limiter;
         private final Set<String> writtenHashes = new HashSet<>();
         private final List<Path> committedPacks = new ArrayList<>();
+        private final Deflater deflater;
+        private final byte[] deflateScratch = new byte[4096];
+        private boolean deflaterEnded;
 
         private Path activeTempPath;
         private String activePackName;
@@ -597,6 +848,7 @@ final class PackStore {
             this.softMaxPackBytes = softMaxPackBytes;
             this.cancellation = cancellation;
             this.limiter = limiter;
+            this.deflater = new Deflater(profile.getLevel(), false);
         }
 
         boolean contains(String sha256) {
@@ -617,7 +869,7 @@ final class PackStore {
             byte codec = CODEC_STORED;
             byte[] stored = rawBytes;
             if (compressible && rawBytes.length > 32) {
-                byte[] deflated = deflate(rawBytes, profile.getLevel());
+                byte[] deflated = deflateWith(deflater, rawBytes, deflateScratch);
                 if (deflated.length < rawBytes.length) {
                     codec = CODEC_DEFLATE;
                     stored = deflated;
@@ -681,10 +933,17 @@ final class PackStore {
 
         @Override
         public void close() {
-            if (!committed) {
-                rollback();
-            } else {
-                closeActiveQuietly();
+            try {
+                if (!committed) {
+                    rollback();
+                } else {
+                    closeActiveQuietly();
+                }
+            } finally {
+                if (!deflaterEnded) {
+                    deflaterEnded = true;
+                    deflater.end();
+                }
             }
         }
 

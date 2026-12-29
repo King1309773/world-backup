@@ -164,27 +164,24 @@ final class PackCompactor {
         int compactedOld = 0;
         int compactedNew = 0;
         String activePackName = null;
-        try (PackStore.PackWriteSession writer = PackStore.openWriter(
+        try (PackStore.PackReadSession readSession = PackStore.openReadSession(repository);
+             PackStore.PackWriteSession writer = PackStore.openWriter(
                 repository, keptIndex, CompressionProfile.BALANCED, cancellation, limiter)) {
             for (PackStore.PackSummary summary : survivors) {
                 if (!compactTargets.contains(summary.packName)) {
                     continue;
                 }
                 activePackName = summary.packName;
-                Path oldPack = packsDir.resolve(summary.packName).normalize();
                 for (PackStore.PackEntry entry : summary.entries) {
                     cancellation.check();
                     if (!liveBlobs.contains(entry.sha256) || writer.contains(entry.sha256)) {
                         continue;
                     }
-                    byte[] stored = PackStore.readRawStored(oldPack, entry.offset,
+                    byte[] stored = readSession.readRawStored(summary.packName, entry.offset,
                         entry.storedLen, cancellation, limiter);
                     // Verify payload integrity before dropping the source pack.
-                    byte[] raw = entry.codec == PackStore.CODEC_STORED
-                        ? stored : PackStore.inflateBounded(stored, entry.rawLen, cancellation);
-                    if (!entry.sha256.equals(PackStore.sha256Hex(raw))) {
-                        throw new BackupException("worldbackup.error.archive_corrupt");
-                    }
+                    readSession.inflateAndVerifyStored(stored, entry.codec, entry.rawLen,
+                        entry.sha256, cancellation);
                     writer.putRawEncoded(entry.sha256, stored, entry.rawLen, entry.codec, entry.kind);
                 }
             }
@@ -228,6 +225,7 @@ final class PackCompactor {
 
     private static PackStore.PackIndex excludePacks(PackStore.PackIndex full, Set<String> excluded) {
         java.util.Map<String, PackStore.PackLocation> keptLocations = new java.util.HashMap<>();
+        java.util.Map<String, List<PackStore.PackLocation>> keptAlternates = null;
         java.util.Map<String, PackStore.PackSummary> keptSummaries = new java.util.LinkedHashMap<>();
         for (PackStore.PackSummary summary : full.getSummaries().values()) {
             if (excluded.contains(summary.packName)) {
@@ -235,12 +233,19 @@ final class PackCompactor {
             }
             keptSummaries.put(summary.packName, summary);
             for (PackStore.PackEntry entry : summary.entries) {
-                keptLocations.putIfAbsent(entry.sha256,
-                    new PackStore.PackLocation(summary.packName, entry.offset, entry.storedLen,
-                        entry.rawLen, entry.codec, entry.kind));
+                PackStore.PackLocation loc = new PackStore.PackLocation(summary.packName,
+                    entry.offset, entry.storedLen, entry.rawLen, entry.codec, entry.kind);
+                if (keptLocations.putIfAbsent(entry.sha256, loc) != null) {
+                    if (keptAlternates == null) {
+                        keptAlternates = new java.util.HashMap<>();
+                    }
+                    keptAlternates.computeIfAbsent(entry.sha256, ignored -> new ArrayList<>(2))
+                        .add(loc);
+                }
             }
         }
-        return new PackStore.PackIndex(keptLocations, keptSummaries, full.getCorruptPacks());
+        return new PackStore.PackIndex(keptLocations, keptAlternates, keptSummaries,
+            full.getCorruptPacks());
     }
 
     private static int deleteBuildingTemps(Path dir) {

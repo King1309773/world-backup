@@ -77,6 +77,7 @@ final class CasRecipeStore {
             BasicFileAttributes attr = Files.readAttributes(dir,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attr.isDirectory() || attr.isOther() || attr.isSymbolicLink()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(dir)
                     || !dir.equals(dir.toRealPath())) {
                 throw new BackupException("worldbackup.error.path_escape", dir.toString());
             }
@@ -146,6 +147,8 @@ final class CasRecipeStore {
             BasicFileAttributes attr = Files.readAttributes(target,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(target)
+                    || !target.equals(target.toRealPath())
                     || attr.size() > MAX_RECIPE_BYTES) {
                 throw new BackupException("worldbackup.error.archive_corrupt");
             }

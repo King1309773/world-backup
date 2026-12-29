@@ -73,4 +73,49 @@ public class GuiBackupDetailsTest {
         assertTrue(state.hasLegacyVersions());
         assertEquals(1, state.getVersions().size());
     }
+
+    @Test
+    public void buildsStrictlyOlderBaselineCandidatesAndCyclesCleanly() {
+        com.rlcmj.worldbackup.core.SnapshotManifest m = new com.rlcmj.worldbackup.core.SnapshotManifest();
+        com.rlcmj.worldbackup.core.BackupVersion v1 = com.rlcmj.worldbackup.core.BackupVersion.full(
+            "v1", 1000L, com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "v1.zip", 10L, 10L, 1L, m);
+        com.rlcmj.worldbackup.core.BackupVersion v2 = com.rlcmj.worldbackup.core.BackupVersion.full(
+            "v2", 2000L, com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "v2.zip", 10L, 10L, 1L, m);
+        com.rlcmj.worldbackup.core.BackupVersion v3 = com.rlcmj.worldbackup.core.BackupVersion.full(
+            "v3", 3000L, com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "v3.zip", 10L, 10L, 1L, m);
+        java.util.List<com.rlcmj.worldbackup.core.BackupVersion> all =
+            java.util.Arrays.asList(v3, v1, v2);
+
+        java.util.List<com.rlcmj.worldbackup.core.BackupVersion> forV3 =
+            GuiBackupDetails.olderBaselineCandidates(all, v3);
+        assertEquals(3, forV3.size());
+        assertEquals("v2", forV3.get(0).getId()); // immediate predecessor first
+        assertEquals("v1", forV3.get(1).getId());
+        assertNull(forV3.get(2)); // initial baseline last
+
+        java.util.List<com.rlcmj.worldbackup.core.BackupVersion> forV1 =
+            GuiBackupDetails.olderBaselineCandidates(all, v1);
+        assertEquals(1, forV1.size());
+        assertNull(forV1.get(0));
+
+        assertEquals(1, GuiBackupDetails.cycleBaselineIndex(0, 1, 3));
+        assertEquals(2, GuiBackupDetails.cycleBaselineIndex(1, 1, 3));
+        assertEquals(0, GuiBackupDetails.cycleBaselineIndex(2, 1, 3));
+        assertEquals(2, GuiBackupDetails.cycleBaselineIndex(0, -1, 3));
+        assertEquals(0, GuiBackupDetails.cycleBaselineIndex(0, 1, 1));
+
+        // Timestamp-tie ordering MUST match BackupListState (createdAt desc, id asc -> greater id is older)
+        com.rlcmj.worldbackup.core.BackupVersion tieA = com.rlcmj.worldbackup.core.BackupVersion.full(
+            "a-id", 5000L, com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "a.zip", 10L, 10L, 1L, m);
+        com.rlcmj.worldbackup.core.BackupVersion tieB = com.rlcmj.worldbackup.core.BackupVersion.full(
+            "b-id", 5000L, com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "b.zip", 10L, 10L, 1L, m);
+        com.rlcmj.worldbackup.core.BackupVersion tieC = com.rlcmj.worldbackup.core.BackupVersion.full(
+            "c-id", 5000L, com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "c.zip", 10L, 10L, 1L, m);
+        java.util.List<com.rlcmj.worldbackup.core.BackupVersion> forTieA =
+            GuiBackupDetails.olderBaselineCandidates(java.util.Arrays.asList(tieC, tieA, tieB), tieA);
+        assertEquals(3, forTieA.size());
+        assertEquals("b-id", forTieA.get(0).getId());
+        assertEquals("c-id", forTieA.get(1).getId());
+        assertNull(forTieA.get(2));
+    }
 }
