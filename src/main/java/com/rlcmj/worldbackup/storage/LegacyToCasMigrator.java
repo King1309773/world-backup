@@ -650,20 +650,12 @@ final class LegacyToCasMigrator {
     }
 
     private static String computeSemanticDigestForBytes(Path repo, String relPath, byte[] raw,
-            String fallbackSha, BackupCancellation cancellation) throws IOException, BackupException {
+            String fallbackSha, BackupCancellation cancellation) {
         if (ChangeDetector.isIgnoredPath(relPath)) {
             return null;
         }
         if ("level.dat".equals(relPath) || ChangeDetector.isStatsJson(relPath)) {
-            Path tempFile = repo.resolve(".migrate-sem-"
-                + UUID.randomUUID().toString().replace("-", "") + PackStore.BUILDING_SUFFIX).normalize();
-            RestoredTreeVerifier.requireDirectChild(repo, tempFile, "migrate-sem");
-            try {
-                Files.write(tempFile, raw, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-                return ChangeDetector.fileSemanticDigest(relPath, tempFile, fallbackSha, null, cancellation);
-            } finally {
-                try { Files.deleteIfExists(tempFile); } catch (IOException ignored) { }
-            }
+            return ChangeDetector.fileSemanticDigestFromBytes(relPath, raw, fallbackSha);
         }
         return fallbackSha;
     }

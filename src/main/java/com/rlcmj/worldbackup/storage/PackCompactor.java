@@ -312,7 +312,7 @@ final class PackCompactor {
             for (Path entry : stream) {
                 String name = entry.getFileName().toString();
                 if (name.endsWith(PackStore.BUILDING_SUFFIX)) {
-                    if (deleteRegularQuietly(entry)) {
+                    if (deleteRegularQuietly(dir, entry)) {
                         removed++;
                     }
                 }
@@ -329,7 +329,7 @@ final class PackCompactor {
             for (Path entry : stream) {
                 String name = entry.getFileName().toString();
                 if (name.endsWith(CasRecipeStore.RECIPE_EXT) && !retainedRecipes.contains(name)) {
-                    if (deleteRegularQuietly(entry)) {
+                    if (deleteRegularQuietly(snapshotsDir, entry)) {
                         removed++;
                     }
                 }
@@ -345,18 +345,25 @@ final class PackCompactor {
         if (!pack.getParent().equals(packsDir)) {
             return false;
         }
-        return deleteRegularQuietly(pack);
+        return deleteRegularQuietly(packsDir, pack);
     }
 
-    private static boolean deleteRegularQuietly(Path path) {
+    private static boolean deleteRegularQuietly(Path expectedDir, Path path) {
         try {
-            BasicFileAttributes attr = Files.readAttributes(path,
-                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attr.isRegularFile() || attr.isOther() || Files.isSymbolicLink(path)
-                    || RestoredTreeVerifier.isWindowsReparsePoint(path)) {
+            Path normalizedDir = expectedDir.toAbsolutePath().normalize();
+            Path normalized = path.toAbsolutePath().normalize();
+            if (!normalizedDir.equals(normalized.getParent())) {
                 return false;
             }
-            return Files.deleteIfExists(path);
+            BasicFileAttributes attr = Files.readAttributes(normalized,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
+                    || Files.isSymbolicLink(normalized)
+                    || RestoredTreeVerifier.isWindowsReparsePoint(normalized)
+                    || !normalized.equals(normalized.toRealPath())) {
+                return false;
+            }
+            return Files.deleteIfExists(normalized);
         } catch (IOException | RuntimeException ignored) {
             return false;
         }

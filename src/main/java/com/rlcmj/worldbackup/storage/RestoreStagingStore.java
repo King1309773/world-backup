@@ -21,6 +21,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.locks.Lock;
 import java.util.regex.Pattern;
 
 /**
@@ -102,6 +103,16 @@ public final class RestoreStagingStore {
             throw unsafe(null);
         }
         Path root = stagingRoot(gameDir);
+        Lock lock = RepositoryLocks.writeLock(root);
+        lock.lock();
+        try {
+            deleteLocked(gameDir, root, safeName);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void deleteLocked(Path gameDir, Path root, String safeName) throws BackupException {
         requireStagingRoot(gameDir, root);
         DirectoryAnchor rootAnchor = captureDirectory(root);
         Path target = root.resolve(safeName).normalize();
@@ -112,16 +123,23 @@ public final class RestoreStagingStore {
     }
 
     public int deleteAll(Path gameDir) throws BackupException {
-        List<Path> entries = list(gameDir);
-        if (entries.isEmpty()) {
-            return 0;
+        Path root = stagingRoot(gameDir);
+        Lock lock = RepositoryLocks.writeLock(root);
+        lock.lock();
+        try {
+            List<Path> entries = list(gameDir);
+            if (entries.isEmpty()) {
+                return 0;
+            }
+            int deleted = 0;
+            for (Path entry : entries) {
+                deleteLocked(gameDir, root, safeBasename(entry.getFileName().toString()));
+                deleted++;
+            }
+            return deleted;
+        } finally {
+            lock.unlock();
         }
-        int deleted = 0;
-        for (Path entry : entries) {
-            delete(gameDir, entry.getFileName().toString());
-            deleted++;
-        }
-        return deleted;
     }
 
     static boolean isStagingEntryName(String name) {
@@ -299,11 +317,11 @@ public final class RestoreStagingStore {
         }
     }
 
-    private boolean isWindowsReparsePoint(Path path) {
+    private boolean isWindowsReparsePoint(Path path) throws IOException {
         try {
             Object raw = dosAttributes.read(path);
-            return raw instanceof Integer && ((((Integer) raw).intValue() & WINDOWS_REPARSE_POINT) != 0);
-        } catch (UnsupportedOperationException | IllegalArgumentException | IOException unavailable) {
+            return raw instanceof Number && ((((Number) raw).intValue() & WINDOWS_REPARSE_POINT) != 0);
+        } catch (UnsupportedOperationException unsupported) {
             return false;
         }
     }

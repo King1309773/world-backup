@@ -89,4 +89,25 @@ public class RestoreStagingStoreTest {
             () -> reparseStore.delete(game, "restore-reparse"));
         assertEquals("worldbackup.error.path_escape", reparseError.getTranslationKey());
     }
+
+    @Test
+    public void failsClosedWhenDosAttributeProbeThrowsIoExceptionOrReturnsLongFlags() throws Exception {
+        Path game = temp.newFolder("game-dos-fail").toPath();
+        Path stagingRoot = Files.createDirectories(game.resolve("saves/.worldbackup-restore"));
+        Path entry = Files.createDirectories(stagingRoot.resolve("restore-io"));
+
+        RestoreStagingStore ioFailStore = new RestoreStagingStore(
+            path -> { throw new IOException("attribute read failed"); }, () -> "fixed-id");
+        BackupException listErr = assertThrows(BackupException.class, () -> ioFailStore.list(game));
+        assertEquals("worldbackup.error.path_escape", listErr.getTranslationKey());
+        BackupException delErr = assertThrows(BackupException.class,
+            () -> ioFailStore.delete(game, "restore-io"));
+        assertEquals("worldbackup.error.path_escape", delErr.getTranslationKey());
+
+        RestoreStagingStore longFlagStore = new RestoreStagingStore(
+            path -> path.equals(entry) ? Long.valueOf(0x400L) : Long.valueOf(0L), () -> "fixed-id");
+        BackupException longErr = assertThrows(BackupException.class,
+            () -> longFlagStore.delete(game, "restore-io"));
+        assertEquals("worldbackup.error.path_escape", longErr.getTranslationKey());
+    }
 }
