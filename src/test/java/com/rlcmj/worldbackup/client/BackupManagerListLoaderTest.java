@@ -452,6 +452,22 @@ public class BackupManagerListLoaderTest {
             finalState.getStorageStats().isReclaimableKnown());
     }
 
+    @Test public void hasCatalogFailsClosedOnNullOrNonNumberDosAttributes() throws Exception {
+        Path repo = repository("dos-fail-closed", "World", "v1");
+        BackupException nullErr = assertThrows(BackupException.class,
+            () -> BackupManagerListLoader.hasCatalog(repo, p -> null));
+        assertEquals("worldbackup.error.path_escape", nullErr.getTranslationKey());
+
+        BackupException strErr = assertThrows(BackupException.class,
+            () -> BackupManagerListLoader.hasCatalog(repo, p -> "unexpected"));
+        assertEquals("worldbackup.error.path_escape", strErr.getTranslationKey());
+
+        assertTrue("UnsupportedOperationException indicates non-DOS FS and must allow regular repo",
+            BackupManagerListLoader.hasCatalog(repo, p -> {
+                throw new UnsupportedOperationException("no dos");
+            }));
+    }
+
     private Path repository(String folder, String worldId, String... ids) throws Exception {
         Path repo = temp.newFolder(folder).toPath(), source = temp.newFolder(folder + "-source").toPath();
         BackupCatalog catalog = BackupCatalog.empty(worldId, worldId);

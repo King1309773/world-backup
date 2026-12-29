@@ -682,43 +682,44 @@ public final class ArchiveStore {
         }
     }
 
-    private static final class SourceState {
+    static final class SourceState {
         private final Path path;
         private final Path root;
         private final String relative;
         private final long size;
         private final long modifiedTimeMillis;
         private final Object fileKey;
+        private final RestoredTreeVerifier.DosAttributeReader dosReader;
 
         private SourceState(Path path, Path root, String relative,
-                            BasicFileAttributes attributes) {
+                            BasicFileAttributes attributes,
+                            RestoredTreeVerifier.DosAttributeReader dosReader) {
             this.path = path;
             this.root = root;
             this.relative = relative;
             this.size = attributes.size();
             this.modifiedTimeMillis = attributes.lastModifiedTime().toMillis();
             this.fileKey = attributes.fileKey();
+            this.dosReader = dosReader;
         }
 
         private static SourceState capture(Path root, String relative)
                 throws IOException, BackupException {
-            Path path = root.resolve(relative).normalize();
-            ArchiveExtractor.requireContained(root, path, relative);
-            verifyComponents(root, path, relative);
-            BasicFileAttributes attributes = Files.readAttributes(path,
-                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attributes.isRegularFile() || attributes.isSymbolicLink()) {
-                throw new IOException("Backup source is not a regular file: " + relative);
-            }
-            return new SourceState(path, root, relative, attributes);
+            return capture(root, relative, RestoredTreeVerifier.DEFAULT_DOS_READER);
         }
 
-        private void verify() throws IOException, BackupException {
-            verifyComponents(root, path, relative);
-            BasicFileAttributes current = Files.readAttributes(path,
-                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!current.isRegularFile() || current.isSymbolicLink()
-                    || current.size() != size
+        static SourceState capture(Path root, String relative,
+                                   RestoredTreeVerifier.DosAttributeReader dosReader)
+                throws IOException, BackupException {
+            Path path = root.resolve(relative).normalize();
+            ArchiveExtractor.requireContained(root, path, relative);
+            BasicFileAttributes attributes = verifyComponents(root, path, relative, dosReader);
+            return new SourceState(path, root, relative, attributes, dosReader);
+        }
+
+        void verify() throws IOException, BackupException {
+            BasicFileAttributes current = verifyComponents(root, path, relative, dosReader);
+            if (current.size() != size
                     || current.lastModifiedTime().toMillis() != modifiedTimeMillis
                     || fileKey != null && current.fileKey() != null
                         && !fileKey.equals(current.fileKey())) {
@@ -726,17 +727,21 @@ public final class ArchiveStore {
             }
         }
 
-        private static void verifyComponents(Path root, Path path, String relative)
+        private static BasicFileAttributes verifyComponents(
+                Path root, Path path, String relative,
+                RestoredTreeVerifier.DosAttributeReader dosReader)
                 throws IOException, BackupException {
             Path current = root;
             Path withinRoot = root.relativize(path);
             int index = 0;
+            BasicFileAttributes leafAttributes = null;
             for (Path segment : withinRoot) {
                 current = current.resolve(segment);
                 BasicFileAttributes attributes = Files.readAttributes(current,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 boolean last = ++index == withinRoot.getNameCount();
-                if (attributes.isSymbolicLink()
+                if (attributes.isSymbolicLink() || attributes.isOther()
+                        || RestoredTreeVerifier.isWindowsReparsePoint(current, dosReader)
                         || last && !attributes.isRegularFile()
                         || !last && !attributes.isDirectory()) {
                     throw new BackupException("worldbackup.error.path_escape", relative);
@@ -746,7 +751,14 @@ public final class ArchiveStore {
                 if (!real.equals(current.toAbsolutePath().normalize())) {
                     throw new BackupException("worldbackup.error.path_escape", relative);
                 }
+                if (last) {
+                    leafAttributes = attributes;
+                }
             }
+            if (leafAttributes == null) {
+                throw new BackupException("worldbackup.error.path_escape", relative);
+            }
+            return leafAttributes;
         }
     }
 }

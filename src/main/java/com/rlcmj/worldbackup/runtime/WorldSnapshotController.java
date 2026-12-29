@@ -1006,8 +1006,10 @@ public final class WorldSnapshotController {
             throws IOException {
         try {
             Object flags = reader.read(node);
-            return flags instanceof Number
-                && (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
+            if (!(flags instanceof Number)) {
+                return true;
+            }
+            return (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
         } catch (UnsupportedOperationException unsupported) {
             return false;
         }

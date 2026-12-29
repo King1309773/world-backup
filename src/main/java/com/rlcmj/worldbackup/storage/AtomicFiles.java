@@ -1,5 +1,6 @@
 package com.rlcmj.worldbackup.storage;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -35,10 +36,7 @@ public final class AtomicFiles {
 
         @Override
         public void copy(Path source, Path target, CopyOption... options) throws IOException {
-            if (Files.isSymbolicLink(source)) {
-                throw new IOException("Refusing to copy symbolic link: " + source);
-            }
-            Files.copy(source, target, options);
+            copySafe(source, target, RestoredTreeVerifier.DEFAULT_DOS_READER, options);
         }
 
         @Override
@@ -105,8 +103,9 @@ public final class AtomicFiles {
         AtomicBoolean rolledBack = new AtomicBoolean();
 
         try {
-            try (OutputStream output = Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW,
-                StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+            try (OutputStream raw = Files.newOutputStream(temp, StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+                 OutputStream output = new BufferedOutputStream(raw, 65536)) {
                 writer.accept(output);
                 output.flush();
             }
@@ -267,9 +266,32 @@ public final class AtomicFiles {
         }
     }
 
+    static void copySafe(Path source, Path target,
+                         RestoredTreeVerifier.DosAttributeReader dosReader,
+                         CopyOption... options) throws IOException {
+        BasicFileAttributes attrs = Files.readAttributes(source,
+            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attrs.isRegularFile() || attrs.isSymbolicLink() || attrs.isOther()
+                || RestoredTreeVerifier.isWindowsReparsePoint(source, dosReader)) {
+            throw new IOException("Refusing to copy unsafe file: " + source);
+        }
+        Files.copy(source, target, options);
+    }
+
     private static boolean trySelfHealIdenticalBackup(Path target, Path backup,
                                                       FileOperations operations) throws IOException {
         if (operations != NIO || !operations.exists(target)) {
+            return false;
+        }
+        return trySelfHealIdenticalBackup(target, backup, operations,
+            RestoredTreeVerifier.DEFAULT_DOS_READER);
+    }
+
+    static boolean trySelfHealIdenticalBackup(Path target, Path backup,
+                                              FileOperations operations,
+                                              RestoredTreeVerifier.DosAttributeReader dosReader)
+            throws IOException {
+        if (!operations.exists(target)) {
             return false;
         }
         BasicFileAttributes targetAttrs = Files.readAttributes(target,
@@ -277,15 +299,39 @@ public final class AtomicFiles {
         BasicFileAttributes backupAttrs = Files.readAttributes(backup,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!targetAttrs.isRegularFile() || targetAttrs.isSymbolicLink() || targetAttrs.isOther()
+                || RestoredTreeVerifier.isWindowsReparsePoint(target, dosReader)
                 || !backupAttrs.isRegularFile() || backupAttrs.isSymbolicLink() || backupAttrs.isOther()
+                || RestoredTreeVerifier.isWindowsReparsePoint(backup, dosReader)
                 || targetAttrs.size() != backupAttrs.size()) {
             return false;
         }
         if (!sameContents(target, backup)) {
             return false;
         }
+        BasicFileAttributes targetAfter = Files.readAttributes(target,
+            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        BasicFileAttributes backupAfter = Files.readAttributes(backup,
+            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!sameRegularFileState(targetAttrs, targetAfter)
+                || !sameRegularFileState(backupAttrs, backupAfter)
+                || RestoredTreeVerifier.isWindowsReparsePoint(target, dosReader)
+                || RestoredTreeVerifier.isWindowsReparsePoint(backup, dosReader)) {
+            return false;
+        }
         operations.deleteIfExists(backup);
         return true;
+    }
+
+    private static boolean sameRegularFileState(BasicFileAttributes before,
+                                                BasicFileAttributes after) {
+        if (!after.isRegularFile() || after.isSymbolicLink() || after.isOther()
+                || before.size() != after.size()
+                || !before.lastModifiedTime().equals(after.lastModifiedTime())) {
+            return false;
+        }
+        Object beforeKey = before.fileKey();
+        Object afterKey = after.fileKey();
+        return beforeKey == null || afterKey == null || beforeKey.equals(afterKey);
     }
 
     private static boolean sameContents(Path first, Path second) throws IOException {

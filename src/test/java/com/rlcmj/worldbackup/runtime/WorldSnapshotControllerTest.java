@@ -612,6 +612,41 @@ public class WorldSnapshotControllerTest {
         assertTrue("Child inside reparse dir must not be deleted", Files.exists(victim));
     }
 
+    @Test
+    public void stagerFailsClosedWhenDosAttributesReturnsNonNumber() throws Exception {
+        Path game = temporaryFolder.newFolder("game-null-dos-stage").toPath().toRealPath();
+        Path world = Files.createDirectories(game.resolve("saves/world"));
+        Files.write(world.resolve("level.dat"), "level".getBytes(StandardCharsets.UTF_8));
+
+        for (WorldSnapshotController.DosAttributeReader badReader : Arrays.asList(
+                (WorldSnapshotController.DosAttributeReader) p -> null,
+                (WorldSnapshotController.DosAttributeReader) p -> "not-a-number")) {
+            WorldSnapshotController.NioSnapshotStager stager =
+                new WorldSnapshotController.NioSnapshotStager(
+                    game.resolve(".worldbackup-staging"),
+                    store -> store.getUsableSpace(),
+                    (src, dst) -> Files.copy(src, dst),
+                    badReader);
+            try {
+                stager.stage(world, new BackupCancellation());
+                org.junit.Assert.fail("Expected IOException when dos:attributes returns non-Number");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage().contains("Unsupported world snapshot"));
+            }
+        }
+
+        WorldSnapshotController.NioSnapshotStager unsupportedDosStager =
+            new WorldSnapshotController.NioSnapshotStager(
+                game.resolve(".worldbackup-staging"),
+                store -> store.getUsableSpace(),
+                (src, dst) -> Files.copy(src, dst),
+                p -> { throw new UnsupportedOperationException("no dos"); });
+        try (WorldSnapshotController.StagedSnapshot staged =
+                unsupportedDosStager.stage(world, new BackupCancellation())) {
+            assertTrue(Files.isRegularFile(staged.root().resolve("level.dat")));
+        }
+    }
+
     private static final class FakeServer implements WorldSnapshotController.SnapshotServer {
         private final List<String> calls;
         private final List<WorldSnapshotController.SnapshotWorld> worlds;

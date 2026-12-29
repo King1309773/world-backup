@@ -330,4 +330,40 @@ public class SafetyCopyStoreTest {
             () -> store.measureSizes(game, "World1", copies, cancelled));
         assertEquals("worldbackup.error.cancelled", error.getTranslationKey());
     }
+
+    @Test
+    public void nonNumberDosAttributesFailsClosedWithoutDeleting() throws Exception {
+        Path game = temp.newFolder("game-null-dos").toPath();
+        Path root = Files.createDirectories(game.resolve("restore-safety"));
+        Path copy = Files.createDirectory(root.resolve("World1-20261009-010203-004"));
+        Path file = Files.write(copy.resolve("level.dat"), new byte[] { 1 });
+
+        SafetyCopyStore nullStore = new SafetyCopyStore(path -> null);
+        BackupException error = assertThrows(BackupException.class,
+            () -> nullStore.delete(game, "World1", copy.getFileName().toString()));
+        assertEquals("worldbackup.error.path_escape", error.getTranslationKey());
+        assertTrue(Files.exists(file));
+
+        SafetyCopyStore strStore = new SafetyCopyStore(path -> "unexpected");
+        BackupException strErr = assertThrows(BackupException.class,
+            () -> strStore.delete(game, "World1", copy.getFileName().toString()));
+        assertEquals("worldbackup.error.path_escape", strErr.getTranslationKey());
+        assertTrue(Files.exists(file));
+    }
+
+    @Test
+    public void ensureSafeStagingParentRejectsReparseIntermediateWithoutCreatingChild() throws Exception {
+        Path temporary = temp.newFolder("staging-parent-reparse").toPath().toRealPath();
+        Path intermediate = Files.createDirectory(temporary.resolve("DIM-1"));
+        Path nested = intermediate.resolve("region");
+
+        SafetyCopyStore store = new SafetyCopyStore(
+            p -> p.toAbsolutePath().normalize().equals(intermediate) ? 0x400 : 0);
+
+        BackupException error = assertThrows(BackupException.class,
+            () -> store.ensureSafeStagingParent(temporary, nested));
+        assertEquals("worldbackup.error.path_escape", error.getTranslationKey());
+        assertFalse("Must never create nested child under a reparse intermediate directory",
+            Files.exists(nested, LinkOption.NOFOLLOW_LINKS));
+    }
 }

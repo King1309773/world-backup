@@ -14,10 +14,13 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.zip.GZIPInputStream;
@@ -26,6 +29,7 @@ final class NewWorldLevelData {
     static final String FILE = "level.dat";
     static final String BACKUP_FILE = "level.dat_old";
     private static final long MAX_NBT_BYTES = 64L * 1024L * 1024L;
+    private static final int IO_BUFFER_BYTES = 65536;
 
     interface LevelDataCodec {
         byte[] renameLevelName(InputStream compressedLevelDat, String displayName, long maxBytes)
@@ -37,48 +41,118 @@ final class NewWorldLevelData {
     private NewWorldLevelData() { }
 
     static FileFingerprint rename(Path world, String displayName) throws BackupException {
-        return rename(world, displayName, MINECRAFT_NBT_CODEC);
+        return rename(world, displayName, MINECRAFT_NBT_CODEC, RestoredTreeVerifier.DEFAULT_DOS_READER);
     }
 
     static FileFingerprint rename(Path world, String displayName, LevelDataCodec codec)
             throws BackupException {
-        Path level = world.resolve(FILE);
+        return rename(world, displayName, codec, RestoredTreeVerifier.DEFAULT_DOS_READER);
+    }
+
+    static FileFingerprint rename(Path world, String displayName, LevelDataCodec codec,
+                                  RestoredTreeVerifier.DosAttributeReader dosReader)
+            throws BackupException {
+        Path realWorld = RestoredTreeVerifier.requireDirectory(world, dosReader);
+        Path level = realWorld.resolve(FILE).normalize();
+        RestoredTreeVerifier.requireDirectChild(realWorld, level, FILE);
+        BasicFileAttributes before;
         byte[] compressedBytes;
         try {
-            if (Files.size(level) > MAX_NBT_BYTES) {
+            before = requireSafeRegularChild(realWorld, level, dosReader);
+            if (before.size() > MAX_NBT_BYTES) {
                 throw new IOException("Compressed level.dat exceeds size limit");
             }
-            try (InputStream compressed = Files.newInputStream(level, LinkOption.NOFOLLOW_LINKS)) {
-                compressedBytes = codec.renameLevelName(compressed, displayName, MAX_NBT_BYTES);
+            try (InputStream raw = Files.newInputStream(level, StandardOpenOption.READ,
+                    LinkOption.NOFOLLOW_LINKS);
+                 InputStream boundedCompressed = new BoundedInputStream(raw, MAX_NBT_BYTES)) {
+                compressedBytes = codec.renameLevelName(boundedCompressed, displayName, MAX_NBT_BYTES);
             }
+            BasicFileAttributes afterRead = requireSafeRegularChild(realWorld, level, dosReader);
+            if (!sameFileState(before, afterRead)) {
+                throw new IOException("level.dat changed while reading");
+            }
+        } catch (BackupException failure) {
+            throw failure;
         } catch (IOException | RuntimeException | OutOfMemoryError failure) {
             throw new BackupException("worldbackup.error.new_world_level_data", failure);
         }
         Path update = null;
+        Throwable primaryFailure = null;
         try {
-            DiskSpaceCheck.require("restore", world, compressedBytes.length);
-            update = Files.createTempFile(world, "worldbackup-level-", ".dat");
-            try (OutputStream output = Files.newOutputStream(update, LinkOption.NOFOLLOW_LINKS)) {
+            RestoredTreeVerifier.requireDirectory(realWorld, dosReader);
+            DiskSpaceCheck.require("restore", realWorld, compressedBytes.length);
+            update = Files.createTempFile(realWorld, "worldbackup-level-", ".dat");
+            BasicFileAttributes updateCreated = requireSafeRegularChild(realWorld, update, dosReader);
+            try (OutputStream output = Files.newOutputStream(update, StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS)) {
                 output.write(compressedBytes);
+            }
+            BasicFileAttributes updateWritten = requireSafeRegularChild(realWorld, update, dosReader);
+            if (!RestoredTreeVerifier.sameIdentity(updateCreated, updateWritten)
+                    || updateWritten.size() != compressedBytes.length) {
+                throw new IOException("Temporary level.dat changed before swap");
+            }
+            BasicFileAttributes levelBeforeMove = requireSafeRegularChild(realWorld, level, dosReader);
+            if (!sameFileState(before, levelBeforeMove)) {
+                throw new IOException("level.dat changed before swap");
             }
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             FileFingerprint expected = new FileFingerprint(compressedBytes.length,
-                Files.getLastModifiedTime(update, LinkOption.NOFOLLOW_LINKS).toMillis(),
+                updateWritten.lastModifiedTime().toMillis(),
                 ArchiveStore.lowercaseHex(digest.digest(compressedBytes)));
-            Files.move(update, level, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(update, level, StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(update, level, StandardCopyOption.REPLACE_EXISTING);
+            }
             update = null;
             return expected;
+        } catch (BackupException failure) {
+            primaryFailure = failure;
+            throw failure;
         } catch (IOException | NoSuchAlgorithmException | RuntimeException failure) {
-            throw new BackupException("worldbackup.error.restore_swap", failure);
+            BackupException wrapped = new BackupException("worldbackup.error.restore_swap", failure);
+            primaryFailure = wrapped;
+            throw wrapped;
         } finally {
             if (update != null) {
                 try {
                     Files.deleteIfExists(update);
                 } catch (IOException suppressed) {
-                    // Best-effort temp file cleanup on failed rename.
+                    if (primaryFailure != null) {
+                        primaryFailure.addSuppressed(suppressed);
+                    }
                 }
             }
         }
+    }
+
+    private static BasicFileAttributes requireSafeRegularChild(
+            Path realWorld, Path candidate, RestoredTreeVerifier.DosAttributeReader dosReader)
+            throws IOException, BackupException {
+        Path normalized = candidate.toAbsolutePath().normalize();
+        if (!normalized.getParent().equals(realWorld)) {
+            throw RestoredTreeVerifier.pathEscape(candidate);
+        }
+        BasicFileAttributes attrs = Files.readAttributes(normalized,
+            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attrs.isRegularFile() || attrs.isSymbolicLink() || attrs.isOther()
+                || RestoredTreeVerifier.isWindowsReparsePoint(normalized, dosReader)
+                || !normalized.toRealPath().equals(normalized)) {
+            throw RestoredTreeVerifier.pathEscape(candidate);
+        }
+        return attrs;
+    }
+
+    private static boolean sameFileState(BasicFileAttributes first, BasicFileAttributes second) {
+        if (first.size() != second.size()
+                || !first.lastModifiedTime().equals(second.lastModifiedTime())) {
+            return false;
+        }
+        Object firstKey = first.fileKey();
+        Object secondKey = second.fileKey();
+        return firstKey == null || secondKey == null || firstKey.equals(secondKey);
     }
 
     static NBTTagCompound readBoundedGzipNbt(InputStream compressed, long maxBytes)
@@ -92,9 +166,10 @@ final class NewWorldLevelData {
                 super.read(bits);
             }
         };
-        try (InputStream bounded = new BoundedInputStream(new GZIPInputStream(compressed),
-                 maxBytes);
-             DataInputStream input = new DataInputStream(new BufferedInputStream(bounded))) {
+        try (InputStream bounded = new BoundedInputStream(
+                 new GZIPInputStream(compressed, IO_BUFFER_BYTES), maxBytes);
+             DataInputStream input = new DataInputStream(
+                 new BufferedInputStream(bounded, IO_BUFFER_BYTES))) {
             return CompressedStreamTools.read(input, tracker);
         }
     }

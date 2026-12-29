@@ -1,5 +1,45 @@
 # 更新日志
 
+## 1.19.0（2026-12-29）
+
+- **全生产模块 DOS 重解析点 Fail-Closed 统一加固**：`RestoredTreeVerifier`、`SafetyCopyStore`、`BackupManagerService`、`WorldSnapshotController` 与 `BackupManagerListLoader` 的 Windows `dos:attributes` 检查统一收紧为 fail-closed——当文件系统支持 DOS 属性视图却返回 `null` 或非 `Number` 值时默认视作高危重解析点拒绝访问（仍仅对不支持 DOS 视图的 `UnsupportedOperationException` 放行）。
+- **新世界恢复与原子写入安全/吞吐加固（`NewWorldLevelData` + `NewWorldPublisher` + `ArchiveStore` + `AtomicFiles` + `BackupManagerService`）**：
+  - `NewWorldLevelData.rename` 移除会跟随符号链接的 `Files.size(level)`，改为基于 `NOFOLLOW_LINKS` + `isRegularFile` + `!isOther` + Windows `0x400` 重解析点 + 精确 `toRealPath()` 相等性与读取/写入前后文件身份状态校验（附压缩输入受限流与 `TRUNCATE_EXISTING`），将 GZIP/NBT 读取缓冲区提升至 `64 KiB`，并在替换时优先使用 `ATOMIC_MOVE`；
+  - `NewWorldPublisher` 将新世界重名探测与暂存根检查改为捕获 `NoSuchFileException` 的 fail-closed 模式，防止 `AccessDeniedException` 等 I/O 异常被误判为路径可用；
+  - `ArchiveStore.SourceState`（同时消除叶路径重复属性查询）、`AtomicFiles`（含自愈备份读取后复检与 `64 KiB` 缓冲输出）、`SafetyCopyStore.copySafetyTreeToStaging`（逐级安全建目录与源读取后复检）与 `BackupManagerService`（删除前精确规范路径校验、`NoSuchFileException` 异常分流及盘容统计跳过重解析点）补齐 `isOther()` 与 Windows `0x400` 重解析点防护；
+  - `RestoreConfirmationFormatter` 与 `GuiRestoreConfirm` 对覆盖恢复、恢复为新世界及重名冲突提示中的所有世界名执行 `BackupErrorFormatter.sanitizeDisplayText` 净化，防止含 `§` 颜色码或控制字符的存档目录名干扰确认弹窗。
+- **文档同步**：补全 `CHANGELOG.md`（`1.13.0`～`1.19.0`）与 `README.md` 的命令、导出、安全副本及维护取消功能说明。
+
+## 1.18.0（2026-12-29）
+
+- **真实 Minecraft 1.12.2 `skipUnchangedBackups` 修复（`ChangeDetector`）**：升级 `stats/*.json` 规范哈希为 `stats-v2`，采用严格流式 `JsonReader`（`setLenient(false)`、强校验 `END_DOCUMENT`、解析期深度上限 `32` 免疫深层嵌套 `StackOverflowError`、`DigestOutputStream`）与严格 UTF-8 解码，正确处理含嵌套对象/数组的原版与模组统计文件（如 `achievement.exploreAllBiomes` 与 `IJsonSerializable`）；将 `level.dat` 读取改为受限流式（消除 64 MiB 整文件堆分配），并为 `ChangeDetector` 与 `AnvilRegionCodec.splitStreaming` 补齐读取前后 `BasicFileAttributes`、直接父目录及 Windows `0x400` 重解析点校验。
+- **零临时文件迁移语义哈希（`LegacyToCasMigrator`）**：全量与超大（`> 4 MiB`）传统归档迁移至格式 3 CAS 时直接基于内存字节/流计算 `level.dat` 与 `stats/*.json` 语义哈希，避免额外落盘。
+- **`RestoreStagingStore` 与 `PackCompactor` 收敛加固**：`RestoreStagingStore` 改为基于规范 `saves/.worldbackup-restore` 键持 `RepositoryLocks` 读写锁并 fail-closed 处理异常 DOS 标志；`PackCompactor.deleteRegularQuietly` 在删除前强制校验直接父目录 `toRealPath()`、`NOFOLLOW_LINKS` 与 `0x400` 重解析点。
+
+## 1.17.0（2026-12-29）
+
+- **CAS 与旧版迁移 I/O 吞吐升级**：`LegacyToCasMigrator` 引入 LRU 上限为 16 的 `ZipFilePool` 复用已打开 ZIP 句柄并配合 `64 KiB` 缓冲临时提取超大 `.mca`；`PackStore` 将文件通道切片提升至 `64 KiB` 并复用 `16 KiB` 压缩缓冲；`CasRecipeStore` 为 `GZIPInputStream`/`GZIPOutputStream` 与缓冲流统一启用 `64 KiB` 缓冲。
+- **子目录校验收拢与详情页校验取消同步**：提取共享 `RestoredTreeVerifier.resolveSubdirectory`（先检 `NOFOLLOW_LINKS` / `isOther()` / Windows `0x400` 再调用 `toRealPath()` 并复核身份）供 `PackStore` 与 `CasRecipeStore` 共用；`GuiBackupDetails` 与外部 `/wb verify` 取消状态同步、自动清理横幅，并使用不截断长路径的 `BackupErrorFormatter.sanitizePathText` 展示差异路径。
+
+## 1.16.0（2026-12-29）
+
+- **单遍安全副本导出与 `64 KiB` 扫描缓冲**：`SnapshotScanner` 读取缓冲由 `8 KiB` 提升至 `64 KiB`；`WorldZipExporter.exportSafetyCopyZip` 合并为单遍扫描写出并附带读取前后 `SafetyFileEntry`（大小、修改时间、文件键）防撕裂复核；`clampExportStem` 同时按完整 Unicode 码点约束 UTF-16（`<= 200`）与 UTF-8（`<= 240`）上限且在保留名回退时保留时间戳后缀。
+- **管理器内一键取消维护任务与单锁 CLI 导出**：`BackupCoordinator` 暴露活动维护类型，`GuiBackupManager` 的「整理空间」/「迁移 CAS」按钮在运行期切换为竞态安全的「取消」入口，并对不可读安全副本禁用恢复与导出；`WorldZipExporter` 新增单读锁 `VersionSelector` 重载消除 `/wb export` 重复读索引并扩充 `/wb list`、`/wb export` 的 Tab 补全。
+
+## 1.15.0（2026-12-29）
+
+- **安全副本导出独立 ZIP 与高效 CLI 列表/导出选择器**：新增 `WorldZipExporter.exportSafetyCopyZip` 与 `GuiExportZip.forSafetyCopy`，在备份管理器的「安全副本」页提供「导出存档包」入口；新增 `/wb list [1-20]`（附带 8 位短 ID）及 `/wb export [cancel|#N|<id|shortId|prefix>]` 快捷定位导出。
+- **目录与解压安全性能细节**：`CatalogStore` 补齐 `64 KiB` 缓冲摘要读取；`ArchiveExtractor` 补齐 Windows `0x400` 重解析点防护；安全副本导出与删除统一加锁并区分空安全副本错误提示。
+
+## 1.14.0（2026-12-29）
+
+- **低空间安全可取消整理、`/wb export` 与详情页快捷导出**：`PackCompactor` 引入可取消的磁盘空间安全整理，并在配额淘汰触发的低空间场景保留安全边界；新增 `/worldbackup export`（`/wb export`）命令流式导出独立标准 `.zip` 存档包并保护活动临时文件；`GuiBackupDetails` 新增「导出存档包」快捷按钮；`BackupCoordinator` 隔离不同维护任务类型防止状态串扰。
+
+## 1.13.0（2026-12-29）
+
+- **流式 Anvil 分片与 4 MiB 有界 CAS 写缓冲**：`AnvilRegionCodec` 与 `BackupRepository` 改为流式区域分片与 `4 MiB` 堆上限写缓冲，显著降低大世界备份时的峰值内存占用并批量探测可用空间。
+- **安全副本时间/体积渐进展示、`/wb list` 与 `/wb compact` 及重解析点加固**：备份管理器「安全副本」页展示解析后的本地时间与异步渐进式体积；新增 `/worldbackup list` 与 `/worldbackup compact [cancel]` 客户端命令；全仓库统一加强 Windows `0x400` 重解析点与 `isOther()` 防护。
+
 ## 1.12.0（2026-12-29）
 
 - **一键恢复安全副本（“撤销恢复”，`SafetyCopyStore.restore` + `GuiBackupManager`）**：备份管理界面切入「安全副本」视图后，新增「恢复安全副本」按钮（经二次确认并走单飞恢复通道执行）。系统先完整校验安全副本树（拦截符号链接、特殊文件、Windows 重解析点与缺失 `level.dat`）、扫描生成清单并在 `worldbackup-tmp/` 暂存复检副本（源安全副本本身保持完好不改动），再复用与常规恢复完全一致的 `OverwriteRestoreTransaction` 原子交换事务，将当前世界移入新的安全副本保护后替换生效并自动刷新客户端存档列表缓存，任何异常均自动回滚。
