@@ -30,8 +30,9 @@ import java.util.Objects;
 
 /**
  * Detailed restore point inspector showing full metadata, file-level diff against the
- * chronological predecessor with kind filters and scrolling, plus an on-demand deep SHA-256
- * repository integrity audit button.
+ * immediate predecessor or any older restore point / initial baseline (cycled via the
+ * top-right button or Left/Right keys) with kind filters and scrolling, plus an on-demand
+ * cancellable deep SHA-256 repository integrity audit button.
  */
 @SideOnly(Side.CLIENT)
 public final class GuiBackupDetails extends GuiScreen {
@@ -378,8 +379,9 @@ public final class GuiBackupDetails extends GuiScreen {
             : "gui.worldbackup.details_screen.format_legacy");
         String chainPart = (!version.isCas() && version.getParentId() != null)
             ? " · " + I18n.format("gui.worldbackup.details_screen.meta_chain",
-                version.getParentId(),
-                version.getBaseId() == null ? "-" : version.getBaseId())
+                BackupErrorFormatter.sanitizeDisplayText(version.getParentId()),
+                version.getBaseId() == null ? "-"
+                    : BackupErrorFormatter.sanitizeDisplayText(version.getBaseId()))
             : "";
         String line2 = I18n.format("gui.worldbackup.details_screen.meta_storage",
             formatLabel,
@@ -589,16 +591,18 @@ public final class GuiBackupDetails extends GuiScreen {
                 if (candidate == null || candidate.getId().equals(target.getId())) {
                     continue;
                 }
+                // Match BackupListState ordering (createdAt desc, then id asc):
+                // candidates after target in that order are strictly older.
                 boolean strictlyOlder = candidate.getCreatedAt() < target.getCreatedAt()
                     || (candidate.getCreatedAt() == target.getCreatedAt()
-                        && candidate.getId().compareTo(target.getId()) < 0);
+                        && candidate.getId().compareTo(target.getId()) > 0);
                 if (strictlyOlder) {
                     older.add(candidate);
                 }
             }
             older.sort((a, b) -> {
                 int byTime = Long.compare(b.getCreatedAt(), a.getCreatedAt());
-                return byTime != 0 ? byTime : b.getId().compareTo(a.getId());
+                return byTime != 0 ? byTime : a.getId().compareTo(b.getId());
             });
         }
         older.add(null); // Initial baseline (all files) always available as final choice

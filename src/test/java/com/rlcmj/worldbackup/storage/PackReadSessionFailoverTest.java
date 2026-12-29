@@ -234,4 +234,99 @@ public class PackReadSessionFailoverTest {
         assertEquals("Version remains recoverable via healthy duplicate replica", 0,
             audit.getCorruptVersions());
     }
+
+    @Test
+    public void deflatedFailoverResetsInflaterAfterErrorRejectsTruncatedAndOversizedAndMatchesFreshDeflate()
+            throws Exception {
+        Path repo = temp.newFolder("repo-deflate-failover").toPath();
+        byte[] compressible = new byte[16384];
+        for (int i = 0; i < compressible.length; i++) {
+            compressible[i] = (byte) ((i / 17) % 29);
+        }
+        String sha = PackStore.sha256Hex(compressible);
+
+        // 1) Verify reusable deflateWith produces byte-identical output to fresh PackStore.deflate
+        byte[] freshDeflated = PackStore.deflate(compressible, CompressionProfile.BALANCED.getLevel());
+        java.util.zip.Deflater reusableDeflater = new java.util.zip.Deflater(
+            CompressionProfile.BALANCED.getLevel(), false);
+        try {
+            byte[] scratch = new byte[4096];
+            byte[] first = PackStore.deflateWith(reusableDeflater, compressible, scratch);
+            byte[] second = PackStore.deflateWith(reusableDeflater, compressible, scratch);
+            assertArrayEquals(freshDeflated, first);
+            assertArrayEquals(freshDeflated, second);
+        } finally {
+            reusableDeflater.end();
+        }
+
+        // 2) Write compressible (CODEC_DEFLATE) blob to TWO packs and corrupt primary deflated stream
+        try (PackStore.PackWriteSession w1 = PackStore.openWriter(
+                repo, PackStore.PackIndex.empty(), CompressionProfile.BALANCED,
+                new BackupCancellation(), BackgroundIoLimiter.unlimited())) {
+            w1.putIfAbsent(sha, compressible, PackStore.KIND_FILE, true);
+            w1.commit();
+        }
+        try (PackStore.PackWriteSession w2 = PackStore.openWriter(
+                repo, PackStore.PackIndex.empty(), CompressionProfile.BALANCED,
+                new BackupCancellation(), BackgroundIoLimiter.unlimited())) {
+            w2.putIfAbsent(sha, compressible, PackStore.KIND_FILE, true);
+            w2.commit();
+        }
+
+        PackStore.PackIndex index = PackStore.openIndex(repo, new BackupCancellation());
+        List<PackStore.PackLocation> locs = index.locateAll(sha);
+        assertEquals(2, locs.size());
+        assertEquals(PackStore.CODEC_DEFLATE, locs.get(0).codec);
+        assertEquals(PackStore.CODEC_DEFLATE, locs.get(1).codec);
+
+        // Corrupt the zlib header/stream of primary pack so Inflater throws DataFormatException mid-stream
+        PackStore.PackLocation primary = locs.get(0);
+        Path primaryPack = repo.resolve(PackStore.PACKS_DIR).resolve(primary.packName);
+        try (FileChannel ch = FileChannel.open(primaryPack, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            ByteBuffer two = ByteBuffer.wrap(new byte[] { (byte) 0xFF, (byte) 0xFF });
+            ch.write(two, primary.offset);
+        }
+
+        // 3) Reused Inflater inside PackReadSession MUST reject truncated & oversized streams,
+        //    reset cleanly, fail over from corrupt deflated primary to healthy deflated alternate,
+        //    AND release handles cleanly even on mid-read cancellation!
+        try (PackStore.PackReadSession session = PackStore.openReadSession(repo)) {
+            byte[] truncated = java.util.Arrays.copyOf(freshDeflated, Math.max(1, freshDeflated.length / 2));
+            try {
+                session.inflateAndVerifyStored(truncated, PackStore.CODEC_DEFLATE,
+                    compressible.length, sha, new BackupCancellation());
+                fail("Expected truncated deflated stream to fail");
+            } catch (BackupException expected) {
+                assertEquals("worldbackup.error.archive_corrupt", expected.getTranslationKey());
+            }
+
+            try {
+                session.inflateAndVerifyStored(freshDeflated, PackStore.CODEC_DEFLATE,
+                    compressible.length - 1, sha, new BackupCancellation());
+                fail("Expected oversized deflated stream to fail");
+            } catch (BackupException expected) {
+                assertEquals("worldbackup.error.archive_corrupt", expected.getTranslationKey());
+            }
+
+            // Failover across CODEC_DEFLATE primary error -> healthy alternate MUST succeed!
+            byte[] recovered = session.readBlobWithFailover(index, sha,
+                new BackupCancellation(), BackgroundIoLimiter.unlimited());
+            assertArrayEquals(compressible, recovered);
+
+            // Cancelled read throws cancelled cleanly
+            BackupCancellation cancelled = new BackupCancellation();
+            cancelled.cancel();
+            try {
+                session.readBlobWithFailover(index, sha, cancelled, BackgroundIoLimiter.unlimited());
+                fail("Expected cancelled exception");
+            } catch (BackupException expected) {
+                assertEquals("worldbackup.error.cancelled", expected.getTranslationKey());
+            }
+        }
+        // Verify zero leaked OS handles on Windows after error + cancellation paths
+        for (String packName : index.getSummaries().keySet()) {
+            assertTrue("Pack should be deletable after closed session: " + packName,
+                Files.deleteIfExists(repo.resolve(PackStore.PACKS_DIR).resolve(packName)));
+        }
+    }
 }

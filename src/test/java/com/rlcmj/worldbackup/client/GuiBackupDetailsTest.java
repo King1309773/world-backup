@@ -103,5 +103,19 @@ public class GuiBackupDetailsTest {
         assertEquals(0, GuiBackupDetails.cycleBaselineIndex(2, 1, 3));
         assertEquals(2, GuiBackupDetails.cycleBaselineIndex(0, -1, 3));
         assertEquals(0, GuiBackupDetails.cycleBaselineIndex(0, 1, 1));
+
+        // Timestamp-tie ordering MUST match BackupListState (createdAt desc, id asc -> greater id is older)
+        com.rlcmj.worldbackup.core.BackupVersion tieA = com.rlcmj.worldbackup.core.BackupVersion.full(
+            "a-id", 5000L, com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "a.zip", 10L, 10L, 1L, m);
+        com.rlcmj.worldbackup.core.BackupVersion tieB = com.rlcmj.worldbackup.core.BackupVersion.full(
+            "b-id", 5000L, com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "b.zip", 10L, 10L, 1L, m);
+        com.rlcmj.worldbackup.core.BackupVersion tieC = com.rlcmj.worldbackup.core.BackupVersion.full(
+            "c-id", 5000L, com.rlcmj.worldbackup.core.BackupTrigger.MANUAL, "c.zip", 10L, 10L, 1L, m);
+        java.util.List<com.rlcmj.worldbackup.core.BackupVersion> forTieA =
+            GuiBackupDetails.olderBaselineCandidates(java.util.Arrays.asList(tieC, tieA, tieB), tieA);
+        assertEquals(3, forTieA.size());
+        assertEquals("b-id", forTieA.get(0).getId());
+        assertEquals("c-id", forTieA.get(1).getId());
+        assertNull(forTieA.get(2));
     }
 }

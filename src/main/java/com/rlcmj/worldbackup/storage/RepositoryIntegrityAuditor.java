@@ -37,8 +37,6 @@ import java.util.concurrent.locks.Lock;
  * shared blobs and parent archives so each unique object is verified at most once per audit.</p>
  */
 public final class RepositoryIntegrityAuditor {
-    private static final int WINDOWS_REPARSE_POINT = 0x400;
-
     private final CatalogStore catalogs;
     private final ArchiveStore archives;
 
@@ -99,7 +97,8 @@ public final class RepositoryIntegrityAuditor {
                 duplicateVersionIds = true;
             }
             Map<String, List<BackupVersion>> chainCache = new HashMap<>();
-            Map<String, Boolean> verifiedBlobOk = new HashMap<>();
+            // Maps blob SHA-256 -> verified healthy raw length (>= 0), or -1 if no healthy replica exists.
+            Map<String, Integer> verifiedBlobSize = new HashMap<>();
             Map<String, CachedLegacyMeta> verifiedLegacyArchives = new HashMap<>();
             Set<String> corruptLegacyArchives = new TreeSet<>();
             List<String> corruptVersionIds = new ArrayList<>();
@@ -134,62 +133,59 @@ public final class RepositoryIntegrityAuditor {
                             versionHealthy = false;
                         }
                         if (recipe != null && versionHealthy) {
-                            // Verify block-list blob lengths match pack index metadata
-                            for (CasRecipeStore.RecipeEntry entry : recipe.entries.values()) {
-                                if (CasRecipeStore.TYPE_BLOB_LIST.equals(entry.type) && entry.blocks != null) {
-                                    for (CasRecipeStore.BlockRef block : entry.blocks) {
-                                        List<PackStore.PackLocation> locs = packIndex.locateAll(block.sha256);
-                                        boolean anySizeMatch = false;
-                                        for (PackStore.PackLocation loc : locs) {
-                                            if (loc.rawLen == block.size) {
-                                                anySizeMatch = true;
-                                                break;
-                                            }
-                                        }
-                                        if (!anySizeMatch) {
-                                            versionHealthy = false;
-                                        }
-                                    }
-                                }
-                            }
                             Set<String> blobHashes = CasRecipeStore.collectReferencedBlobs(recipe);
                             for (String sha : blobHashes) {
                                 checkCancellation(effective);
-                                Boolean cached = verifiedBlobOk.get(sha);
-                                if (cached != null) {
-                                    if (!cached) {
+                                Integer cachedSize = verifiedBlobSize.get(sha);
+                                if (cachedSize != null) {
+                                    if (cachedSize < 0) {
                                         versionHealthy = false;
                                     }
                                     continue;
                                 }
                                 List<PackStore.PackLocation> locations = packIndex.locateAll(sha);
                                 if (locations.isEmpty()) {
-                                    verifiedBlobOk.put(sha, Boolean.FALSE);
+                                    verifiedBlobSize.put(sha, -1);
                                     versionHealthy = false;
                                     continue;
                                 }
                                 // Audit EVERY replica across packs so corrupt duplicates are always
                                 // caught and reported, while keeping the version recoverable if at
                                 // least one healthy replica passes SHA-256 verification.
-                                boolean anyHealthyReplica = false;
+                                int healthyLength = -1;
                                 for (PackStore.PackLocation location : locations) {
                                     checkCancellation(effective);
                                     try {
                                         byte[] raw = readSession.readBlob(location, sha, effective,
                                             BackgroundIoLimiter.unlimited());
-                                        anyHealthyReplica = true;
+                                        if (healthyLength < 0) {
+                                            healthyLength = raw.length;
+                                        }
                                         totalBytesHashed = saturatingAdd(totalBytesHashed, raw.length);
                                     } catch (BackupException failure) {
                                         rethrowIfCancelled(failure);
                                         corruptPacks.add(location.packName);
                                     }
                                 }
-                                if (anyHealthyReplica) {
-                                    verifiedBlobOk.put(sha, Boolean.TRUE);
+                                if (healthyLength >= 0) {
+                                    verifiedBlobSize.put(sha, healthyLength);
                                     verifiedBlobs++;
                                 } else {
-                                    verifiedBlobOk.put(sha, Boolean.FALSE);
+                                    verifiedBlobSize.put(sha, -1);
                                     versionHealthy = false;
+                                }
+                            }
+                            // Validate TYPE_BLOB_LIST block sizes against the actually verified healthy replica
+                            if (versionHealthy) {
+                                for (CasRecipeStore.RecipeEntry entry : recipe.entries.values()) {
+                                    if (CasRecipeStore.TYPE_BLOB_LIST.equals(entry.type) && entry.blocks != null) {
+                                        for (CasRecipeStore.BlockRef block : entry.blocks) {
+                                            Integer verifiedLen = verifiedBlobSize.get(block.sha256);
+                                            if (verifiedLen == null || verifiedLen != block.size) {
+                                                versionHealthy = false;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -317,7 +313,8 @@ public final class RepositoryIntegrityAuditor {
             BasicFileAttributes attr = Files.readAttributes(archive,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
-                    || isWindowsReparsePoint(archive) || !archive.equals(archive.toRealPath())) {
+                    || RestoredTreeVerifier.isWindowsReparsePoint(archive)
+                    || !archive.equals(archive.toRealPath())) {
                 throw new BackupException("worldbackup.error.archive_corrupt_named", archiveName);
             }
             return archive;
@@ -334,22 +331,13 @@ public final class RepositoryIntegrityAuditor {
             BasicFileAttributes attr = Files.readAttributes(repo,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attr.isDirectory() || attr.isOther() || Files.isSymbolicLink(repo)
-                    || isWindowsReparsePoint(repo) || !repo.equals(repo.toRealPath())) {
+                    || RestoredTreeVerifier.isWindowsReparsePoint(repo)
+                    || !repo.equals(repo.toRealPath())) {
                 throw new IOException("unsafe repository");
             }
             return repo;
         } catch (IOException | RuntimeException failure) {
             throw new BackupException("worldbackup.error.path_escape", failure);
-        }
-    }
-
-    private static boolean isWindowsReparsePoint(Path path) throws IOException {
-        try {
-            Object flags = Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
-            return flags instanceof Number
-                && (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
-        } catch (UnsupportedOperationException unsupported) {
-            return false;
         }
     }
 
