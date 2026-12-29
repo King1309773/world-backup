@@ -117,5 +117,53 @@ public class GuiBackupDetailsTest {
         assertEquals("b-id", forTieA.get(0).getId());
         assertEquals("c-id", forTieA.get(1).getId());
         assertNull(forTieA.get(2));
+
+        // Safety restore button gating mirrors strict restore preconditions
+        assertTrue(GuiBackupManager.safetyRestoreEnabled(true, true, true, true, true, true, false));
+        assertFalse(GuiBackupManager.safetyRestoreEnabled(true, true, true, true, true, false, false)); // world loaded
+        assertFalse(GuiBackupManager.safetyRestoreEnabled(true, true, true, true, true, true, true)); // busy
+        assertFalse(GuiBackupManager.safetyRestoreEnabled(true, true, false, true, true, true, false)); // not safety mode
+        assertFalse(GuiBackupManager.safetyRestoreEnabled(true, true, true, true, false, true, false)); // no selection
+
+        // Compare timestamp format MUST preserve seconds & distinguish same-minute backups
+        java.time.ZoneId utc = java.time.ZoneId.of("UTC");
+        String ts1 = GuiBackupDetails.formatCompareTimestamp(1_767_000_005_000L, utc);
+        String ts2 = GuiBackupDetails.formatCompareTimestamp(1_767_000_042_000L, utc);
+        assertNotEquals("Same-minute timestamps must be distinct via seconds", ts1, ts2);
+        assertEquals(14, ts1.length()); // MM-dd HH:mm:ss
+
+        // Safety first-row buttons MUST not overlap across narrow, default, and wide viewports
+        for (int w : new int[] { 320, 427, 640, 854 }) {
+            int[] bounds = GuiBackupManager.safetyFirstRowButtonBounds(w);
+            assertTrue("restoreSafety width > 0 at w=" + w, bounds[1] > 0);
+            assertTrue("cleanStaging width > 0 at w=" + w, bounds[3] > 0);
+            assertTrue("no horizontal overlap at w=" + w, bounds[0] + bounds[1] + 4 <= bounds[2]);
+            assertTrue("cleanStaging fits within screen at w=" + w, bounds[2] + bounds[3] <= w);
+        }
+    }
+
+    @Test
+    public void listLoaderHasCatalogRejectsWindowsReparsePointOnRepoOrIndex() throws Exception {
+        java.nio.file.Path tempDir = java.nio.file.Files.createTempDirectory("wb-hascat-reparse-");
+        try {
+            java.nio.file.Path index = tempDir.resolve("index.json");
+            java.nio.file.Files.write(index, "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertTrue(BackupManagerListLoader.hasCatalog(tempDir, p -> 0));
+            try {
+                BackupManagerListLoader.hasCatalog(tempDir, p -> p.equals(tempDir) ? 0x400 : 0);
+                fail("Expected path_escape on reparse repo");
+            } catch (com.rlcmj.worldbackup.core.BackupException expected) {
+                assertEquals("worldbackup.error.path_escape", expected.getTranslationKey());
+            }
+            try {
+                BackupManagerListLoader.hasCatalog(tempDir, p -> p.equals(index) ? 0x400 : 0);
+                fail("Expected path_escape on reparse index.json");
+            } catch (com.rlcmj.worldbackup.core.BackupException expected) {
+                assertEquals("worldbackup.error.path_escape", expected.getTranslationKey());
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(tempDir.resolve("index.json"));
+            java.nio.file.Files.deleteIfExists(tempDir);
+        }
     }
 }

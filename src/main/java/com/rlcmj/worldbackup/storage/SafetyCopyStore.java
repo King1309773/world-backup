@@ -1,21 +1,29 @@
 package com.rlcmj.worldbackup.storage;
 
 import com.rlcmj.worldbackup.core.BackupException;
+import com.rlcmj.worldbackup.core.DiskSpaceCheck;
+import com.rlcmj.worldbackup.core.FileFingerprint;
 import com.rlcmj.worldbackup.core.PortablePaths;
 import com.rlcmj.worldbackup.core.BackupCancellation;
+import com.rlcmj.worldbackup.core.SnapshotManifest;
 import com.rlcmj.worldbackup.progress.ProgressSink;
 import com.rlcmj.worldbackup.progress.ProgressStage;
 import com.rlcmj.worldbackup.progress.ProgressStep;
 import com.rlcmj.worldbackup.progress.ProgressUnit;
+import org.apache.logging.log4j.LogManager;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.DirectoryStream;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -26,6 +34,8 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.locks.Lock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.UUID;
@@ -39,6 +49,8 @@ public final class SafetyCopyStore {
     private final DosAttributeReader dosAttributes;
     private final BeforeCommit beforeCommit;
     private final IdSource ids;
+    private final BackupRestorer.MoveOperations moves;
+    private final BackupRestorer.Clock clock;
 
     interface DosAttributeReader {
         Object read(Path path) throws IOException;
@@ -70,9 +82,18 @@ public final class SafetyCopyStore {
 
     SafetyCopyStore(DosAttributeReader dosAttributes, BeforeCommit beforeCommit,
                     IdSource ids) {
-        this.dosAttributes = dosAttributes;
-        this.beforeCommit = beforeCommit;
-        this.ids = ids;
+        this(dosAttributes, beforeCommit, ids,
+            (src, dst, opts) -> Files.move(src, dst, opts), System::currentTimeMillis);
+    }
+
+    SafetyCopyStore(DosAttributeReader dosAttributes, BeforeCommit beforeCommit,
+                    IdSource ids, BackupRestorer.MoveOperations moves,
+                    BackupRestorer.Clock clock) {
+        this.dosAttributes = Objects.requireNonNull(dosAttributes, "dosAttributes");
+        this.beforeCommit = Objects.requireNonNull(beforeCommit, "beforeCommit");
+        this.ids = Objects.requireNonNull(ids, "ids");
+        this.moves = Objects.requireNonNull(moves, "moves");
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     public List<Path> list(Path gameDir, String worldId) throws BackupException {
@@ -145,6 +166,224 @@ public final class SafetyCopyStore {
         catch (java.io.InterruptedIOException failure) {
             throw new BackupException("worldbackup.error.cancelled", failure);
         }
+    }
+
+    /**
+     * Transactionally restores a pre-restore safety copy back into {@code savesDir/<worldId>}
+     * without mutating the source safety copy: stages and verifies a fresh copy under
+     * {@code worldbackup-tmp}, then uses {@link OverwriteRestoreTransaction} to protect the
+     * current world into a new safety copy before atomically swapping the restored copy in.
+     */
+    public Path restore(Path gameDir, Path savesDir, String worldId, Path repository,
+                        String copyName, ProgressSink progress) throws BackupException {
+        Objects.requireNonNull(gameDir, "gameDir");
+        Objects.requireNonNull(savesDir, "savesDir");
+        ProgressSink sink = ProgressSink.safe(progress);
+        String safeWorld = safeBasename(worldId);
+        String safeName = safeBasename(copyName);
+        if (!isSafetyName(safeWorld, safeName)) {
+            throw unsafe(null);
+        }
+
+        Path lockTarget = repository != null ? repository : savesDir.resolve(safeWorld);
+        Lock repoLock = RepositoryLocks.writeLock(lockTarget);
+        repoLock.lock();
+        RestoreMetrics metrics = RestoreMetrics.start(RestoreMetrics.DEFAULT);
+        Path temporary = null;
+        BasicFileAttributes tempIdentity = null;
+        boolean preserveTemporary = false;
+        BackupException primaryFailure = null;
+        boolean succeeded = false;
+        try {
+            ProgressStep validation = sink.begin(ProgressStage.RESTORE_VALIDATE, ProgressUnit.NONE, -1);
+            Path game = RestoredTreeVerifier.requireDirectory(gameDir);
+            Path saves = RestoredTreeVerifier.requireDirectory(savesDir);
+            if (!saves.startsWith(game)) {
+                throw RestoredTreeVerifier.pathEscape(savesDir);
+            }
+            Path world = saves.resolve(safeWorld).normalize();
+            RestoredTreeVerifier.requireDirectChild(saves, world, safeWorld);
+            RestoredTreeVerifier.validateWorldTarget(world);
+
+            Path safetyRoot = root(game);
+            requireSafetyRoot(game, safetyRoot);
+            DirectoryAnchor rootAnchor = captureDirectory(safetyRoot);
+            Path source = safetyRoot.resolve(safeName).toAbsolutePath().normalize();
+            if (!source.getParent().equals(safetyRoot)
+                    || !Files.exists(source, LinkOption.NOFOLLOW_LINKS)) {
+                throw unsafe(null);
+            }
+            requireDirectSafeDirectory(safetyRoot, source);
+            DirectoryAnchor sourceAnchor = captureDirectory(source);
+            validateTree(safetyRoot, source, rootAnchor.realPath, sourceAnchor.realPath);
+
+            SnapshotManifest manifest;
+            try {
+                manifest = new SnapshotScanner().scan(source, null, null,
+                    new BackupCancellation(), ProgressSink.NONE);
+            } catch (java.io.InterruptedIOException interrupted) {
+                throw new BackupException("worldbackup.error.cancelled", interrupted);
+            }
+            validateSafetyLevelData(source, sourceAnchor, manifest);
+            requireSameDirectory(safetyRoot, rootAnchor);
+            requireSameDirectory(source, sourceAnchor);
+            validation.complete();
+
+            Path temporaryRoot = RestoredTreeVerifier.createSafeDirectory(game, "worldbackup-tmp");
+            DiskSpaceCheck.require("restore", temporaryRoot,
+                RestoreChainPlanner.restorePayloadBytes(manifest));
+            temporary = createStagingDirectory(temporaryRoot, safeWorld);
+            tempIdentity = Files.readAttributes(temporary,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+
+            copySafetyTreeToStaging(source, sourceAnchor, temporary, tempIdentity, manifest, sink);
+            RestoredTreeVerifier.verifyMeasuredTree(temporary, manifest, sink,
+                ProgressStage.RESTORE_VERIFY_TEMP, metrics);
+
+            OverwriteRestoreTransaction transaction = new OverwriteRestoreTransaction(moves, clock);
+            Path restored = transaction.swap(game, world, temporary, safeWorld, manifest, sink, metrics);
+            temporary = null;
+            succeeded = true;
+            return restored;
+        } catch (BackupException failure) {
+            preserveTemporary = "worldbackup.error.restore_rollback".equals(
+                failure.getTranslationKey());
+            primaryFailure = failure;
+            throw failure;
+        } catch (IOException | RuntimeException failure) {
+            BackupException wrapped = new BackupException("worldbackup.error.restore_swap", failure);
+            primaryFailure = wrapped;
+            throw wrapped;
+        } finally {
+            metrics.finish(succeeded);
+            if (temporary != null && preserveTemporary) {
+                if (Files.exists(temporary, LinkOption.NOFOLLOW_LINKS)) {
+                    LogManager.getLogger("World Backup").warn(
+                        "Safety copy restore rollback failed; verified staged copy retained at {}",
+                        temporary);
+                }
+            } else if (temporary != null) {
+                try (RestoreMetrics.Attempt cleanup = metrics.begin(RestoreMetrics.Phase.CLEANUP)) {
+                    if (Files.exists(temporary, LinkOption.NOFOLLOW_LINKS)) {
+                        if (tempIdentity == null) throw RestoredTreeVerifier.pathEscape(temporary);
+                        RestoredTreeVerifier.requireSameDirectory(temporary, tempIdentity);
+                        RestoredTreeVerifier.deleteTree(temporary);
+                    }
+                    cleanup.succeed();
+                } catch (BackupException | IOException | RuntimeException cleanupFailure) {
+                    if (primaryFailure != null) {
+                        primaryFailure.addSuppressed(cleanupFailure);
+                    }
+                    LogManager.getLogger("World Backup").warn(
+                        "Failed cleaning up safety restore staging directory {}", temporary, cleanupFailure);
+                }
+            }
+            repoLock.unlock();
+        }
+    }
+
+    private void validateSafetyLevelData(Path source, DirectoryAnchor sourceAnchor,
+                                         SnapshotManifest manifest) throws BackupException {
+        FileFingerprint levelFp = manifest.get(NewWorldLevelData.FILE);
+        if (levelFp == null || levelFp.getSize() <= 0L
+                || levelFp.getSize() > NewWorldLevelData.maxNbtBytes()) {
+            throw new BackupException("worldbackup.error.safety_level_data");
+        }
+        Path levelFile = source.resolve(NewWorldLevelData.FILE).normalize();
+        if (!levelFile.getParent().equals(source)) {
+            throw unsafe(null);
+        }
+        try {
+            BasicFileAttributes attr = Files.readAttributes(levelFile,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
+                    || isWindowsReparsePoint(levelFile)
+                    || !levelFile.toRealPath().startsWith(sourceAnchor.realPath)) {
+                throw unsafe(null);
+            }
+            try (InputStream in = Files.newInputStream(levelFile,
+                    StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+                net.minecraft.nbt.NBTTagCompound root = NewWorldLevelData.readBoundedGzipNbt(
+                    in, NewWorldLevelData.maxNbtBytes());
+                if (root == null || !root.hasKey("Data", net.minecraftforge.common.util.Constants.NBT.TAG_COMPOUND)) {
+                    throw new BackupException("worldbackup.error.safety_level_data");
+                }
+            }
+        } catch (BackupException failure) {
+            throw failure;
+        } catch (IOException | RuntimeException failure) {
+            throw new BackupException("worldbackup.error.safety_level_data", failure);
+        }
+    }
+
+    private Path createStagingDirectory(Path temporaryRoot, String safeWorld)
+            throws BackupException, IOException {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            String suffix = safeBasename(ids.next());
+            Path candidate = temporaryRoot.resolve(safeWorld + "-safety-" + suffix).normalize();
+            RestoredTreeVerifier.requireDirectChild(temporaryRoot, candidate, suffix);
+            try {
+                Files.createDirectory(candidate);
+                try {
+                    RestoredTreeVerifier.requireSameDirectory(temporaryRoot);
+                    RestoredTreeVerifier.requireSameDirectory(candidate);
+                    return candidate;
+                } catch (BackupException unsafeDir) {
+                    RestoredTreeVerifier.deleteTree(candidate);
+                    throw unsafeDir;
+                }
+            } catch (FileAlreadyExistsException collision) {
+                // Retry on collision.
+            }
+        }
+        throw new BackupException("worldbackup.error.restore_swap");
+    }
+
+    private void copySafetyTreeToStaging(Path source, DirectoryAnchor sourceAnchor,
+                                         Path temporary, BasicFileAttributes tempIdentity,
+                                         SnapshotManifest manifest, ProgressSink progress)
+            throws BackupException, IOException {
+        ProgressStep rebuilt = progress.begin(ProgressStage.RESTORE_REBUILD, ProgressUnit.FILES,
+            manifest.getFiles().size());
+        byte[] buffer = new byte[65536];
+        for (Map.Entry<String, FileFingerprint> entry : manifest.getFiles().entrySet()) {
+            String relative = entry.getKey();
+            if (RestoreChainPlanner.SESSION_LOCK.equals(relative)) {
+                rebuilt.advance(1);
+                continue;
+            }
+            requireSameDirectory(source, sourceAnchor);
+            RestoredTreeVerifier.requireSameDirectory(temporary, tempIdentity);
+            Path srcFile = source.resolve(relative).normalize();
+            Path dstFile = temporary.resolve(relative).normalize();
+            if (!srcFile.startsWith(source) || !dstFile.startsWith(temporary)) {
+                throw unsafe(null);
+            }
+            BasicFileAttributes srcAttr = Files.readAttributes(srcFile,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!srcAttr.isRegularFile() || srcAttr.isOther() || srcAttr.isSymbolicLink()
+                    || isWindowsReparsePoint(srcFile)
+                    || !srcFile.toRealPath().startsWith(sourceAnchor.realPath)) {
+                throw unsafe(null);
+            }
+            Path dstParent = dstFile.getParent();
+            if (dstParent != null && !Files.exists(dstParent, LinkOption.NOFOLLOW_LINKS)) {
+                Files.createDirectories(dstParent);
+            }
+            try (InputStream in = Files.newInputStream(srcFile,
+                    StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+                 OutputStream out = Files.newOutputStream(dstFile,
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                int n;
+                while ((n = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, n);
+                }
+            }
+            rebuilt.advance(1);
+        }
+        Files.deleteIfExists(temporary.resolve(RestoreChainPlanner.SESSION_LOCK));
+        rebuilt.complete();
+        RestoredTreeVerifier.requireSameDirectory(temporary, tempIdentity);
     }
 
     public void delete(Path gameDir, String worldId, String copyName) throws BackupException {

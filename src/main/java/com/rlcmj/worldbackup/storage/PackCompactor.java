@@ -294,7 +294,8 @@ final class PackCompactor {
         try {
             BasicFileAttributes attr = Files.readAttributes(path,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attr.isRegularFile() || attr.isOther() || Files.isSymbolicLink(path)) {
+            if (!attr.isRegularFile() || attr.isOther() || Files.isSymbolicLink(path)
+                    || RestoredTreeVerifier.isWindowsReparsePoint(path)) {
                 return false;
             }
             return Files.deleteIfExists(path);
