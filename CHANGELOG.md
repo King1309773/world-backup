@@ -2,12 +2,12 @@
 
 ## 1.19.0（2026-12-29）
 
-- **全模块 DOS 重解析点 Fail-Closed 统一加固**：`RestoredTreeVerifier`、`SafetyCopyStore`、`BackupManagerService` 与 `WorldSnapshotController` 的 Windows `dos:attributes` 检查统一收紧为 fail-closed——当文件系统支持 DOS 属性视图却返回 `null` 或非 `Number` 值时默认视作高危重解析点拒绝访问（仍仅对不支持 DOS 视图的 `UnsupportedOperationException` 放行）。
+- **全生产模块 DOS 重解析点 Fail-Closed 统一加固**：`RestoredTreeVerifier`、`SafetyCopyStore`、`BackupManagerService`、`WorldSnapshotController` 与 `BackupManagerListLoader` 的 Windows `dos:attributes` 检查统一收紧为 fail-closed——当文件系统支持 DOS 属性视图却返回 `null` 或非 `Number` 值时默认视作高危重解析点拒绝访问（仍仅对不支持 DOS 视图的 `UnsupportedOperationException` 放行）。
 - **新世界恢复与原子写入安全/吞吐加固（`NewWorldLevelData` + `NewWorldPublisher` + `ArchiveStore` + `AtomicFiles` + `BackupManagerService`）**：
-  - `NewWorldLevelData.rename` 移除会跟随符号链接的 `Files.size(level)`，改为基于 `NOFOLLOW_LINKS` + `isRegularFile` + `!isOther` + Windows `0x400` 重解析点 + `toRealPath().getParent()` 严格校验目录、源 `level.dat` 与临时文件，将 GZIP/NBT 读取缓冲区提升至 `64 KiB`，并在替换时优先使用 `ATOMIC_MOVE`；
+  - `NewWorldLevelData.rename` 移除会跟随符号链接的 `Files.size(level)`，改为基于 `NOFOLLOW_LINKS` + `isRegularFile` + `!isOther` + Windows `0x400` 重解析点 + 精确 `toRealPath()` 相等性与读取/写入前后文件身份状态校验（附压缩输入受限流与 `TRUNCATE_EXISTING`），将 GZIP/NBT 读取缓冲区提升至 `64 KiB`，并在替换时优先使用 `ATOMIC_MOVE`；
   - `NewWorldPublisher` 将新世界重名探测与暂存根检查改为捕获 `NoSuchFileException` 的 fail-closed 模式，防止 `AccessDeniedException` 等 I/O 异常被误判为路径可用；
-  - `ArchiveStore.SourceState`、`AtomicFiles`、`SafetyCopyStore.copySafetyTreeToStaging` 与 `BackupManagerService` 补齐 `isOther()`、Windows `0x400` 重解析点与直接父目录 `toRealPath()` 校验，并为 `AtomicFiles.write` 增加 `64 KiB` 缓冲输出；
-  - `RestoreConfirmationFormatter` 与 `GuiRestoreConfirm` 对世界文件夹名与重名冲突名执行 `BackupErrorFormatter.sanitizeDisplayText` 净化，防止含 `§` 颜色码或控制字符的存档目录名干扰确认弹窗。
+  - `ArchiveStore.SourceState`（同时消除叶路径重复属性查询）、`AtomicFiles`（含自愈备份读取后复检与 `64 KiB` 缓冲输出）、`SafetyCopyStore.copySafetyTreeToStaging`（逐级安全建目录与源读取后复检）与 `BackupManagerService`（删除前精确规范路径校验、`NoSuchFileException` 异常分流及盘容统计跳过重解析点）补齐 `isOther()` 与 Windows `0x400` 重解析点防护；
+  - `RestoreConfirmationFormatter` 与 `GuiRestoreConfirm` 对覆盖恢复、恢复为新世界及重名冲突提示中的所有世界名执行 `BackupErrorFormatter.sanitizeDisplayText` 净化，防止含 `§` 颜色码或控制字符的存档目录名干扰确认弹窗。
 - **文档同步**：补全 `CHANGELOG.md`（`1.13.0`～`1.19.0`）与 `README.md` 的命令、导出、安全副本及维护取消功能说明。
 
 ## 1.18.0（2026-12-29）

@@ -20,6 +20,7 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
@@ -497,21 +498,13 @@ public final class SafetyCopyStore {
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!srcAttr.isRegularFile() || srcAttr.isOther() || srcAttr.isSymbolicLink()
                     || isWindowsReparsePoint(srcFile)
+                    || !srcFile.toRealPath().equals(srcFile)
                     || !srcFile.toRealPath().startsWith(sourceAnchor.realPath)) {
                 throw unsafe(null);
             }
             Path dstParent = dstFile.getParent();
             if (dstParent != null && !dstParent.equals(temporary)) {
-                if (!Files.exists(dstParent, LinkOption.NOFOLLOW_LINKS)) {
-                    Files.createDirectories(dstParent);
-                }
-                BasicFileAttributes dstParentAttr = Files.readAttributes(dstParent,
-                    BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                if (!dstParentAttr.isDirectory() || dstParentAttr.isOther()
-                        || dstParentAttr.isSymbolicLink() || isWindowsReparsePoint(dstParent)
-                        || !dstParent.toRealPath().startsWith(temporary)) {
-                    throw unsafe(null);
-                }
+                ensureSafeStagingParent(temporary, dstParent);
             }
             try (InputStream in = Files.newInputStream(srcFile,
                     StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
@@ -523,11 +516,55 @@ public final class SafetyCopyStore {
                     out.write(buffer, 0, n);
                 }
             }
+            BasicFileAttributes srcAfter = Files.readAttributes(srcFile,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!srcAfter.isRegularFile() || srcAfter.isOther() || srcAfter.isSymbolicLink()
+                    || isWindowsReparsePoint(srcFile)
+                    || srcAfter.size() != srcAttr.size()
+                    || !srcAfter.lastModifiedTime().equals(srcAttr.lastModifiedTime())
+                    || (srcAttr.fileKey() != null && srcAfter.fileKey() != null
+                        && !srcAttr.fileKey().equals(srcAfter.fileKey()))) {
+                throw new IOException("Safety copy source changed while staging: " + relative);
+            }
             rebuilt.advance(1);
         }
         Files.deleteIfExists(temporary.resolve(RestoreChainPlanner.SESSION_LOCK));
         rebuilt.complete();
         RestoredTreeVerifier.requireSameDirectory(temporary, tempIdentity);
+    }
+
+    void ensureSafeStagingParent(Path temporaryRoot, Path dstParent)
+            throws BackupException, IOException {
+        Path normalizedRoot = temporaryRoot.toAbsolutePath().normalize();
+        Path normalizedParent = dstParent.toAbsolutePath().normalize();
+        if (!normalizedParent.startsWith(normalizedRoot)) {
+            throw unsafe(null);
+        }
+        Path current = normalizedRoot;
+        Path relative = normalizedRoot.relativize(normalizedParent);
+        for (Path segment : relative) {
+            current = current.resolve(segment).normalize();
+            if (!current.getParent().equals(current.getParent().toAbsolutePath().normalize())
+                    || !current.startsWith(normalizedRoot)) {
+                throw unsafe(null);
+            }
+            BasicFileAttributes attr;
+            try {
+                attr = Files.readAttributes(current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            } catch (NoSuchFileException missing) {
+                try {
+                    Files.createDirectory(current);
+                } catch (FileAlreadyExistsException raced) {
+                    // Validated immediately below without following links or reparse points.
+                }
+                attr = Files.readAttributes(current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            }
+            if (!attr.isDirectory() || attr.isOther() || attr.isSymbolicLink()
+                    || isWindowsReparsePoint(current)
+                    || !current.toRealPath().equals(current)) {
+                throw unsafe(null);
+            }
+        }
     }
 
     public void delete(Path gameDir, String worldId, String copyName) throws BackupException {

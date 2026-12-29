@@ -15,5 +15,16 @@ public class RestoreConfirmationFormatterTest {
         assertFalse("Must strip Minecraft formatting codes", formatted.contains("\u00A7"));
         assertFalse("Must strip newlines", formatted.contains("\n"));
         assertEquals("gui.worldbackup.confirm_restore.message|2026-12-29 12:00|EvilWorld", formatted);
+
+        String newWorld = RestoreConfirmationFormatter.formatNewWorld(
+            "2026-12-29 12:00",
+            "\u00A74Bad\r\nName\u0007",
+            (key, args) -> key + "|" + args[0] + "|" + args[1]);
+        assertEquals("gui.worldbackup.confirm_new_world.message|2026-12-29 12:00|BadName", newWorld);
+
+        String conflict = RestoreConfirmationFormatter.formatConflict(
+            "\u00A7eDup\tWorld",
+            (key, args) -> key + "|" + args[0]);
+        assertEquals("worldbackup.error.new_world_exists|DupWorld", conflict);
     }
 }

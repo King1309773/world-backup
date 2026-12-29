@@ -181,8 +181,10 @@ final class BackupManagerListLoader {
             throws IOException {
         try {
             Object flags = dosAttributes.read(path);
-            return flags instanceof Number
-                && (((Number) flags).intValue() & 0x400) != 0;
+            if (!(flags instanceof Number)) {
+                return true;
+            }
+            return (((Number) flags).intValue() & 0x400) != 0;
         } catch (UnsupportedOperationException unsupported) {
             return false;
         }

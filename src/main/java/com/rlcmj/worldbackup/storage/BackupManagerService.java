@@ -13,6 +13,7 @@ import java.io.InterruptedIOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
@@ -29,14 +30,21 @@ public final class BackupManagerService {
         "[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9a-f]{8}-(full|delta|latest)\\.zip");
     private final CatalogStore catalogs;
     private final RetentionPlanner retention;
+    private final RestoredTreeVerifier.DosAttributeReader dosReader;
 
     public BackupManagerService() {
-        this(new CatalogStore(), new RetentionPlanner());
+        this(new CatalogStore(), new RetentionPlanner(), RestoredTreeVerifier.DEFAULT_DOS_READER);
     }
 
     BackupManagerService(CatalogStore catalogs, RetentionPlanner retention) {
+        this(catalogs, retention, RestoredTreeVerifier.DEFAULT_DOS_READER);
+    }
+
+    BackupManagerService(CatalogStore catalogs, RetentionPlanner retention,
+                         RestoredTreeVerifier.DosAttributeReader dosReader) {
         this.catalogs = catalogs;
         this.retention = retention;
+        this.dosReader = dosReader;
     }
 
     public BackupCatalog load(Path repository, String expectedWorldId)
@@ -153,12 +161,16 @@ public final class BackupManagerService {
                 }
                 Path archive = container.resolve(safeName).toAbsolutePath().normalize();
                 if (!archive.getParent().equals(container)) throw new IOException("archive escaped");
-                if (!Files.exists(archive, LinkOption.NOFOLLOW_LINKS)) continue;
-                BasicFileAttributes attributes = Files.readAttributes(archive,
-                    BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                BasicFileAttributes attributes;
+                try {
+                    attributes = Files.readAttributes(archive,
+                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                } catch (NoSuchFileException missing) {
+                    continue;
+                }
                 if (!attributes.isRegularFile() || attributes.isOther()
                         || Files.isSymbolicLink(archive) || isWindowsReparsePoint(archive)
-                        || !archive.toRealPath().getParent().equals(container)) {
+                        || !archive.toRealPath().equals(archive)) {
                     throw new IOException("archive is not a direct regular file");
                 }
                 Files.delete(archive);
@@ -184,7 +196,7 @@ public final class BackupManagerService {
         }
     }
 
-    private static Path requireRepository(Path repository) throws BackupException {
+    private Path requireRepository(Path repository) throws BackupException {
         try {
             Path repo = repository.toAbsolutePath().normalize();
             BasicFileAttributes attributes = Files.readAttributes(repo,
@@ -410,7 +422,7 @@ public final class BackupManagerService {
             report.abortedForSafety, report.blockingArchiveName, cleanedItems);
     }
 
-    private static int deleteUnreferencedManagedTopLevelFiles(Path repo, Set<String> retainedZips) {
+    private int deleteUnreferencedManagedTopLevelFiles(Path repo, Set<String> retainedZips) {
         int removed = 0;
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(repo)) {
             for (Path entry : stream) {
@@ -422,12 +434,14 @@ public final class BackupManagerService {
                     if (!orphanManagedZip && !staleTemp) {
                         continue;
                     }
-                    BasicFileAttributes attr = Files.readAttributes(entry,
+                    Path normalizedEntry = entry.toAbsolutePath().normalize();
+                    BasicFileAttributes attr = Files.readAttributes(normalizedEntry,
                         BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                    if (attr.isRegularFile() && !attr.isOther() && !Files.isSymbolicLink(entry)
-                            && !isWindowsReparsePoint(entry)
-                            && entry.toRealPath().getParent().equals(repo)) {
-                        if (Files.deleteIfExists(entry)) {
+                    if (attr.isRegularFile() && !attr.isOther() && !Files.isSymbolicLink(normalizedEntry)
+                            && !isWindowsReparsePoint(normalizedEntry)
+                            && normalizedEntry.getParent().equals(repo)
+                            && normalizedEntry.toRealPath().equals(normalizedEntry)) {
+                        if (Files.deleteIfExists(normalizedEntry)) {
                             removed++;
                         }
                     }
@@ -441,9 +455,9 @@ public final class BackupManagerService {
         return removed;
     }
 
-    private static DiskInventory scanBoundedDiskInventory(Path repo, Set<String> retainedZips,
-                                                          Set<String> retainedRecipes,
-                                                          BackupCancellation cancellation)
+    private DiskInventory scanBoundedDiskInventory(Path repo, Set<String> retainedZips,
+                                                   Set<String> retainedRecipes,
+                                                   BackupCancellation cancellation)
             throws BackupException {
         long total = 0L;
         long garbage = 0L;
@@ -512,7 +526,7 @@ public final class BackupManagerService {
         return new DiskInventory(total, garbage, hasPacksDir);
     }
 
-    private static boolean isSafeChildDirectory(Path parent, Path child) throws IOException {
+    private boolean isSafeChildDirectory(Path parent, Path child) throws IOException {
         if (Files.isSymbolicLink(child) || isWindowsReparsePoint(child)) {
             return false;
         }
@@ -520,7 +534,7 @@ public final class BackupManagerService {
         return normalized.getParent().equals(parent) && normalized.equals(child.toRealPath());
     }
 
-    private static void validateRealDirectory(Path path) throws IOException {
+    private void validateRealDirectory(Path path) throws IOException {
         BasicFileAttributes attr = Files.readAttributes(path,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!attr.isDirectory() || attr.isOther() || Files.isSymbolicLink(path)
@@ -530,16 +544,8 @@ public final class BackupManagerService {
         }
     }
 
-    private static boolean isWindowsReparsePoint(Path path) throws IOException {
-        try {
-            Object flags = Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
-            if (!(flags instanceof Number)) {
-                return true;
-            }
-            return (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
-        } catch (UnsupportedOperationException unsupported) {
-            return false;
-        }
+    private boolean isWindowsReparsePoint(Path path) throws IOException {
+        return RestoredTreeVerifier.isWindowsReparsePoint(path, dosReader);
     }
 
     private static long sumLogicalVisibleBytes(BackupCatalog catalog) {
