@@ -148,18 +148,31 @@ final class BackupManagerListLoader {
             BasicFileAttributes repo;
             try { repo = Files.readAttributes(repository, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
             catch (NoSuchFileException absent) { return false; }
-            if (!repo.isDirectory() || repo.isOther() || repo.isSymbolicLink()) {
+            if (!repo.isDirectory() || repo.isOther() || repo.isSymbolicLink()
+                    || isWindowsReparsePoint(repository)) {
                 throw new IOException("unsafe repository");
             }
+            Path indexPath = repository.resolve("index.json");
             BasicFileAttributes index;
-            try { index = Files.readAttributes(repository.resolve("index.json"), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
+            try { index = Files.readAttributes(indexPath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS); }
             catch (NoSuchFileException absent) { return false; }
-            if (!index.isRegularFile() || index.isOther() || index.isSymbolicLink()) {
+            if (!index.isRegularFile() || index.isOther() || index.isSymbolicLink()
+                    || isWindowsReparsePoint(indexPath)) {
                 throw new IOException("unsafe catalog");
             }
             return true;
         } catch (IOException | RuntimeException failure) {
             throw new BackupException("worldbackup.error.path_escape", failure);
+        }
+    }
+
+    private static boolean isWindowsReparsePoint(Path path) throws IOException {
+        try {
+            Object flags = Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
+            return flags instanceof Number
+                && (((Number) flags).intValue() & 0x400) != 0;
+        } catch (UnsupportedOperationException unsupported) {
+            return false;
         }
     }
 
