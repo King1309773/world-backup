@@ -45,7 +45,7 @@ import java.util.concurrent.locks.Lock;
 
 /**
  * Zero-keybind client-side command:
- * {@code /worldbackup now | milestone [label...] | status | list | compact [cancel] | export [cancel|<id>] | verify [cancel]}
+ * {@code /worldbackup now | milestone [label...] | status | list [1-20] | compact [cancel] | export [cancel|#N|<id>] | verify [cancel]}
  * (alias {@code /wb}).
  */
 @SideOnly(Side.CLIENT)
@@ -180,19 +180,18 @@ public final class WorldBackupCommand extends CommandBase {
             }
             actions.triggerMilestoneBackup(label);
         } else if ("list".equals(sub)) {
+            if (args.length > 2) {
+                actions.sendMessage("worldbackup.command.usage");
+                return;
+            }
             int limit = DEFAULT_LIST_LIMIT;
-            if (args.length >= 2 && args[1] != null && !args[1].trim().isEmpty()) {
-                try {
-                    int parsed = Integer.parseInt(args[1].trim());
-                    if (parsed < 1 || parsed > MAX_LIST_LIMIT) {
-                        actions.sendMessage("worldbackup.command.usage");
-                        return;
-                    }
-                    limit = parsed;
-                } catch (NumberFormatException invalid) {
+            if (args.length == 2 && args[1] != null && !args[1].trim().isEmpty()) {
+                int parsed = parseStrictPositiveAsciiInt(args[1].trim());
+                if (parsed < 1 || parsed > MAX_LIST_LIMIT) {
                     actions.sendMessage("worldbackup.command.usage");
                     return;
                 }
+                limit = parsed;
             }
             actions.showList(limit);
         } else if ("compact".equals(sub)) {
@@ -203,11 +202,15 @@ public final class WorldBackupCommand extends CommandBase {
                 actions.triggerCompact();
             }
         } else if ("export".equals(sub)) {
-            if (args.length >= 2 && args[1] != null
+            if (args.length > 2) {
+                actions.sendMessage("worldbackup.command.usage");
+                return;
+            }
+            if (args.length == 2 && args[1] != null
                     && "cancel".equalsIgnoreCase(args[1].trim())) {
                 actions.cancelExport();
             } else {
-                String requestedId = (args.length >= 2 && args[1] != null && !args[1].trim().isEmpty())
+                String requestedId = (args.length == 2 && args[1] != null && !args[1].trim().isEmpty())
                     ? args[1].trim() : null;
                 actions.triggerExport(requestedId);
             }
@@ -262,14 +265,10 @@ public final class WorldBackupCommand extends CommandBase {
         }
         String trimmed = selector.trim();
         if (trimmed.startsWith("#")) {
-            try {
-                int idx = Integer.parseInt(trimmed.substring(1));
-                if (idx >= 1 && idx <= visible.size()) {
-                    return new VersionResolution(VersionResolution.Status.FOUND,
-                        visible.get(idx - 1).getId());
-                }
-            } catch (NumberFormatException ignored) {
-                // Fall through to NOT_FOUND.
+            int idx = parseStrictPositiveAsciiInt(trimmed.substring(1));
+            if (idx >= 1 && idx <= visible.size()) {
+                return new VersionResolution(VersionResolution.Status.FOUND,
+                    visible.get(idx - 1).getId());
             }
             return new VersionResolution(VersionResolution.Status.NOT_FOUND, null);
         }
@@ -295,6 +294,25 @@ public final class WorldBackupCommand extends CommandBase {
         return matched != null
             ? new VersionResolution(VersionResolution.Status.FOUND, matched.getId())
             : new VersionResolution(VersionResolution.Status.NOT_FOUND, null);
+    }
+
+    static int parseStrictPositiveAsciiInt(String text) {
+        if (text == null || text.isEmpty() || text.length() > 9) {
+            return -1;
+        }
+        char first = text.charAt(0);
+        if (first < '1' || first > '9') {
+            return -1;
+        }
+        int value = first - '0';
+        for (int i = 1; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+            value = value * 10 + (c - '0');
+        }
+        return value;
     }
 
     static String selectLatestVisibleVersionId(List<BackupVersion> allVersions) {

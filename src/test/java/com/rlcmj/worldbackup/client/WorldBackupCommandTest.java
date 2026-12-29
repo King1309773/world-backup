@@ -58,15 +58,23 @@ public class WorldBackupCommandTest {
         assertEquals(Arrays.asList("status", "list:5", "list:10", "compact", "compact:cancel",
             "export:latest", "export:#2", "export:20261229-120000-000-abcdef01", "export:cancel"), actions.calls);
 
-        // Invalid /worldbackup list counts print usage
+        // Invalid /worldbackup list counts & trailing extra args print usage
         actions.calls.clear();
         actions.messages.clear();
         WorldBackupCommand.executeArgs(new String[] { "list", "0" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "list", "+5" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "list", "05" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "list", "\uFF11" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "list", "21" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "list", "abc" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "list", "5", "extra" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "export", "#2", "extra" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "export", "cancel", "extra" }, actions);
         assertTrue(actions.calls.isEmpty());
-        assertEquals(Arrays.asList("worldbackup.command.usage", "worldbackup.command.usage",
-            "worldbackup.command.usage"), actions.messages);
+        assertEquals(9, actions.messages.size());
+        for (String msg : actions.messages) {
+            assertEquals("worldbackup.command.usage", msg);
+        }
 
         // /worldbackup verify & /worldbackup verify cancel
         actions.calls.clear();
@@ -183,6 +191,14 @@ public class WorldBackupCommandTest {
             WorldBackupCommand.resolveExportTarget(tied, "#2").versionId);
         assertEquals(WorldBackupCommand.VersionResolution.Status.NOT_FOUND,
             WorldBackupCommand.resolveExportTarget(tied, "#0").status);
+        assertEquals(WorldBackupCommand.VersionResolution.Status.NOT_FOUND,
+            WorldBackupCommand.resolveExportTarget(tied, "#+1").status);
+        assertEquals(WorldBackupCommand.VersionResolution.Status.NOT_FOUND,
+            WorldBackupCommand.resolveExportTarget(tied, "#01").status);
+        assertEquals(WorldBackupCommand.VersionResolution.Status.NOT_FOUND,
+            WorldBackupCommand.resolveExportTarget(tied, "#-1").status);
+        assertEquals(WorldBackupCommand.VersionResolution.Status.NOT_FOUND,
+            WorldBackupCommand.resolveExportTarget(tied, "#\uFF11").status);
         assertEquals(WorldBackupCommand.VersionResolution.Status.NOT_FOUND,
             WorldBackupCommand.resolveExportTarget(tied, "#3").status);
         assertEquals("20261229-120000-000-ccdd3344",

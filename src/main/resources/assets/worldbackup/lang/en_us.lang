@@ -358,6 +358,7 @@ gui.worldbackup.confirm_safety_restore.title=Restore Safety Copy
 gui.worldbackup.confirm_safety_restore.message=Restore safety copy %s back into saves/? Your current world will first be moved to a new safety copy; the source safety copy remains intact.
 gui.worldbackup.status.safety_restored=Safety copy restored. If a current world existed, it was saved as a new safety copy.
 worldbackup.error.safety_level_data=The selected safety copy does not contain a valid level.dat file.
+worldbackup.error.safety_empty=The selected safety copy has no exportable files.
 gui.worldbackup.safety_hint_size=Original world preserved before a restore · %s
 worldbackup.command.list.empty=No backups found for this world.
 worldbackup.command.list.header=Showing latest %s of %s restore point(s):

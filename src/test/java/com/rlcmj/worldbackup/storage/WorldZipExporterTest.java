@@ -614,5 +614,31 @@ public class WorldZipExporterTest {
         } catch (BackupException expected) {
             assertEquals("worldbackup.error.cancelled", expected.getTranslationKey());
         }
+
+        // Empty or session.lock-only safety copy fails cleanly with worldbackup.error.safety_empty
+        String emptyCopyName = "MyWorld-20261229-120100-000";
+        Path emptyCopy = Files.createDirectories(safetyRoot.resolve(emptyCopyName));
+        Files.write(emptyCopy.resolve("session.lock"), "lock".getBytes(StandardCharsets.UTF_8));
+        try {
+            exporter.exportSafetyCopyZip(gameDir, "MyWorld", emptyCopyName,
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected worldbackup.error.safety_empty for session.lock-only copy");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.safety_empty", expected.getTranslationKey());
+        }
+
+        // DiskSpaceCheck enforces ZIP framing reserve above raw expectedBytes
+        WorldZipExporter tightExporter = new WorldZipExporter(
+            new ArchiveStore(), new CatalogStore(),
+            WorldZipExporter.DEFAULT_IN_MEMORY_MCA_THRESHOLD_BYTES,
+            path -> levelBytes.length + regionBytes.length + 100L, // below 64 KiB framing reserve
+            Files::move);
+        try {
+            tightExporter.exportSafetyCopyZip(gameDir, "MyWorld", copyName,
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected worldbackup.error.disk_space_archive when usable space lacks framing reserve");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.disk_space_archive", expected.getTranslationKey());
+        }
     }
 }

@@ -88,12 +88,15 @@ final class ArchiveExtractor {
     }
 
     static BasicFileAttributes readTargetIdentity(Path root) throws IOException, BackupException {
-        // The resolved path checks ancestors. Read the identity last and reject reparse points
-        // so a replacement of the root between these operations cannot authenticate a link.
+        // Reject symlinks/reparse points BEFORE resolving toRealPath(), then re-read identity
+        // after toRealPath() and verify identity matches so a concurrent replacement cannot pass.
+        BasicFileAttributes before = readPlainTargetDirectory(root);
         if (!root.toRealPath().equals(root)) {
             throw new BackupException("worldbackup.error.path_escape", "target");
         }
-        return readPlainTargetDirectory(root);
+        BasicFileAttributes after = readPlainTargetDirectory(root);
+        requireSameTarget(root, before, after);
+        return after;
     }
 
     static void requireTargetIdentity(Path root, BasicFileAttributes expected)

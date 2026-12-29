@@ -525,6 +525,17 @@ public final class SafetyCopyStore {
         String safeName = safeBasename(copyName);
         if (!isSafetyName(safeWorld, safeName)) throw unsafe(null);
         Path root = root(gameDir);
+        Lock safetyLock = RepositoryLocks.writeLock(root);
+        safetyLock.lock();
+        try {
+            deleteLocked(gameDir, safeWorld, safeName, root);
+        } finally {
+            safetyLock.unlock();
+        }
+    }
+
+    private void deleteLocked(Path gameDir, String safeWorld, String safeName, Path root)
+            throws BackupException {
         requireSafetyRoot(gameDir, root);
         DirectoryAnchor rootAnchor = captureDirectory(root);
         Path target = root.resolve(safeName).toAbsolutePath().normalize();

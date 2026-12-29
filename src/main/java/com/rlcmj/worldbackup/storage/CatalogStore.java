@@ -183,8 +183,15 @@ public final class CatalogStore {
 
     public BackupCatalog load(Path repository, BackupCancellation cancellation)
             throws BackupException {
-        Path index = repository.resolve(INDEX_NAME);
+        Path repo = repository.toAbsolutePath().normalize();
+        Path index = repo.resolve(INDEX_NAME);
         try {
+            BasicFileAttributes repoAttr = Files.readAttributes(repo,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!repoAttr.isDirectory() || repoAttr.isSymbolicLink() || repoAttr.isOther()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(repo)) {
+                throw new BackupException("worldbackup.error.path_escape");
+            }
             BasicFileAttributes attributes = Files.readAttributes(index,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()
