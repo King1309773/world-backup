@@ -148,7 +148,7 @@ final class BackupManagerListLoader {
         Object read(Path path) throws IOException;
     }
 
-    private static boolean hasCatalog(Path repository) throws BackupException {
+    static boolean hasCatalog(Path repository) throws BackupException {
         return hasCatalog(repository, path -> Files.getAttribute(path, "dos:attributes",
             LinkOption.NOFOLLOW_LINKS));
     }

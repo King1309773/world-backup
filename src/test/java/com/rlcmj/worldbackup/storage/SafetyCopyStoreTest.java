@@ -291,4 +291,40 @@ public class SafetyCopyStoreTest {
         assertTrue(Files.exists(canary[0]));
         assertTrue(Files.exists(parkedRoot.resolve(copyName).resolve("original.dat")));
     }
+
+    @Test
+    public void parsesUtcSafetyTimestampsAndMeasuresCopySizesSafely() throws Exception {
+        long parsed = SafetyCopyStore.parseTimestampMillis("World1", "World1-20261009-010203-004");
+        assertEquals(java.time.Instant.parse("2026-10-09T01:02:03.004Z").toEpochMilli(), parsed);
+        assertEquals(parsed,
+            SafetyCopyStore.parseTimestampMillis("World1", "World1-20261009-010203-004-2"));
+        assertEquals(-1L, SafetyCopyStore.parseTimestampMillis("World1", "Other-20261009-010203-004"));
+        assertEquals(-1L, SafetyCopyStore.parseTimestampMillis("World1", "World1-20260230-010203-004"));
+        assertEquals(-1L, SafetyCopyStore.parseTimestampMillis("World1", "World1-arbitrary"));
+
+        Path game = temp.newFolder("game-sizes").toPath().toRealPath();
+        Path root = Files.createDirectories(game.resolve("restore-safety"));
+        Path healthy = Files.createDirectory(root.resolve("World1-20261009-010203-004"));
+        Files.write(healthy.resolve("level.dat"), new byte[120]);
+        Files.createDirectory(healthy.resolve("region"));
+        Files.write(healthy.resolve("region/r.0.0.mca"), new byte[4096]);
+
+        Path tainted = Files.createDirectory(root.resolve("World1-20261009-010204-000"));
+        Path taintedFile = Files.write(tainted.resolve("bad.dat"), new byte[50]);
+
+        SafetyCopyStore store = new SafetyCopyStore(
+            p -> p.toAbsolutePath().normalize().equals(taintedFile) ? 0x400 : 0);
+        java.util.List<Path> copies = java.util.Arrays.asList(tainted, healthy);
+        java.util.Map<String, Long> sizes = store.measureSizes(
+            game, "World1", copies, new com.rlcmj.worldbackup.core.BackupCancellation());
+        assertEquals(Long.valueOf(4216L), sizes.get(healthy.getFileName().toString()));
+        assertEquals(Long.valueOf(-1L), sizes.get(tainted.getFileName().toString()));
+
+        com.rlcmj.worldbackup.core.BackupCancellation cancelled =
+            new com.rlcmj.worldbackup.core.BackupCancellation();
+        cancelled.cancel();
+        BackupException error = assertThrows(BackupException.class,
+            () -> store.measureSizes(game, "World1", copies, cancelled));
+        assertEquals("worldbackup.error.cancelled", error.getTranslationKey());
+    }
 }

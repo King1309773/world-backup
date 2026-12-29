@@ -26,6 +26,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
@@ -159,6 +160,124 @@ public final class SafetyCopyStore {
         checkCancellation(cancellation);
         listed.complete();
         return Collections.unmodifiableList(result);
+    }
+
+    /**
+     * Parses the UTC creation timestamp embedded in a managed safety copy directory name,
+     * returning epoch milliseconds or {@code -1L} if the name is not a valid safety copy name.
+     */
+    public static long parseTimestampMillis(String worldId, String copyName) {
+        if (worldId == null || copyName == null) {
+            return -1L;
+        }
+        String safeWorld;
+        try {
+            safeWorld = PortablePaths.requireSafeBasename(worldId);
+        } catch (RuntimeException invalid) {
+            return -1L;
+        }
+        Matcher match = Pattern.compile("^" + Pattern.quote(safeWorld)
+            + "-([0-9]{8}-[0-9]{6}-[0-9]{3})(?:-[1-9][0-9]{0,2})?$")
+            .matcher(copyName);
+        if (!match.matches()) {
+            return -1L;
+        }
+        try {
+            return LocalDateTime.parse(match.group(1), SAFETY_TIMESTAMP)
+                .toInstant(ZoneOffset.UTC).toEpochMilli();
+        } catch (DateTimeParseException invalidTimestamp) {
+            return -1L;
+        }
+    }
+
+    /**
+     * Measures total regular-file disk bytes for each listed safety copy without following
+     * symbolic links or Windows reparse points. Per-copy unreadable/unsafe trees return {@code -1L}
+     * without failing unrelated copies; cancellation propagates immediately.
+     */
+    public Map<String, Long> measureSizes(Path gameDir, String worldId, List<Path> copies,
+                                          BackupCancellation cancellation) throws BackupException {
+        Objects.requireNonNull(cancellation, "cancellation");
+        checkCancellation(cancellation);
+        if (copies == null || copies.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Path safetyRoot = root(gameDir);
+        if (!Files.exists(safetyRoot, LinkOption.NOFOLLOW_LINKS)) {
+            return Collections.emptyMap();
+        }
+        requireSafetyRoot(gameDir, safetyRoot);
+        String safeWorld = safeBasename(worldId);
+        Path realRoot;
+        try {
+            realRoot = safetyRoot.toRealPath();
+        } catch (IOException failure) {
+            throw unsafe(failure);
+        }
+        Map<String, Long> sizes = new java.util.LinkedHashMap<>();
+        for (Path copy : copies) {
+            checkCancellation(cancellation);
+            if (copy == null || copy.getFileName() == null) {
+                continue;
+            }
+            String name = copy.getFileName().toString();
+            if (!isSafetyName(safeWorld, name)) {
+                sizes.put(name, -1L);
+                continue;
+            }
+            Path candidate = safetyRoot.resolve(name).toAbsolutePath().normalize();
+            if (!candidate.getParent().equals(safetyRoot)) {
+                sizes.put(name, -1L);
+                continue;
+            }
+            sizes.put(name, measureSingleCopySize(safetyRoot, realRoot, candidate, cancellation));
+        }
+        return Collections.unmodifiableMap(sizes);
+    }
+
+    private long measureSingleCopySize(Path safetyRoot, Path realRoot, Path candidate,
+                                       BackupCancellation cancellation) throws BackupException {
+        final long[] total = { 0L };
+        try {
+            requireDirectSafeDirectory(safetyRoot, candidate);
+            Path realCopy = candidate.toRealPath();
+            if (!realCopy.startsWith(realRoot) || realCopy.equals(realRoot)) {
+                return -1L;
+            }
+            Files.walkFileTree(candidate, java.util.EnumSet.noneOf(java.nio.file.FileVisitOption.class),
+                Integer.MAX_VALUE, new SimpleFileVisitor<Path>() {
+                    @Override public FileVisitResult preVisitDirectory(Path dir,
+                            BasicFileAttributes attrs) throws IOException {
+                        cancellation.check();
+                        validateEntry(dir, attrs, realRoot, realCopy, true);
+                        return FileVisitResult.CONTINUE;
+                    }
+
+                    @Override public FileVisitResult visitFile(Path file,
+                            BasicFileAttributes attrs) throws IOException {
+                        cancellation.check();
+                        validateEntry(file, attrs, realRoot, realCopy, false);
+                        long sz = attrs.size();
+                        total[0] = Long.MAX_VALUE - total[0] < sz ? Long.MAX_VALUE : total[0] + sz;
+                        return FileVisitResult.CONTINUE;
+                    }
+
+                    @Override public FileVisitResult visitFileFailed(Path file, IOException exc)
+                            throws IOException {
+                        throw exc;
+                    }
+                });
+            return total[0];
+        } catch (java.io.InterruptedIOException interrupted) {
+            throw new BackupException("worldbackup.error.cancelled", interrupted);
+        } catch (BackupException failure) {
+            if ("worldbackup.error.cancelled".equals(failure.getTranslationKey())) {
+                throw failure;
+            }
+            return -1L;
+        } catch (IOException | RuntimeException failure) {
+            return -1L;
+        }
     }
 
     private static void checkCancellation(BackupCancellation cancellation) throws BackupException {

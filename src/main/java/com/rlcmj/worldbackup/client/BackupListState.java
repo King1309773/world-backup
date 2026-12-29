@@ -11,6 +11,7 @@ final class BackupListState {
     private final Path repository;
     private final List<BackupVersion> versions;
     private final List<Path> safetyCopies;
+    private final Map<String, Long> safetyCopySizes;
     private final int stagingCount;
     private final boolean safetyMode;
     private final Set<String> versionIds;
@@ -21,13 +22,15 @@ final class BackupListState {
     private final RepositoryStorageStats storageStats;
 
     private BackupListState(Path repository, List<BackupVersion> versions,
-                            List<Path> safetyCopies, int stagingCount, boolean safetyMode,
+                            List<Path> safetyCopies, Map<String, Long> safetyCopySizes,
+                            int stagingCount, boolean safetyMode,
                             Set<String> versionIds, Map<String, AvailabilityResult> outcomes,
                             int pinnedCount, long pinnedExtraBytes, boolean hasLegacyVersions,
                             RepositoryStorageStats storageStats) {
         this.repository = Objects.requireNonNull(repository, "repository");
         this.versions = versions;
         this.safetyCopies = safetyCopies;
+        this.safetyCopySizes = safetyCopySizes == null ? Collections.emptyMap() : safetyCopySizes;
         this.stagingCount = Math.max(0, stagingCount);
         this.safetyMode = safetyMode;
         this.versionIds = versionIds;
@@ -53,18 +56,27 @@ final class BackupListState {
         visible.sort(Comparator.comparingLong(BackupVersion::getCreatedAt).reversed()
             .thenComparing(BackupVersion::getId));
         return new BackupListState(repository, Collections.unmodifiableList(visible),
-            Collections.emptyList(), 0, false, Collections.unmodifiableSet(ids), Collections.emptyMap(),
+            Collections.emptyList(), Collections.emptyMap(), 0, false,
+            Collections.unmodifiableSet(ids), Collections.emptyMap(),
             pinned, pinned == 0 ? 0 : pinnedExtraBytes(input, visible), hasLegacy,
             RepositoryStorageStats.unknown());
     }
 
     static BackupListState safety(Path repository, List<Path> copies) {
-        return safety(repository, copies, 0);
+        return safety(repository, copies, 0, Collections.emptyMap());
     }
 
     static BackupListState safety(Path repository, List<Path> copies, int stagingCount) {
+        return safety(repository, copies, stagingCount, Collections.emptyMap());
+    }
+
+    static BackupListState safety(Path repository, List<Path> copies, int stagingCount,
+                                  Map<String, Long> safetyCopySizes) {
+        Map<String, Long> sizesCopy = safetyCopySizes == null || safetyCopySizes.isEmpty()
+            ? Collections.emptyMap()
+            : Collections.unmodifiableMap(new LinkedHashMap<>(safetyCopySizes));
         return new BackupListState(repository, Collections.emptyList(),
-            Collections.unmodifiableList(new ArrayList<>(copies)), stagingCount, true,
+            Collections.unmodifiableList(new ArrayList<>(copies)), sizesCopy, stagingCount, true,
             Collections.emptySet(), Collections.emptyMap(), 0, 0, false,
             RepositoryStorageStats.unknown());
     }
@@ -77,15 +89,15 @@ final class BackupListState {
         Map<String, AvailabilityResult> next = new HashMap<>(outcomes);
         next.put(id, result);
         // Metadata and manifests remain shared; only the small outcome map changes.
-        return new BackupListState(repository, versions, safetyCopies, stagingCount, safetyMode,
-            versionIds, Collections.unmodifiableMap(next), pinnedCount, pinnedExtraBytes,
-            hasLegacyVersions, storageStats);
+        return new BackupListState(repository, versions, safetyCopies, safetyCopySizes,
+            stagingCount, safetyMode, versionIds, Collections.unmodifiableMap(next),
+            pinnedCount, pinnedExtraBytes, hasLegacyVersions, storageStats);
     }
 
     BackupListState withStorageStats(RepositoryStorageStats nextStats) {
-        return new BackupListState(repository, versions, safetyCopies, stagingCount, safetyMode,
-            versionIds, outcomes, pinnedCount, pinnedExtraBytes, hasLegacyVersions,
-            Objects.requireNonNull(nextStats, "nextStats"));
+        return new BackupListState(repository, versions, safetyCopies, safetyCopySizes,
+            stagingCount, safetyMode, versionIds, outcomes, pinnedCount, pinnedExtraBytes,
+            hasLegacyVersions, Objects.requireNonNull(nextStats, "nextStats"));
     }
 
     private static long pinnedExtraBytes(List<BackupVersion> input, List<BackupVersion> visible) {
@@ -120,6 +132,10 @@ final class BackupListState {
     Path getRepository() { return repository; }
     List<BackupVersion> getVersions() { return versions; }
     List<Path> getSafetyCopies() { return safetyCopies; }
+    long getSafetyCopySize(String copyName) {
+        Long size = copyName == null ? null : safetyCopySizes.get(copyName);
+        return size == null ? -1L : size.longValue();
+    }
     int getStagingCount() { return stagingCount; }
     boolean isSafetyMode() { return safetyMode; }
     int getCheckedCount() { return outcomes.size(); }

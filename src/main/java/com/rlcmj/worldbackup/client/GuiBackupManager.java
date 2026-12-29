@@ -231,8 +231,10 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                     .resolve(worldFolder);
                 if (requestedSafetyMode) {
                     List<Path> copies = safetyStore.list(game, worldFolder, cancellation, progress);
+                    java.util.Map<String, Long> copySizes = safetyStore.measureSizes(
+                        game, worldFolder, copies, cancellation);
                     int stagingEntries = stagingStore.list(game, cancellation).size();
-                    return BackupListState.safety(loadedRepository, copies, stagingEntries);
+                    return BackupListState.safety(loadedRepository, copies, stagingEntries, copySizes);
                 }
                 return listLoader.loadBackups(loadedRepository, worldFolder,
                     cancellation, progress, updated, requestedSession);
@@ -1087,10 +1089,29 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     }
 
     private void drawSafety(Path copy, int top) {
-        fontRenderer.drawString(fitRow(copy.getFileName().toString()), contentLeft() + 8,
-            top + 8, 0xFFFFFF);
-        fontRenderer.drawString(fitRow(I18n.format("gui.worldbackup.safety_hint")),
+        String name = copy.getFileName().toString();
+        String primary = formatSafetyPrimaryLine(worldFolder, name, entryDateFormat);
+        long size = listState == null ? -1L : listState.getSafetyCopySize(name);
+        String secondary = formatSafetyHintLine(size, (key, args) -> I18n.format(key, args));
+        fontRenderer.drawString(fitRow(primary), contentLeft() + 8, top + 8, 0xFFFFFF);
+        fontRenderer.drawString(fitRow(secondary),
             contentLeft() + 8, top + 8 + fontRenderer.FONT_HEIGHT + 3, 0xAAAAAA);
+    }
+
+    static String formatSafetyPrimaryLine(String worldFolder, String copyName,
+                                          java.text.DateFormat dateFormat) {
+        long timestamp = SafetyCopyStore.parseTimestampMillis(worldFolder, copyName);
+        if (timestamp >= 0L && dateFormat != null) {
+            return dateFormat.format(new Date(timestamp)) + "  " + copyName;
+        }
+        return copyName;
+    }
+
+    static String formatSafetyHintLine(long sizeBytes, ProgressDisplayModel.Translator translator) {
+        if (sizeBytes >= 0L) {
+            return translator.translate("gui.worldbackup.safety_hint_size", bytes(sizeBytes));
+        }
+        return translator.translate("gui.worldbackup.safety_hint");
     }
 
     private void drawEntry(BackupVersion version, int top) {
