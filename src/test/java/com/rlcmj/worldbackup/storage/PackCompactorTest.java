@@ -223,6 +223,53 @@ public class PackCompactorTest {
         assertEquals(1, PackStore.openIndex(repo, new BackupCancellation()).getSummaries().size());
     }
 
+    @Test public void refusesCompactionWhenFreeDiskSpaceIsBelowLiveBytesPlusReserve() throws Exception {
+        Path repo = temp.newFolder("lowspace-compact-repo").toPath();
+        byte[] liveData = randomBytes(16384, 51L);
+        byte[] deadData = randomBytes(16384, 52L);
+        String shaLive = PackStore.sha256Hex(liveData);
+        String shaDead = PackStore.sha256Hex(deadData);
+
+        Path pack;
+        try (PackStore.PackWriteSession w = PackStore.openWriter(repo, PackStore.PackIndex.empty(),
+                CompressionProfile.BALANCED, new BackupCancellation(), BackgroundIoLimiter.unlimited())) {
+            w.putIfAbsent(shaLive, liveData, PackStore.KIND_CHUNK, false);
+            w.putIfAbsent(shaDead, deadData, PackStore.KIND_CHUNK, false);
+            pack = w.commit().get(0);
+        }
+        Map<String, CasRecipeStore.RecipeEntry> entries = new TreeMap<>();
+        entries.put("a.bin", CasRecipeStore.RecipeEntry.fileBlob(liveData.length, shaLive, null));
+        CasRecipeStore.WrittenRecipe liveRecipe = CasRecipeStore.write(repo, "v1.wbsnap.gz",
+            new CasRecipeStore.CasRecipe("w", "v1", entries), new BackupCancellation());
+        SnapshotManifest manifest = new SnapshotManifest();
+        manifest.put("a.bin", new FileFingerprint(liveData.length, 0L, shaLive));
+        BackupCatalog catalog = BackupCatalog.empty("w", "W", BackupCatalog.CAS_FORMAT_VERSION);
+        catalog.add(BackupVersion.cas("v1", 100L, BackupTrigger.MANUAL, "v1.wbsnap.gz",
+            liveData.length, liveRecipe.bytes, 1L, manifest, liveRecipe.sha256, null));
+
+        // 64 MiB + 1 KiB free is below 64 MiB + 16 KiB live blob bytes
+        PackCompactor lowSpaceCompactor = PackCompactor.eager(path -> 64L * 1024L * 1024L + 1024L);
+        try {
+            lowSpaceCompactor.collectAndCompact(repo, catalog, true,
+                new BackupCancellation(), BackgroundIoLimiter.unlimited());
+            fail("Expected worldbackup.error.disk_space_archive before compaction write");
+        } catch (com.rlcmj.worldbackup.core.BackupException expected) {
+            assertEquals("worldbackup.error.disk_space_archive", expected.getTranslationKey());
+        }
+        assertTrue("Original pack must remain untouched when space check rejects compaction",
+            Files.exists(pack));
+
+        // Cancellable BackupManagerService.compact respects BackupCancellation
+        BackupCancellation cancelled = new BackupCancellation();
+        cancelled.cancel();
+        try {
+            new BackupManagerService().compact(repo, "w", cancelled);
+            fail("Expected worldbackup.error.cancelled");
+        } catch (com.rlcmj.worldbackup.core.BackupException expected) {
+            assertEquals("worldbackup.error.cancelled", expected.getTranslationKey());
+        }
+    }
+
     private static byte[] randomBytes(int len, long seed) {
         byte[] out = new byte[len];
         new Random(seed).nextBytes(out);

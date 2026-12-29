@@ -358,6 +358,37 @@ public class WorldZipExporterTest {
         assertEquals(1, lockExport.getExportedFiles());
         assertTrue(Files.exists(lockExport.getZipPath()));
 
+        // 4) Stale .export-*.building and .region-*.building temps respect grace window and ACTIVE_STAGING
+        Path exportsDir = gameDir.resolve(WorldZipExporter.EXPORTS_DIR_NAME);
+        Path recentBuilding = Files.write(exportsDir.resolve(".export-recent.building"),
+            new byte[] { 1, 2, 3 });
+        Path oldBuilding = Files.write(exportsDir.resolve(".export-stale-crash.building"),
+            new byte[] { 1, 2, 3 });
+        Path oldRegion = Files.write(exportsDir.resolve(".region-stale-crash.building"),
+            new byte[] { 1, 2, 3 });
+        Path activeBuilding = Files.write(exportsDir.resolve(".export-in-flight.building"),
+            new byte[] { 1, 2, 3 }).toAbsolutePath().normalize();
+        java.nio.file.attribute.FileTime twoHoursAgo = java.nio.file.attribute.FileTime.fromMillis(
+            System.currentTimeMillis() - 2L * 60L * 60L * 1000L);
+        Files.setLastModifiedTime(oldBuilding, twoHoursAgo);
+        Files.setLastModifiedTime(oldRegion, twoHoursAgo);
+        Files.setLastModifiedTime(activeBuilding, twoHoursAgo);
+        Path userZip = Files.write(exportsDir.resolve("keep-me.zip"), new byte[] { 4, 5 });
+        WorldZipExporter.ACTIVE_STAGING.add(activeBuilding);
+        try {
+            WorldZipExporter.ExportResult secondExport = new WorldZipExporter().exportWorldZip(
+                gameDir, "RealWorld", repo, v.getId(), new BackupCancellation(), ProgressSink.NONE);
+            assertTrue(Files.exists(secondExport.getZipPath()));
+            assertFalse("Old .export-*.building must be cleaned", Files.exists(oldBuilding));
+            assertFalse("Old .region-*.building must be cleaned", Files.exists(oldRegion));
+            assertTrue("Recent (< 1h) .export-*.building must be preserved", Files.exists(recentBuilding));
+            assertTrue("Active in-flight staging temp must NEVER be deleted", Files.exists(activeBuilding));
+            assertTrue("Unrelated user .zip must never be touched", Files.exists(userZip));
+            assertTrue("Previous export .zip must remain intact", Files.exists(lockExport.getZipPath()));
+        } finally {
+            WorldZipExporter.ACTIVE_STAGING.remove(activeBuilding);
+        }
+
         // 4) Long CJK worldId exports cleanly without staging temp filename overflow
         StringBuilder longWorldBuilder = new StringBuilder();
         for (int i = 0; i < 40; i++) longWorldBuilder.append("存档测试");

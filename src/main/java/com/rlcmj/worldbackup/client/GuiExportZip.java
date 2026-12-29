@@ -22,7 +22,8 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Cancellable standalone world ZIP export screen reachable from {@link GuiBackupManager}.
+ * Cancellable standalone world ZIP export screen reachable from {@link GuiBackupManager}
+ * or {@link GuiBackupDetails}.
  */
 @SideOnly(Side.CLIENT)
 public final class GuiExportZip extends GuiScreen {
@@ -37,7 +38,7 @@ public final class GuiExportZip extends GuiScreen {
         FAILED
     }
 
-    private final GuiBackupManager manager;
+    private final GuiScreen parent;
     private final String worldFolder;
     private final Path repository;
     private final BackupVersion version;
@@ -55,9 +56,9 @@ public final class GuiExportZip extends GuiScreen {
     private GuiButton secondaryButton;
     private List<String> infoLines = Collections.emptyList();
 
-    GuiExportZip(GuiBackupManager manager, String worldFolder, Path repository,
+    GuiExportZip(GuiScreen parent, String worldFolder, Path repository,
                  BackupVersion version, BackupCoordinator coordinator) {
-        this.manager = Objects.requireNonNull(manager, "manager");
+        this.parent = Objects.requireNonNull(parent, "parent");
         this.worldFolder = Objects.requireNonNull(worldFolder, "worldFolder");
         this.repository = Objects.requireNonNull(repository, "repository");
         this.version = Objects.requireNonNull(version, "version");
@@ -146,7 +147,7 @@ public final class GuiExportZip extends GuiScreen {
             if (state == State.RUNNING || coordinator.isExportActive()) {
                 coordinator.cancelExport();
             } else {
-                mc.displayGuiScreen(manager);
+                mc.displayGuiScreen(parent);
             }
             updateButtons();
             return;
@@ -227,7 +228,7 @@ public final class GuiExportZip extends GuiScreen {
             if (state == State.RUNNING || coordinator.isExportActive()) {
                 coordinator.cancelExport();
             } else {
-                mc.displayGuiScreen(manager);
+                mc.displayGuiScreen(parent);
             }
             updateButtons();
             return;

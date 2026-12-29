@@ -673,12 +673,13 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         final Path knownRepo = repository;
         final Path gameDir = mc.gameDir.toPath();
         beginMaintenance("gui.worldbackup.status.compacting");
-        boolean accepted = coordinator.requestMaintenance(
-            () -> {
+        boolean accepted = coordinator.requestCancellableMaintenance(
+            BackupCoordinator.MaintenanceKind.COMPACT,
+            cancellation -> {
                 Path targetRepo = knownRepo != null
                     ? knownRepo
                     : resolveSafeWorldRepository(ConfigSnapshot.resolveBackupRoot(gameDir), worldFolder);
-                return manager.compact(targetRepo, worldFolder);
+                return manager.compact(targetRepo, worldFolder, cancellation);
             },
             new BackupCoordinator.MaintenanceCallback<BackupManagerService.CompactResult>() {
                 @Override public void succeeded(BackupManagerService.CompactResult result) {
@@ -703,8 +704,12 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
 
                 @Override public void failed(Throwable failure) {
                     if (!screenActive) return;
-                    startLoad(true, BackupErrorFormatter.key(failure),
-                        BackupErrorFormatter.arguments(failure));
+                    if ("worldbackup.error.cancelled".equals(BackupErrorFormatter.key(failure))) {
+                        startLoad(true, "gui.worldbackup.status.compact_cancelled", new Object[0]);
+                    } else {
+                        startLoad(true, BackupErrorFormatter.key(failure),
+                            BackupErrorFormatter.arguments(failure));
+                    }
                 }
             });
         if (!accepted) {
@@ -716,13 +721,14 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         final Path knownRepo = repository;
         final Path gameDir = mc.gameDir.toPath();
         beginMaintenance("gui.worldbackup.status.migrating");
-        boolean accepted = coordinator.requestMaintenance(
-            () -> {
+        boolean accepted = coordinator.requestCancellableMaintenance(
+            BackupCoordinator.MaintenanceKind.MIGRATE,
+            cancellation -> {
                 Path targetRepo = knownRepo != null
                     ? knownRepo
                     : resolveSafeWorldRepository(ConfigSnapshot.resolveBackupRoot(gameDir), worldFolder);
                 return manager.migrateLegacyToCas(targetRepo, worldFolder,
-                    new BackupCancellation(), ProgressSink.NONE);
+                    cancellation, ProgressSink.NONE);
             },
             new BackupCoordinator.MaintenanceCallback<BackupManagerService.MigrationResult>() {
                 @Override public void succeeded(BackupManagerService.MigrationResult result) {
@@ -740,8 +746,12 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
 
                 @Override public void failed(Throwable failure) {
                     if (!screenActive) return;
-                    startLoad(true, BackupErrorFormatter.key(failure),
-                        BackupErrorFormatter.arguments(failure));
+                    if ("worldbackup.error.cancelled".equals(BackupErrorFormatter.key(failure))) {
+                        startLoad(true, "gui.worldbackup.status.migrate_cancelled", new Object[0]);
+                    } else {
+                        startLoad(true, BackupErrorFormatter.key(failure),
+                            BackupErrorFormatter.arguments(failure));
+                    }
                 }
             });
         if (!accepted) {
@@ -1313,6 +1323,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 || "gui.worldbackup.status.compact_clean".equals(key)
                 || "gui.worldbackup.status.compact_blocked".equals(key)
                 || "gui.worldbackup.status.compact_blocked_generic".equals(key)
+                || "gui.worldbackup.status.compact_cancelled".equals(key)
+                || "gui.worldbackup.status.migrate_cancelled".equals(key)
                 || "gui.worldbackup.status.delete_warning".equals(key)
                 || "worldbackup.message.busy".equals(key)) {
             return 0xFFCC66;

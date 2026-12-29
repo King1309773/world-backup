@@ -266,6 +266,56 @@ public class QuotaAndMilestoneRepositoryTest {
             pack2OriginalSize, Files.size(pack2));
     }
 
+    @Test
+    public void quotaEvictionStillEvictsOldBackupsWhenLowDiskSpaceDefersPackCompaction()
+            throws Exception {
+        Path world = temp.newFolder("world-lowspace-quota").toPath();
+        Path repo = temp.newFolder("repo-lowspace-quota").toPath();
+        java.util.concurrent.atomic.AtomicLong usableSpace = new java.util.concurrent.atomic.AtomicLong(
+            512L * 1024L * 1024L);
+        java.util.Random rng = new java.util.Random(42L);
+        BackupRepository repository = new BackupRepository(
+            new ArchiveStore(), new CatalogStore(), new SnapshotScanner(), new RetentionPlanner(),
+            path -> usableSpace.get(), System::currentTimeMillis,
+            () -> String.format(java.util.Locale.ROOT, "%08x", rng.nextInt()));
+
+        // v1: 200 KiB unique file in pack1
+        Files.write(world.resolve("v1.bin"), randomBytes(200 * 1024, 901L));
+        repository.createBackup(world, repo, "w", "W", BackupMode.INCREMENTAL,
+            BackupTrigger.SCHEDULED, RetentionPolicy.recentOnly(10), 5, 1000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+        Path pack1 = singlePackIn(repo.resolve(PackStore.PACKS_DIR), null);
+        Files.delete(world.resolve("v1.bin"));
+
+        // v2: 200 KiB unique file in pack2 (also stays live briefly until v3)
+        Files.write(world.resolve("v2.bin"), randomBytes(200 * 1024, 902L));
+        repository.createBackup(world, repo, "w", "W", BackupMode.INCREMENTAL,
+            BackupTrigger.SCHEDULED, RetentionPolicy.recentOnly(10), 5, 2000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+        Files.delete(world.resolve("v2.bin"));
+
+        // v3: tiny 4 KiB file, quota = 100 KiB, AND usable space is just 64 MiB + 16 KiB:
+        // enough for v3's 4 KiB backup, TOO LOW to rewrite 400 KiB of packs during pre-eviction compaction!
+        // Quota eviction MUST still evict v1 and v2 and sweep whole dead pack1!
+        Files.write(world.resolve("v3.bin"), randomBytes(4 * 1024, 903L));
+        usableSpace.set(64L * 1024L * 1024L + 16L * 1024L);
+        RetentionPolicy tightQuota = RetentionPolicy.of(10, 0, 0, 100L * 1024L, ZoneOffset.UTC);
+        BackupResult res3 = repository.createBackup(world, repo, "w", "W", BackupMode.INCREMENTAL,
+            BackupTrigger.SCHEDULED, tightQuota, 5, 3000L, new BackupCancellation(),
+            CompressionProfile.BALANCED, true, false, BackupMetadataRequest.none(),
+            ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        assertTrue(res3.isSuccess());
+        BackupCatalog after = new CatalogStore().load(repo);
+        assertEquals("Old unlocked backups must still be evicted when compaction is deferred by low disk space",
+            1, after.getVersions().size());
+        assertEquals(res3.getVersionId(), after.getVersions().get(0).getId());
+        assertFalse("Zero-live pack1 must be swept even when pack rewrite compaction cannot run",
+            Files.exists(pack1));
+    }
+
     private static Path singlePackIn(Path packsDir, Path exclude) throws Exception {
         try (java.util.stream.Stream<Path> s = Files.list(packsDir)) {
             return s.filter(p -> p.getFileName().toString().endsWith(".wbpk"))

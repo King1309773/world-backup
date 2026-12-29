@@ -47,6 +47,7 @@ public final class GuiBackupDetails extends GuiScreen {
     private static final int DEEP_VERIFY = 5;
     private static final int BACK = 6;
     private static final int COMPARE_BASELINE = 7;
+    private static final int EXPORT_ZIP = 8;
 
     private static final DateTimeFormatter COMPARE_TIMESTAMP =
         DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", Locale.ROOT);
@@ -145,12 +146,14 @@ public final class GuiBackupDetails extends GuiScreen {
         buttonList.add(new GuiButton(FILTER_DELETED, fourthX, layout.filterTop,
             fourthW, 16, ""));
 
-        int bottomBtnWidth = Math.max(1, Math.min(160, (panelWidth - gap) / 2));
-        int bottomLeft = (width - (2 * bottomBtnWidth + gap)) / 2;
-        buttonList.add(new GuiButton(DEEP_VERIFY, bottomLeft, layout.footerTop,
-            bottomBtnWidth, 20, I18n.format("gui.worldbackup.details_screen.deep_verify")));
-        buttonList.add(new GuiButton(BACK, bottomLeft + bottomBtnWidth + gap, layout.footerTop,
-            bottomBtnWidth, 20, I18n.format("gui.worldbackup.details_screen.back")));
+        int[] footer = footerButtonBounds(width, layout.left, layout.right);
+        buttonList.add(new GuiButton(DEEP_VERIFY, footer[0], layout.footerTop,
+            footer[1], 20, I18n.format("gui.worldbackup.details_screen.deep_verify")));
+        buttonList.add(new GuiButton(EXPORT_ZIP, footer[2], layout.footerTop,
+            footer[3], 20, ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.export_zip"),
+                Math.max(1, footer[3] - 6), fontRenderer::getStringWidth)));
+        buttonList.add(new GuiButton(BACK, footer[4], layout.footerTop,
+            footer[5], 20, I18n.format("gui.worldbackup.details_screen.back")));
 
         int compareWidth = Math.max(76, Math.min(168, panelWidth / 2 - 12));
         buttonList.add(new GuiButton(COMPARE_BASELINE,
@@ -165,7 +168,7 @@ public final class GuiBackupDetails extends GuiScreen {
         Keyboard.enableRepeatEvents(false);
         screenActive = false;
         if (verifyRunning) {
-            coordinator.cancelMaintenance();
+            coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.VERIFY);
         }
         super.onGuiClosed();
     }
@@ -191,9 +194,13 @@ public final class GuiBackupDetails extends GuiScreen {
             selectFilter(VersionDiffSummary.ChangeKind.DELETED);
         } else if (button.id == COMPARE_BASELINE) {
             stepBaseline(1);
+        } else if (button.id == EXPORT_ZIP) {
+            if (exportZipEnabled(checked, errorKey, repository, verifyRunning, coordinator.isBusy())) {
+                mc.displayGuiScreen(new GuiExportZip(this, worldFolder, repository, version, coordinator));
+            }
         } else if (button.id == DEEP_VERIFY) {
             if (verifyRunning) {
-                coordinator.cancelMaintenance();
+                coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.VERIFY);
             } else {
                 triggerDeepVerify();
             }
@@ -222,6 +229,7 @@ public final class GuiBackupDetails extends GuiScreen {
         auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_running");
         auditBannerColor = 0xFFCC66;
         boolean accepted = coordinator.requestCancellableMaintenance(
+            BackupCoordinator.MaintenanceKind.VERIFY,
             cancellation -> manager.auditIntegrity(repository, worldFolder,
                 cancellation, ProgressSink.NONE),
             new BackupCoordinator.MaintenanceCallback<RepositoryIntegrityAuditor.AuditReport>() {
@@ -508,6 +516,13 @@ public final class GuiBackupDetails extends GuiScreen {
                 : "gui.worldbackup.details_screen.deep_verify"),
             Math.max(1, verifyBtn.width - 6), fontRenderer::getStringWidth);
 
+        GuiButton exportBtn = find(EXPORT_ZIP);
+        exportBtn.enabled = exportZipEnabled(checked, errorKey, repository, verifyRunning,
+            coordinator.isBusy());
+        exportBtn.displayString = ProgressDisplayModel.fitText(
+            I18n.format("gui.worldbackup.export_zip"),
+            Math.max(1, exportBtn.width - 6), fontRenderer::getStringWidth);
+
         GuiButton compareBtn = find(COMPARE_BASELINE);
         compareBtn.visible = baselineCandidates.size() > 1;
         compareBtn.enabled = compareBtn.visible;
@@ -545,6 +560,22 @@ public final class GuiBackupDetails extends GuiScreen {
 
     private DetailsLayout currentLayout() {
         return computeLayout(width, height, fontRenderer == null ? 9 : fontRenderer.FONT_HEIGHT);
+    }
+
+    static boolean exportZipEnabled(boolean checked, String errorKey, Path repository,
+                                    boolean verifyRunning, boolean busy) {
+        return checked && errorKey == null && repository != null && !verifyRunning && !busy;
+    }
+
+    static int[] footerButtonBounds(int width, int left, int right) {
+        int gap = 4;
+        int panelWidth = Math.max(1, right - left);
+        int btnWidth = Math.max(1, Math.min(132, (panelWidth - 2 * gap) / 3));
+        int totalWidth = 3 * btnWidth + 2 * gap;
+        int startX = Math.max(left, (width - totalWidth) / 2);
+        int thirdX = startX + 2 * (btnWidth + gap);
+        int thirdW = Math.max(1, Math.min(btnWidth, right - thirdX));
+        return new int[] { startX, btnWidth, startX + btnWidth + gap, btnWidth, thirdX, thirdW };
     }
 
     static DetailsLayout computeLayout(int width, int height, int fontHeight) {

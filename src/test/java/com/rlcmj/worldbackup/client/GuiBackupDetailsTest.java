@@ -24,7 +24,25 @@ public class GuiBackupDetailsTest {
             assertTrue("listBottom <= statusTop", layout.listBottom <= layout.statusTop);
             assertTrue("statusTop + fontHeight <= footerTop",
                 layout.statusTop + 9 <= layout.footerTop);
+            int[] footer = GuiBackupDetails.footerButtonBounds(size[0], layout.left, layout.right);
+            assertTrue("verify width > 0", footer[1] > 0);
+            assertTrue("export width > 0", footer[3] > 0);
+            assertTrue("back width > 0", footer[5] > 0);
+            assertTrue("verify + gap <= export", footer[0] + footer[1] + 4 <= footer[2]);
+            assertTrue("export + gap <= back", footer[2] + footer[3] + 4 <= footer[4]);
+            assertTrue("back right <= layout.right", footer[4] + footer[5] <= layout.right);
         }
+
+        // Export ZIP button gating in details screen + cancelled maintenance status colors
+        java.nio.file.Path fakeRepo = java.nio.file.Paths.get("repo");
+        assertTrue(GuiBackupDetails.exportZipEnabled(true, null, fakeRepo, false, false));
+        assertFalse(GuiBackupDetails.exportZipEnabled(false, null, fakeRepo, false, false));
+        assertFalse(GuiBackupDetails.exportZipEnabled(true, "worldbackup.error.archive_corrupt", fakeRepo, false, false));
+        assertFalse(GuiBackupDetails.exportZipEnabled(true, null, null, false, false));
+        assertFalse(GuiBackupDetails.exportZipEnabled(true, null, fakeRepo, true, false));
+        assertFalse(GuiBackupDetails.exportZipEnabled(true, null, fakeRepo, false, true));
+        assertEquals(0xFFCC66, GuiBackupManager.statusColor("gui.worldbackup.status.compact_cancelled"));
+        assertEquals(0xFFCC66, GuiBackupManager.statusColor("gui.worldbackup.status.migrate_cancelled"));
     }
 
     @Test

@@ -6,6 +6,7 @@ import com.rlcmj.worldbackup.core.BackupCatalog;
 import com.rlcmj.worldbackup.core.BackupException;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.core.CompressionProfile;
+import com.rlcmj.worldbackup.core.DiskSpaceCheck;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -32,26 +33,43 @@ final class PackCompactor {
     static final long COMPACT_MIN_DEAD_BYTES = 8L * 1024L * 1024L;
     static final long SMALL_PACK_BYTES = 4L * 1024L * 1024L;
     static final int SMALL_PACK_MERGE_THRESHOLD = 12;
+    private static final long SPACE_RESERVE_BYTES = 64L * 1024L * 1024L;
+    private static final DiskSpaceCheck.Probe DEFAULT_SPACE_PROBE =
+        path -> Files.getFileStore(path).getUsableSpace();
 
     private final double deadRatioThreshold;
     private final long minDeadBytes;
     private final long smallPackBytes;
     private final int smallPackMergeThreshold;
+    private final DiskSpaceCheck.Probe spaceProbe;
 
     PackCompactor() {
-        this(COMPACT_DEAD_RATIO, COMPACT_MIN_DEAD_BYTES, SMALL_PACK_BYTES, SMALL_PACK_MERGE_THRESHOLD);
+        this(COMPACT_DEAD_RATIO, COMPACT_MIN_DEAD_BYTES, SMALL_PACK_BYTES,
+            SMALL_PACK_MERGE_THRESHOLD, DEFAULT_SPACE_PROBE);
     }
 
     static PackCompactor eager() {
-        return new PackCompactor(0.0D, 1L, SMALL_PACK_BYTES, 2);
+        return eager(DEFAULT_SPACE_PROBE);
+    }
+
+    static PackCompactor eager(DiskSpaceCheck.Probe spaceProbe) {
+        return new PackCompactor(0.0D, 1L, SMALL_PACK_BYTES, 2, spaceProbe);
     }
 
     PackCompactor(double deadRatioThreshold, long minDeadBytes,
                   long smallPackBytes, int smallPackMergeThreshold) {
+        this(deadRatioThreshold, minDeadBytes, smallPackBytes, smallPackMergeThreshold,
+            DEFAULT_SPACE_PROBE);
+    }
+
+    PackCompactor(double deadRatioThreshold, long minDeadBytes,
+                  long smallPackBytes, int smallPackMergeThreshold,
+                  DiskSpaceCheck.Probe spaceProbe) {
         this.deadRatioThreshold = deadRatioThreshold;
         this.minDeadBytes = minDeadBytes;
         this.smallPackBytes = smallPackBytes;
         this.smallPackMergeThreshold = smallPackMergeThreshold;
+        this.spaceProbe = Objects.requireNonNull(spaceProbe, "spaceProbe");
     }
 
     CompactionReport collectAndCompact(Path repository, BackupCatalog catalog,
@@ -161,6 +179,14 @@ final class PackCompactor {
 
         // Only consider blobs in non-compacted healthy packs as already existing.
         PackStore.PackIndex keptIndex = excludePacks(index, compactTargets);
+        long estimatedNewBytes = estimateCompactionWriteBytes(survivors, compactTargets,
+            liveBlobs, keptIndex);
+        if (estimatedNewBytes > 0L) {
+            long requiredBytes = Long.MAX_VALUE - estimatedNewBytes < SPACE_RESERVE_BYTES
+                ? Long.MAX_VALUE : estimatedNewBytes + SPACE_RESERVE_BYTES;
+            DiskSpaceCheck.require("archive", packsDir, requiredBytes, spaceProbe);
+        }
+
         int compactedOld = 0;
         int compactedNew = 0;
         String activePackName = null;
@@ -211,6 +237,38 @@ final class PackCompactor {
         }
         return new CompactionReport(tempDeleted, orphanRecipesDeleted, sweptPacks,
             compactedOld, compactedNew, false, false, null);
+    }
+
+    private static long estimateCompactionWriteBytes(List<PackStore.PackSummary> survivors,
+                                                     Set<String> compactTargets,
+                                                     Set<String> liveBlobs,
+                                                     PackStore.PackIndex keptIndex) {
+        Set<String> planned = new HashSet<>();
+        long blobAndIndexBytes = 0L;
+        for (PackStore.PackSummary summary : survivors) {
+            if (!compactTargets.contains(summary.packName)) {
+                continue;
+            }
+            for (PackStore.PackEntry entry : summary.entries) {
+                if (!liveBlobs.contains(entry.sha256) || keptIndex.contains(entry.sha256)
+                        || !planned.add(entry.sha256)) {
+                    continue;
+                }
+                long add = (long) entry.storedLen + PackStore.INDEX_ENTRY_BYTES;
+                blobAndIndexBytes = Long.MAX_VALUE - blobAndIndexBytes < add
+                    ? Long.MAX_VALUE : blobAndIndexBytes + add;
+            }
+        }
+        if (planned.isEmpty()) {
+            return 0L;
+        }
+        long packCountEstimate = Math.max(1L,
+            (blobAndIndexBytes / PackStore.SOFT_MAX_PACK_BYTES) + 1L);
+        long perPackOverhead = PackStore.HEADER_BYTES + 4L + PackStore.FOOTER_BYTES;
+        long overhead = packCountEstimate > Long.MAX_VALUE / perPackOverhead
+            ? Long.MAX_VALUE : packCountEstimate * perPackOverhead;
+        return Long.MAX_VALUE - blobAndIndexBytes < overhead
+            ? Long.MAX_VALUE : blobAndIndexBytes + overhead;
     }
 
     private static long computeLiveBytes(PackStore.PackSummary summary, Set<String> liveBlobs) {

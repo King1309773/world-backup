@@ -63,7 +63,10 @@ import java.util.zip.ZipOutputStream;
 public final class WorldZipExporter {
     public static final String EXPORTS_DIR_NAME = com.rlcmj.worldbackup.config.ConfigSnapshot.EXPORTS_DIR_NAME;
     static final String STAGING_TEMP_PREFIX = ".export-";
+    static final String REGION_TEMP_PREFIX = ".region-";
+    static final long DEFAULT_STALE_TEMP_MIN_AGE_MILLIS = 60L * 60L * 1000L; // 1 hour grace window
     static final long DEFAULT_IN_MEMORY_MCA_THRESHOLD_BYTES = 16L * 1024L * 1024L;
+    static final Set<Path> ACTIVE_STAGING = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private static final int STREAM_CHUNK_BYTES = 65536;
     private static final int MAX_COLLISION_ATTEMPTS = 999;
@@ -210,8 +213,11 @@ public final class WorldZipExporter {
             validation.complete();
 
             RestoredTreeVerifier.requireSameDirectory(exportsDir, exportsIdentity);
+            cleanupStaleTemps(exportsDir);
             String baseStem = formatBaseStem(safeWorldId, targetVersion);
-            staging = Files.createTempFile(exportsDir, STAGING_TEMP_PREFIX, ".building");
+            staging = Files.createTempFile(exportsDir, STAGING_TEMP_PREFIX, ".building")
+                .toAbsolutePath().normalize();
+            ACTIVE_STAGING.add(staging);
 
             long entryTimeMillis = Math.max(MIN_DOS_EPOCH_MILLIS, targetVersion.getCreatedAt());
             String rootPrefix = safeWorldId + "/";
@@ -249,6 +255,7 @@ public final class WorldZipExporter {
             RestoredTreeVerifier.requireSameDirectory(exportsDir, exportsIdentity);
             Path published = publishWithoutOverwriting(staging, exportsDir, baseStem,
                 effectiveCancel);
+            ACTIVE_STAGING.remove(staging);
             staging = null;
             long zipBytes = Files.size(published);
             publishing.complete();
@@ -265,6 +272,7 @@ public final class WorldZipExporter {
                 readLock.unlock();
             }
             if (staging != null) {
+                ACTIVE_STAGING.remove(staging);
                 try {
                     Files.deleteIfExists(staging);
                 } catch (IOException ignored) {
@@ -272,6 +280,54 @@ public final class WorldZipExporter {
                 }
             }
         }
+    }
+
+    static int cleanupStaleTemps(Path exportsDir) {
+        return cleanupStaleTemps(exportsDir, DEFAULT_STALE_TEMP_MIN_AGE_MILLIS,
+            System.currentTimeMillis());
+    }
+
+    static int cleanupStaleTemps(Path exportsDir, long minAgeMillis, long nowMillis) {
+        int removed = 0;
+        Path normalizedDir = exportsDir.toAbsolutePath().normalize();
+        try (java.nio.file.DirectoryStream<Path> stream = Files.newDirectoryStream(normalizedDir)) {
+            for (Path entry : stream) {
+                try {
+                    String name = entry.getFileName().toString();
+                    boolean isManagedTemp = (name.startsWith(STAGING_TEMP_PREFIX)
+                            || name.startsWith(REGION_TEMP_PREFIX))
+                        && name.endsWith(".building");
+                    if (!isManagedTemp) {
+                        continue;
+                    }
+                    Path normalized = entry.toAbsolutePath().normalize();
+                    if (!normalizedDir.equals(normalized.getParent())
+                            || ACTIVE_STAGING.contains(normalized)) {
+                        continue;
+                    }
+                    BasicFileAttributes attr = Files.readAttributes(normalized,
+                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
+                            || RestoredTreeVerifier.isWindowsReparsePoint(normalized)) {
+                        continue;
+                    }
+                    if (minAgeMillis > 0L) {
+                        long ageMillis = nowMillis - attr.lastModifiedTime().toMillis();
+                        if (ageMillis < minAgeMillis) {
+                            continue;
+                        }
+                    }
+                    if (Files.deleteIfExists(normalized)) {
+                        removed++;
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    // Locked or concurrently deleted entry; continue cleaning remaining stale temps.
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Best-effort cleanup of interrupted export temps.
+        }
+        return removed;
     }
 
     private static CasRecipeStore.CasRecipe validateCasHeaderAndLocations(
@@ -453,9 +509,11 @@ public final class WorldZipExporter {
                         writeChunked(zipOut, regionBytes, writing, cancellation);
                     } else {
                         RestoredTreeVerifier.requireSameDirectory(exportsDir, exportsIdentity);
-                        Path regionTemp = exportsDir.resolve(".region-"
-                            + UUID.randomUUID().toString().replace("-", "") + ".building").normalize();
+                        Path regionTemp = exportsDir.resolve(REGION_TEMP_PREFIX
+                            + UUID.randomUUID().toString().replace("-", "") + ".building")
+                            .toAbsolutePath().normalize();
                         RestoredTreeVerifier.requireDirectChild(exportsDir, regionTemp, "region-temp");
+                        ACTIVE_STAGING.add(regionTemp);
                         try {
                             try {
                                 AnvilRegionCodec.reconstruct(entry.region, fetcher, regionTemp,
@@ -489,6 +547,7 @@ public final class WorldZipExporter {
                                     archiveName);
                             }
                         } finally {
+                            ACTIVE_STAGING.remove(regionTemp);
                             try {
                                 Files.deleteIfExists(regionTemp);
                             } catch (IOException ignored) { }

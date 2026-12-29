@@ -15,6 +15,7 @@ import com.rlcmj.worldbackup.storage.BackupManagerService;
 import com.rlcmj.worldbackup.storage.CatalogStore;
 import com.rlcmj.worldbackup.storage.RepositoryIntegrityAuditor;
 import com.rlcmj.worldbackup.storage.RepositoryLocks;
+import com.rlcmj.worldbackup.storage.WorldZipExporter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.command.CommandBase;
@@ -44,7 +45,7 @@ import java.util.concurrent.locks.Lock;
 
 /**
  * Zero-keybind client-side command:
- * {@code /worldbackup now | milestone [label...] | status | list | compact | verify [cancel]}
+ * {@code /worldbackup now | milestone [label...] | status | list | compact [cancel] | export [cancel|<id>] | verify [cancel]}
  * (alias {@code /wb}).
  */
 @SideOnly(Side.CLIENT)
@@ -54,7 +55,7 @@ public final class WorldBackupCommand extends CommandBase {
     private static final DateTimeFormatter LIST_TIME_FORMAT =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
     private static final List<String> SUBCOMMANDS = Collections.unmodifiableList(
-        Arrays.asList("now", "milestone", "status", "list", "compact", "verify"));
+        Arrays.asList("now", "milestone", "status", "list", "compact", "export", "verify"));
 
     interface CommandActions {
         boolean isSingleplayerLoaded();
@@ -63,6 +64,9 @@ public final class WorldBackupCommand extends CommandBase {
         void showStatus();
         void showList();
         void triggerCompact();
+        void cancelCompact();
+        void triggerExport(String versionIdOrNull);
+        void cancelExport();
         void triggerVerifyIntegrity();
         void cancelVerifyIntegrity();
         void sendMessage(String translationKey, Object... args);
@@ -127,11 +131,13 @@ public final class WorldBackupCommand extends CommandBase {
             }
             return matches;
         }
-        if (args.length == 2 && args[0] != null
-                && "verify".equalsIgnoreCase(args[0].trim())) {
-            String prefix = args[1] == null ? "" : args[1].toLowerCase(Locale.ROOT);
-            return "cancel".startsWith(prefix)
-                ? Collections.singletonList("cancel") : Collections.emptyList();
+        if (args.length == 2 && args[0] != null) {
+            String first = args[0].trim().toLowerCase(Locale.ROOT);
+            if ("verify".equals(first) || "compact".equals(first) || "export".equals(first)) {
+                String prefix = args[1] == null ? "" : args[1].toLowerCase(Locale.ROOT);
+                return "cancel".startsWith(prefix)
+                    ? Collections.singletonList("cancel") : Collections.emptyList();
+            }
         }
         return Collections.emptyList();
     }
@@ -144,7 +150,8 @@ public final class WorldBackupCommand extends CommandBase {
         String sub = args[0].trim().toLowerCase(Locale.ROOT);
         if (!"now".equals(sub) && !"milestone".equals(sub)
                 && !"status".equals(sub) && !"list".equals(sub)
-                && !"compact".equals(sub) && !"verify".equals(sub)) {
+                && !"compact".equals(sub) && !"export".equals(sub)
+                && !"verify".equals(sub)) {
             actions.sendMessage("worldbackup.command.usage");
             return;
         }
@@ -174,7 +181,21 @@ public final class WorldBackupCommand extends CommandBase {
         } else if ("list".equals(sub)) {
             actions.showList();
         } else if ("compact".equals(sub)) {
-            actions.triggerCompact();
+            if (args.length >= 2 && args[1] != null
+                    && "cancel".equalsIgnoreCase(args[1].trim())) {
+                actions.cancelCompact();
+            } else {
+                actions.triggerCompact();
+            }
+        } else if ("export".equals(sub)) {
+            if (args.length >= 2 && args[1] != null
+                    && "cancel".equalsIgnoreCase(args[1].trim())) {
+                actions.cancelExport();
+            } else {
+                String requestedId = (args.length >= 2 && args[1] != null && !args[1].trim().isEmpty())
+                    ? args[1].trim() : null;
+                actions.triggerExport(requestedId);
+            }
         } else if ("verify".equals(sub)) {
             if (args.length >= 2 && args[1] != null
                     && "cancel".equalsIgnoreCase(args[1].trim())) {
@@ -185,6 +206,22 @@ public final class WorldBackupCommand extends CommandBase {
         } else {
             actions.showStatus();
         }
+    }
+
+    static String selectLatestVisibleVersionId(List<BackupVersion> allVersions) {
+        if (allVersions == null || allVersions.isEmpty()) {
+            return null;
+        }
+        BackupVersion best = null;
+        for (BackupVersion v : allVersions) {
+            if (v == null || !v.isVisible()) continue;
+            if (best == null || v.getCreatedAt() > best.getCreatedAt()
+                    || (v.getCreatedAt() == best.getCreatedAt()
+                        && v.getId().compareTo(best.getId()) < 0)) {
+                best = v;
+            }
+        }
+        return best == null ? null : best.getId();
     }
 
     static List<String> formatListLines(List<BackupVersion> allVersions, int maxItems,
@@ -393,9 +430,19 @@ public final class WorldBackupCommand extends CommandBase {
                 return;
             }
             final IntegratedServer originServer = server;
-            boolean accepted = coordinator.requestMaintenance(
-                () -> new BackupManagerService().compact(repository, worldId),
+            boolean accepted = coordinator.requestCancellableMaintenance(
+                BackupCoordinator.MaintenanceKind.COMPACT,
+                cancellation -> new BackupManagerService().compact(repository, worldId, cancellation),
                 new BackupCoordinator.MaintenanceCallback<BackupManagerService.CompactResult>() {
+                    private void sendIfSameWorld(String key, Object... args) {
+                        Minecraft cur = Minecraft.getMinecraft();
+                        if (cur == null || cur.world == null || cur.player == null
+                                || cur.getIntegratedServer() != originServer) {
+                            return;
+                        }
+                        cur.player.sendMessage(new TextComponentTranslation(key, args));
+                    }
+
                     private void sendRawIfSameWorld(String text) {
                         Minecraft cur = Minecraft.getMinecraft();
                         if (cur == null || cur.world == null || cur.player == null
@@ -413,12 +460,127 @@ public final class WorldBackupCommand extends CommandBase {
 
                     @Override
                     public void failed(Throwable failure) {
-                        sendRawIfSameWorld(I18n.format("worldbackup.command.compact.failed",
-                            BackupErrorFormatter.format(failure, (k, args) -> I18n.format(k, args))));
+                        if ("worldbackup.error.cancelled".equals(BackupErrorFormatter.key(failure))) {
+                            sendIfSameWorld("worldbackup.command.compact.cancelled");
+                        } else {
+                            sendRawIfSameWorld(I18n.format("worldbackup.command.compact.failed",
+                                BackupErrorFormatter.format(failure, (k, args) -> I18n.format(k, args))));
+                        }
                     }
                 });
             if (accepted) {
                 sendMessage("worldbackup.command.compact.started");
+            }
+        }
+
+        @Override
+        public void cancelCompact() {
+            if (coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.COMPACT)) {
+                sendMessage("worldbackup.command.compact.cancelling");
+            } else {
+                sendMessage("worldbackup.command.compact.not_running");
+            }
+        }
+
+        @Override
+        public void triggerExport(String versionIdOrNull) {
+            Minecraft mc = Minecraft.getMinecraft();
+            IntegratedServer server = loadedServer();
+            if (mc == null || server == null) {
+                sendMessage("worldbackup.command.singleplayer_only");
+                return;
+            }
+            final Path gameDir = mc.gameDir.toPath();
+            final Path repository;
+            final String worldId;
+            try {
+                worldId = PortablePaths.requireSafeBasename(server.getFolderName());
+                Path backupRoot = ConfigSnapshot.resolveBackupRoot(gameDir);
+                repository = backupRoot.resolve(worldId);
+            } catch (Throwable failure) {
+                sender.sendMessage(new TextComponentString(
+                    BackupErrorFormatter.format(failure, (k, args) -> I18n.format(k, args))));
+                return;
+            }
+            final IntegratedServer originServer = server;
+            final String requestedId = versionIdOrNull;
+            boolean accepted = coordinator.requestExport(
+                (cancellation, progress) -> {
+                    String targetId = requestedId;
+                    Lock readLock = RepositoryLocks.readLock(repository);
+                    readLock.lock();
+                    try {
+                        if (!BackupManagerListLoader.hasCatalog(repository)) {
+                            throw new BackupException("worldbackup.command.list.empty");
+                        }
+                        if (targetId == null) {
+                            CatalogStore.StampedCatalog stamped = new BackupManagerService()
+                                .loadStamped(repository, worldId, cancellation);
+                            BackupCatalog catalog = stamped.getCatalog();
+                            targetId = catalog == null ? null
+                                : selectLatestVisibleVersionId(catalog.getVersions());
+                        }
+                    } finally {
+                        readLock.unlock();
+                    }
+                    if (targetId == null) {
+                        throw new BackupException("worldbackup.command.list.empty");
+                    }
+                    return new WorldZipExporter().exportWorldZip(
+                        gameDir, worldId, repository, targetId, cancellation, progress);
+                },
+                new BackupCoordinator.ExportCallback() {
+                    private void sendIfSameWorld(String key, Object... args) {
+                        Minecraft cur = Minecraft.getMinecraft();
+                        if (cur == null || cur.world == null || cur.player == null
+                                || cur.getIntegratedServer() != originServer) {
+                            return;
+                        }
+                        cur.player.sendMessage(new TextComponentTranslation(key, args));
+                    }
+
+                    private void sendRawIfSameWorld(String text) {
+                        Minecraft cur = Minecraft.getMinecraft();
+                        if (cur == null || cur.world == null || cur.player == null
+                                || cur.getIntegratedServer() != originServer) {
+                            return;
+                        }
+                        cur.player.sendMessage(new TextComponentString(text));
+                    }
+
+                    @Override
+                    public void succeeded(WorldZipExporter.ExportResult result) {
+                        sendIfSameWorld("gui.worldbackup.export.succeeded",
+                            BackupErrorFormatter.sanitizeDisplayText(result.getFileName()),
+                            BackupManagerHeaderFormatter.formatBytes(result.getZipBytes()));
+                    }
+
+                    @Override
+                    public void cancelled() {
+                        sendIfSameWorld("worldbackup.command.export.cancelled");
+                    }
+
+                    @Override
+                    public void failed(Throwable failure) {
+                        if ("worldbackup.command.list.empty".equals(BackupErrorFormatter.key(failure))) {
+                            sendIfSameWorld("worldbackup.command.list.empty");
+                        } else {
+                            sendRawIfSameWorld(I18n.format("worldbackup.command.export.failed",
+                                BackupErrorFormatter.format(failure, (k, args) -> I18n.format(k, args))));
+                        }
+                    }
+                });
+            if (accepted) {
+                sendMessage("worldbackup.command.export.started");
+            }
+        }
+
+        @Override
+        public void cancelExport() {
+            if (coordinator.cancelExport()) {
+                sendMessage("worldbackup.command.export.cancelling");
+            } else {
+                sendMessage("worldbackup.command.export.not_running");
             }
         }
 
@@ -443,6 +605,7 @@ public final class WorldBackupCommand extends CommandBase {
             }
             final IntegratedServer originServer = server;
             boolean accepted = coordinator.requestCancellableMaintenance(
+                BackupCoordinator.MaintenanceKind.VERIFY,
                 cancellation -> new BackupManagerService().auditIntegrity(
                     repository, worldId, cancellation, ProgressSink.NONE),
                 new BackupCoordinator.MaintenanceCallback<RepositoryIntegrityAuditor.AuditReport>() {
@@ -511,7 +674,7 @@ public final class WorldBackupCommand extends CommandBase {
 
         @Override
         public void cancelVerifyIntegrity() {
-            if (coordinator.cancelMaintenance()) {
+            if (coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.VERIFY)) {
                 sendMessage("worldbackup.command.verify.cancelling");
             } else {
                 sendMessage("worldbackup.command.verify.not_running");

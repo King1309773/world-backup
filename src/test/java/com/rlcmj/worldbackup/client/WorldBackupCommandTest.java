@@ -44,12 +44,17 @@ public class WorldBackupCommandTest {
         assertTrue(actions.calls.isEmpty());
         assertEquals(Arrays.asList("worldbackup.error.invalid_label"), actions.messages);
 
-        // /worldbackup status, list, compact
+        // /worldbackup status, list, compact, compact cancel, export, export <id>, export cancel
         actions.calls.clear();
         WorldBackupCommand.executeArgs(new String[] { "status" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "list" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "compact" }, actions);
-        assertEquals(Arrays.asList("status", "list", "compact"), actions.calls);
+        WorldBackupCommand.executeArgs(new String[] { "compact", "cancel" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "export" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "export", "20261229-120000-000-abcdef01" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "export", "cancel" }, actions);
+        assertEquals(Arrays.asList("status", "list", "compact", "compact:cancel",
+            "export:latest", "export:20261229-120000-000-abcdef01", "export:cancel"), actions.calls);
 
         // /worldbackup verify & /worldbackup verify cancel
         actions.calls.clear();
@@ -66,7 +71,7 @@ public class WorldBackupCommandTest {
             actions.messages);
 
         // Tab completions
-        assertEquals(Arrays.asList("now", "milestone", "status", "list", "compact", "verify"),
+        assertEquals(Arrays.asList("now", "milestone", "status", "list", "compact", "export", "verify"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "" }));
         assertEquals(Arrays.asList("milestone"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "mi" }));
@@ -74,10 +79,16 @@ public class WorldBackupCommandTest {
             WorldBackupCommand.tabCompleteArgs(new String[] { "li" }));
         assertEquals(Arrays.asList("compact"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "co" }));
+        assertEquals(Arrays.asList("export"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "ex" }));
         assertEquals(Arrays.asList("verify"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "ve" }));
         assertEquals(Arrays.asList("cancel"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "verify", "c" }));
+        assertEquals(Arrays.asList("cancel"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "compact", "c" }));
+        assertEquals(Arrays.asList("cancel"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "export", "c" }));
         assertTrue(WorldBackupCommand.tabCompleteArgs(new String[] { "now", "extra" }).isEmpty());
     }
 
@@ -90,9 +101,11 @@ public class WorldBackupCommandTest {
         WorldBackupCommand.executeArgs(new String[] { "status" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "list" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "compact" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "export" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "verify" }, actions);
         assertTrue(actions.calls.isEmpty());
         assertEquals(Arrays.asList(
+            "worldbackup.command.singleplayer_only",
             "worldbackup.command.singleplayer_only",
             "worldbackup.command.singleplayer_only",
             "worldbackup.command.singleplayer_only",
@@ -137,6 +150,19 @@ public class WorldBackupCommandTest {
             .contains("pack-bad.wbpk"));
         assertTrue(WorldBackupCommand.formatCompactOutcome(true, null, 0L, raw)
             .startsWith("gui.worldbackup.status.compact_blocked_generic"));
+
+        // selectLatestVisibleVersionId ignores hidden versions and uses id-ascending tie-break matching BackupListState
+        assertNull(WorldBackupCommand.selectLatestVisibleVersionId(Collections.emptyList()));
+        assertNull(WorldBackupCommand.selectLatestVisibleVersionId(Collections.singletonList(hidden)));
+        assertEquals("v2", WorldBackupCommand.selectLatestVisibleVersionId(
+            Arrays.asList(hidden, older, newerPinned)));
+        BackupVersion tieA = new BackupVersion("a-id", 1_700_000_500_000L, BackupTrigger.MANUAL,
+            BackupMode.FULL, "a.zip", null, null, true, 10L, 10L, 1L,
+            new SnapshotManifest(), Collections.emptyList(), Collections.emptyList());
+        BackupVersion tieB = new BackupVersion("b-id", 1_700_000_500_000L, BackupTrigger.MANUAL,
+            BackupMode.FULL, "b.zip", null, null, true, 10L, 10L, 1L,
+            new SnapshotManifest(), Collections.emptyList(), Collections.emptyList());
+        assertEquals("a-id", WorldBackupCommand.selectLatestVisibleVersionId(Arrays.asList(tieB, tieA)));
     }
 
     @Test
@@ -167,6 +193,9 @@ public class WorldBackupCommandTest {
         @Override public void showStatus() { calls.add("status"); }
         @Override public void showList() { calls.add("list"); }
         @Override public void triggerCompact() { calls.add("compact"); }
+        @Override public void cancelCompact() { calls.add("compact:cancel"); }
+        @Override public void triggerExport(String id) { calls.add("export:" + (id == null ? "latest" : id)); }
+        @Override public void cancelExport() { calls.add("export:cancel"); }
         @Override public void triggerVerifyIntegrity() { calls.add("verify"); }
         @Override public void cancelVerifyIntegrity() { calls.add("verify:cancel"); }
         @Override public void sendMessage(String key, Object... args) { messages.add(key); }
