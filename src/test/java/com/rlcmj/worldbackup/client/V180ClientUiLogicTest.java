@@ -211,7 +211,11 @@ public class V180ClientUiLogicTest {
             "gui.worldbackup.details_screen.verify_cancelled",
             "gui.worldbackup.details_screen.verify_healthy",
             "gui.worldbackup.details_screen.verify_corrupt",
-            "gui.worldbackup.details_screen.verify_corrupt_pack"
+            "gui.worldbackup.details_screen.verify_corrupt_pack",
+            "gui.worldbackup.details_screen.compare_prev",
+            "gui.worldbackup.details_screen.compare_initial",
+            "gui.worldbackup.details_screen.compare_version",
+            "gui.worldbackup.details_screen.meta_chain"
         };
         for (String key : requiredV180Keys) {
             assertTrue("Missing EN key: " + key, en.containsKey(key) && !en.get(key).trim().isEmpty());

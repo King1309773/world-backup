@@ -348,3 +348,7 @@ gui.worldbackup.details_screen.verify_cancelled=已取消深度完整性校验�
 gui.worldbackup.details_screen.verify_healthy=深度校验通过：%s 个恢复点全部完好（%s 个块、%s 个 ZIP，共 %s）。
 gui.worldbackup.details_screen.verify_corrupt=深度校验发现损坏：%s/%s 个恢复点受影响，%s 个损坏数据包。
 gui.worldbackup.details_screen.verify_corrupt_pack=深度校验发现损坏：%s/%s 个恢复点，%s 个损坏数据包（首个：%s）。
+gui.worldbackup.details_screen.compare_prev=对比：上一版本
+gui.worldbackup.details_screen.compare_initial=对比：初始基线
+gui.worldbackup.details_screen.compare_version=对比：%s
+gui.worldbackup.details_screen.meta_chain=父链 %s · 基线 %s

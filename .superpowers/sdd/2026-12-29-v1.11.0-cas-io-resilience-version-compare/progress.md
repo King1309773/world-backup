@@ -6,3 +6,4 @@
 
 - Task 1: verified full offline suite (`PackStore.PackReadSession` LRU-bounded channels, reusable `Deflater`/`Inflater`/`MessageDigest`, `PackIndex.locateAll` failover, Windows `0x400` reparse-point checks, and version bump to `1.11.0`).
 - Task 2: verified full offline suite (`PackReadSession` + failover wired into `BackupRestorer`, `WorldZipExporter`, `PackCompactor`, and memory-bounded `RepositoryIntegrityAuditor`).
+- Task 3: verified full offline `clean test build` (`GuiBackupDetails` any-version baseline comparison + `Left`/`Right` keys + legacy parent/base chain metadata, `GuiBackupManager` top-button clearance, symmetric lang keys, `README.md`, `CHANGELOG.md`).

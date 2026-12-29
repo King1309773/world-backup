@@ -348,3 +348,7 @@ gui.worldbackup.details_screen.verify_cancelled=Deep integrity audit cancelled.
 gui.worldbackup.details_screen.verify_healthy=Integrity OK: %s version(s) healthy (%s blobs, %s ZIPs, %s verified).
 gui.worldbackup.details_screen.verify_corrupt=Integrity damage: %s/%s version(s) affected, %s corrupt pack(s).
 gui.worldbackup.details_screen.verify_corrupt_pack=Integrity damage: %s/%s version(s), %s corrupt pack(s) (first: %s).
+gui.worldbackup.details_screen.compare_prev=Compare: Previous
+gui.worldbackup.details_screen.compare_initial=Compare: Initial (All)
+gui.worldbackup.details_screen.compare_version=Compare: %s
+gui.worldbackup.details_screen.meta_chain=Parent %s · Base %s
