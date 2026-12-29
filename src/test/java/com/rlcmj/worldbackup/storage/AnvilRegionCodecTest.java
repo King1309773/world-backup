@@ -130,6 +130,53 @@ public class AnvilRegionCodecTest {
         Path pOverlap = temp.newFile("overlap.mca").toPath();
         Files.write(pOverlap, overlap);
         assertNull(AnvilRegionCodec.split(pOverlap, new BackupCancellation()));
+        assertNull(AnvilRegionCodec.splitStreaming(pOverlap, new BackupCancellation(),
+            AnvilRegionCodec.BlobSink.DISCARD));
+        assertNull(AnvilRegionCodec.computeChunkContentHash(pOverlap, new BackupCancellation()));
+    }
+
+    @Test public void splitStreamingMatchesSplitRecipeAndContentHashWithoutRetainingPayloads()
+            throws Exception {
+        byte[] chunkA = fakeChunkPayload(1200, 11L);
+        byte[] chunkB = fakeChunkPayload(5000, 22L);
+        byte[] region = new byte[7 * 4096];
+        putLocation(region, 12, 2, 1);
+        putTimestamp(region, 12, 333);
+        System.arraycopy(chunkA, 0, region, 2 * 4096, chunkA.length);
+        // sector 3 is non-zero gap
+        region[3 * 4096 + 15] = (byte) 0x7E;
+        putLocation(region, 3, 4, 2);
+        putTimestamp(region, 3, 444);
+        System.arraycopy(chunkB, 0, region, 4 * 4096, chunkB.length);
+
+        Path source = temp.newFile("stream.mca").toPath();
+        Files.write(source, region);
+
+        AnvilRegionCodec.SplitRegion buffered = AnvilRegionCodec.split(source, new BackupCancellation());
+        assertNotNull(buffered);
+
+        Map<String, byte[]> streamedBlobs = new HashMap<>();
+        AnvilRegionCodec.SplitSummary summary = AnvilRegionCodec.splitStreaming(
+            source, new BackupCancellation(), (sha, bytes, kind, compressible) -> {
+                assertFalse("Empty hash", sha.isEmpty());
+                streamedBlobs.put(sha, bytes.clone());
+            });
+        assertNotNull(summary);
+        assertEquals(buffered.chunkContentHash, summary.chunkContentHash);
+        assertEquals(buffered.chunkContentHash,
+            AnvilRegionCodec.computeChunkContentHash(source, new BackupCancellation()));
+        assertEquals(buffered.headerSha256, summary.recipe.headerSha256);
+        assertEquals(buffered.totalSectors, summary.recipe.totalSectors);
+        assertEquals(buffered.chunks.size(), summary.recipe.chunks.size());
+        assertEquals(buffered.gaps.size(), summary.recipe.gaps.size());
+        // Recipe chunks must be sorted by slot just like SplitRegion.toRecipe()
+        assertEquals(3, summary.recipe.chunks.get(0).slot);
+        assertEquals(12, summary.recipe.chunks.get(1).slot);
+
+        Path restored = temp.getRoot().toPath().resolve("stream-restored.mca");
+        AnvilRegionCodec.reconstruct(summary.recipe, streamedBlobs::get, restored,
+            new BackupCancellation());
+        assertArrayEquals(region, Files.readAllBytes(restored));
     }
 
     private static byte[] fakeChunkPayload(int bodySize, long seed) throws IOException {

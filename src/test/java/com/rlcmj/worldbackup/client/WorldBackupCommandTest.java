@@ -1,10 +1,16 @@
 package com.rlcmj.worldbackup.client;
 
+import com.rlcmj.worldbackup.core.BackupMode;
+import com.rlcmj.worldbackup.core.BackupTrigger;
 import com.rlcmj.worldbackup.core.BackupVersion;
+import com.rlcmj.worldbackup.core.SnapshotManifest;
+import com.rlcmj.worldbackup.storage.BackupManagerService;
 import org.junit.Test;
 
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.*;
@@ -12,7 +18,7 @@ import static org.junit.Assert.*;
 public class WorldBackupCommandTest {
 
     @Test
-    public void executesNowMilestoneStatusAndUsageSubcommands() {
+    public void executesNowMilestoneStatusListCompactVerifyAndUsageSubcommands() {
         RecordingActions actions = new RecordingActions();
 
         // /worldbackup now
@@ -38,10 +44,12 @@ public class WorldBackupCommandTest {
         assertTrue(actions.calls.isEmpty());
         assertEquals(Arrays.asList("worldbackup.error.invalid_label"), actions.messages);
 
-        // /worldbackup status
+        // /worldbackup status, list, compact
         actions.calls.clear();
         WorldBackupCommand.executeArgs(new String[] { "status" }, actions);
-        assertEquals(Arrays.asList("status"), actions.calls);
+        WorldBackupCommand.executeArgs(new String[] { "list" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "compact" }, actions);
+        assertEquals(Arrays.asList("status", "list", "compact"), actions.calls);
 
         // /worldbackup verify & /worldbackup verify cancel
         actions.calls.clear();
@@ -58,10 +66,14 @@ public class WorldBackupCommandTest {
             actions.messages);
 
         // Tab completions
-        assertEquals(Arrays.asList("now", "milestone", "status", "verify"),
+        assertEquals(Arrays.asList("now", "milestone", "status", "list", "compact", "verify"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "" }));
         assertEquals(Arrays.asList("milestone"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "mi" }));
+        assertEquals(Arrays.asList("list"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "li" }));
+        assertEquals(Arrays.asList("compact"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "co" }));
         assertEquals(Arrays.asList("verify"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "ve" }));
         assertEquals(Arrays.asList("cancel"),
@@ -76,13 +88,72 @@ public class WorldBackupCommandTest {
         WorldBackupCommand.executeArgs(new String[] { "now" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "milestone", "Test" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "status" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "list" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "compact" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "verify" }, actions);
         assertTrue(actions.calls.isEmpty());
         assertEquals(Arrays.asList(
             "worldbackup.command.singleplayer_only",
             "worldbackup.command.singleplayer_only",
             "worldbackup.command.singleplayer_only",
+            "worldbackup.command.singleplayer_only",
+            "worldbackup.command.singleplayer_only",
             "worldbackup.command.singleplayer_only"), actions.messages);
+    }
+
+    @Test
+    public void formatsListLinesAndCompactResultsCleanly() {
+        ProgressDisplayModel.Translator raw = (k, args) -> k + Arrays.toString(args);
+        assertEquals(Collections.singletonList("worldbackup.command.list.empty[]"),
+            WorldBackupCommand.formatListLines(Collections.emptyList(), 5, ZoneOffset.UTC, raw));
+
+        BackupVersion hidden = new BackupVersion("v0", 1_700_000_000_000L, BackupTrigger.SCHEDULED,
+            BackupMode.FULL, "v0-full.zip", null, null, false, 100L, 50L, 10L,
+            new SnapshotManifest(), Collections.emptyList(), Collections.emptyList());
+        BackupVersion older = new BackupVersion("v1", 1_700_000_060_000L, BackupTrigger.SCHEDULED,
+            BackupMode.INCREMENTAL, "v1-delta.zip", "v0", "v0", true, 200L, 1024L, 10L,
+            new SnapshotManifest(), Collections.emptyList(), Collections.emptyList());
+        BackupVersion newerPinned = new BackupVersion("v2", 1_700_000_120_000L, BackupTrigger.MANUAL,
+            BackupMode.FULL, "v2-full.zip", null, null, true, 300L, 2048L, 20L,
+            new SnapshotManifest(), Collections.emptyList(), Collections.emptyList())
+            .withMetadata("Pre-Boss", true);
+
+        List<String> lines = WorldBackupCommand.formatListLines(
+            Arrays.asList(hidden, older, newerPinned), 5, ZoneOffset.UTC, raw);
+        assertEquals(3, lines.size());
+        assertTrue(lines.get(0).contains("[2, 2]"));
+        assertTrue(lines.get(1).startsWith("worldbackup.command.list.entry_labeled"));
+        assertTrue(lines.get(1).contains("Pre-Boss"));
+        assertTrue(lines.get(1).contains("gui.worldbackup.pinned_marker"));
+        assertTrue(lines.get(2).startsWith("worldbackup.command.list.entry["));
+
+        assertTrue(WorldBackupCommand.formatCompactResult(null, raw)
+            .startsWith("gui.worldbackup.status.compact_clean"));
+        assertTrue(WorldBackupCommand.formatCompactOutcome(false, null, 0L, raw)
+            .startsWith("gui.worldbackup.status.compact_clean"));
+        assertTrue(WorldBackupCommand.formatCompactOutcome(false, null, 2048L, raw)
+            .startsWith("gui.worldbackup.status.compact_reclaimed"));
+        assertTrue(WorldBackupCommand.formatCompactOutcome(true, "pack-bad.wbpk", 0L, raw)
+            .contains("pack-bad.wbpk"));
+        assertTrue(WorldBackupCommand.formatCompactOutcome(true, null, 0L, raw)
+            .startsWith("gui.worldbackup.status.compact_blocked_generic"));
+    }
+
+    @Test
+    public void formatsSafetyCopyPrimaryAndHintLinesCleanly() {
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+        fmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        String primary = GuiBackupManager.formatSafetyPrimaryLine(
+            "World1", "World1-20261009-010203-004", fmt);
+        assertEquals("2026-10-09 01:02:03  World1-20261009-010203-004", primary);
+        assertEquals("CustomName",
+            GuiBackupManager.formatSafetyPrimaryLine("World1", "CustomName", fmt));
+
+        ProgressDisplayModel.Translator raw = (k, args) -> k + Arrays.toString(args);
+        assertEquals("gui.worldbackup.safety_hint_size[2.0 KiB]",
+            GuiBackupManager.formatSafetyHintLine(2048L, raw));
+        assertEquals("gui.worldbackup.safety_hint[]",
+            GuiBackupManager.formatSafetyHintLine(-1L, raw));
     }
 
     private static final class RecordingActions implements WorldBackupCommand.CommandActions {
@@ -94,6 +165,8 @@ public class WorldBackupCommandTest {
         @Override public void triggerManualBackup() { calls.add("now"); }
         @Override public void triggerMilestoneBackup(String label) { calls.add("milestone:" + label); }
         @Override public void showStatus() { calls.add("status"); }
+        @Override public void showList() { calls.add("list"); }
+        @Override public void triggerCompact() { calls.add("compact"); }
         @Override public void triggerVerifyIntegrity() { calls.add("verify"); }
         @Override public void cancelVerifyIntegrity() { calls.add("verify:cancel"); }
         @Override public void sendMessage(String key, Object... args) { messages.add(key); }

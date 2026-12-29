@@ -473,6 +473,7 @@ public final class WorldSnapshotController {
         private final Path stagingBase;
         private final SpaceProbe spaceProbe;
         private final FileCopier copier;
+        private final DosAttributeReader dosAttributes;
 
         NioSnapshotStager(Path stagingBase) {
             this(stagingBase, store -> store.getUsableSpace(),
@@ -496,10 +497,16 @@ public final class WorldSnapshotController {
         }
 
         NioSnapshotStager(Path stagingBase, SpaceProbe spaceProbe, FileCopier copier) {
+            this(stagingBase, spaceProbe, copier, DEFAULT_DOS_READER);
+        }
+
+        NioSnapshotStager(Path stagingBase, SpaceProbe spaceProbe, FileCopier copier,
+                          DosAttributeReader dosAttributes) {
             this.stagingBase = Objects.requireNonNull(stagingBase, "stagingBase")
                 .toAbsolutePath().normalize();
             this.spaceProbe = Objects.requireNonNull(spaceProbe, "spaceProbe");
             this.copier = Objects.requireNonNull(copier, "copier");
+            this.dosAttributes = Objects.requireNonNull(dosAttributes, "dosAttributes");
         }
 
         @Override public StagedSnapshot stage(Path source) throws IOException, BackupException {
@@ -553,12 +560,12 @@ public final class WorldSnapshotController {
             }
             long housekeepingStarted = System.nanoTime();
             ProgressStep housekeeping = progress.begin(ProgressStage.CLEANUP, ProgressUnit.NONE, -1);
-            sweepOrphans(resolvedBase, cancellation);
+            sweepOrphans(resolvedBase, cancellation, dosAttributes);
             housekeeping.complete();
             long housekeepingNanos = System.nanoTime() - housekeepingStarted;
             long scanStarted = System.nanoTime();
             ProgressStep scanning = progress.begin(ProgressStage.SCAN_FILES, ProgressUnit.FILES, -1);
-            SnapshotPlan plan = inspectTree(resolvedSource, cancellation, scanning, effectiveExclusion);
+            SnapshotPlan plan = inspectTree(resolvedSource, cancellation, scanning, effectiveExclusion, dosAttributes);
             scanning.complete();
             long scanNanos = System.nanoTime() - scanStarted;
             SnapshotManifest inherited = new SnapshotManifest();
@@ -594,7 +601,7 @@ public final class WorldSnapshotController {
             try {
                 long copyStarted = System.nanoTime();
                 ProgressStep copying = progress.begin(ProgressStage.STAGE_FILES, ProgressUnit.BYTES, bytes);
-                copyTree(resolvedSource, staged, plan, candidates, copier, cancellation, copying);
+                copyTree(resolvedSource, staged, plan, candidates, copier, cancellation, copying, dosAttributes);
                 copying.complete();
                 long copyNanos = System.nanoTime() - copyStarted;
                 cancellation.check();
@@ -606,7 +613,7 @@ public final class WorldSnapshotController {
                     new SnapshotInput(staged, inherited, observed, stagedPaths, parentPlan));
             } catch (IOException | RuntimeException failure) {
                 try {
-                    deleteTree(staged);
+                    deleteTree(staged, dosAttributes);
                 } catch (IOException cleanupFailure) {
                     failure.addSuppressed(cleanupFailure);
                 }
@@ -673,7 +680,8 @@ public final class WorldSnapshotController {
 
         private static SnapshotPlan inspectTree(Path source,
                                                 BackupCancellation cancellation, ProgressStep progress,
-                                                PathExclusionMatcher exclusion)
+                                                PathExclusionMatcher exclusion,
+                                                DosAttributeReader dosAttributes)
                 throws IOException {
             PathExclusionMatcher effectiveExclusion = exclusion == null
                 ? PathExclusionMatcher.NONE : exclusion;
@@ -684,7 +692,7 @@ public final class WorldSnapshotController {
                 @Override public FileVisitResult preVisitDirectory(Path directory,
                         BasicFileAttributes attributes) throws IOException {
                     cancellation.check();
-                    requireDirectory(source, directory, attributes);
+                    requireDirectory(source, directory, attributes, dosAttributes);
                     if (!directory.equals(source)) {
                         String relDir = SnapshotManifest.normalizePath(
                             source.relativize(directory).toString());
@@ -692,20 +700,20 @@ public final class WorldSnapshotController {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
                     }
-                    directories.add(SnapshotEntry.capture(source, directory, attributes));
+                    directories.add(SnapshotEntry.capture(source, directory, attributes, dosAttributes));
                     return FileVisitResult.CONTINUE;
                 }
 
                 @Override public FileVisitResult visitFile(Path file,
                         BasicFileAttributes attributes) throws IOException {
                     cancellation.check();
-                    requireRegularFile(source, file, attributes);
+                    requireRegularFile(source, file, attributes, dosAttributes);
                     String relFile = SnapshotManifest.normalizePath(
                         source.relativize(file).toString());
                     if ("session.lock".equals(relFile) || effectiveExclusion.isExcluded(relFile)) {
                         return FileVisitResult.CONTINUE;
                     }
-                    SnapshotEntry entry = SnapshotEntry.capture(source, file, attributes);
+                    SnapshotEntry entry = SnapshotEntry.capture(source, file, attributes, dosAttributes);
                     long current = total.get();
                     if (Long.MAX_VALUE - current < entry.size) {
                         throw new IOException("World snapshot size overflow");
@@ -726,12 +734,13 @@ public final class WorldSnapshotController {
         private static void copyTree(Path source, Path target, SnapshotPlan plan,
                                      List<SnapshotEntry> candidates,
                                      FileCopier copier,
-                                     BackupCancellation cancellation, ProgressStep progress)
+                                     BackupCancellation cancellation, ProgressStep progress,
+                                     DosAttributeReader dosAttributes)
                 throws IOException {
             for (SnapshotEntry entry : plan.directories) {
                 cancellation.check();
                 Path directory = source.resolve(entry.relative);
-                entry.verifyDirectory(source, directory);
+                entry.verifyDirectory(source, directory, dosAttributes);
                 if (!entry.relative.toString().isEmpty()) {
                     Files.createDirectory(target.resolve(entry.relative));
                 }
@@ -740,11 +749,11 @@ public final class WorldSnapshotController {
             for (SnapshotEntry entry : candidates) {
                 cancellation.check();
                 Path file = source.resolve(entry.relative);
-                entry.verifyFile(source, file);
+                entry.verifyFile(source, file, dosAttributes);
                 Path destination = target.resolve(entry.relative);
                 copier.copy(file, destination, cancellation, progress);
                 cancellation.check();
-                entry.verifyFile(source, file);
+                entry.verifyFile(source, file, dosAttributes);
                 Files.setLastModifiedTime(destination, entry.modifiedTime);
                 BasicFileAttributes destinationAttributes = Files.readAttributes(
                     destination, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
@@ -761,11 +770,11 @@ public final class WorldSnapshotController {
             // Verify directories too so ancestor replacements and inventory changes cannot hide.
             for (SnapshotEntry entry : plan.directories) {
                 cancellation.check();
-                entry.verifyDirectory(source, source.resolve(entry.relative));
+                entry.verifyDirectory(source, source.resolve(entry.relative), dosAttributes);
             }
             for (SnapshotEntry entry : plan.files) {
                 cancellation.check();
-                entry.verifyFile(source, source.resolve(entry.relative));
+                entry.verifyFile(source, source.resolve(entry.relative), dosAttributes);
             }
         }
 
@@ -775,7 +784,8 @@ public final class WorldSnapshotController {
             SnapshotFileCopier.copy(source, target, cancellation);
         }
 
-        private static void sweepOrphans(Path base, BackupCancellation cancellation)
+        private static void sweepOrphans(Path base, BackupCancellation cancellation,
+                                         DosAttributeReader dosAttributes)
                 throws IOException {
             try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(base,
                     "snapshot-*")) {
@@ -783,14 +793,17 @@ public final class WorldSnapshotController {
                     cancellation.check();
                     BasicFileAttributes attributes = Files.readAttributes(entry,
                         BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                    Path followed = entry.toRealPath();
-                    Path notFollowed = entry.toRealPath(LinkOption.NOFOLLOW_LINKS);
-                    if (!attributes.isDirectory() || attributes.isSymbolicLink()
-                            || !followed.equals(notFollowed)
-                            || !followed.startsWith(base)) {
+                    if (!attributes.isDirectory() || attributes.isOther()
+                            || attributes.isSymbolicLink()
+                            || isWindowsReparsePoint(entry, dosAttributes)) {
                         continue;
                     }
-                    deleteTree(entry);
+                    Path followed = entry.toRealPath();
+                    Path notFollowed = entry.toRealPath(LinkOption.NOFOLLOW_LINKS);
+                    if (!followed.equals(notFollowed) || !followed.startsWith(base)) {
+                        continue;
+                    }
+                    deleteTree(entry, dosAttributes);
                 }
             }
         }
@@ -802,18 +815,22 @@ public final class WorldSnapshotController {
         }
 
         private static void requireDirectory(Path source, Path path,
-                                             BasicFileAttributes attributes)
+                                             BasicFileAttributes attributes,
+                                             DosAttributeReader dosAttributes)
                 throws IOException {
-            if (!attributes.isDirectory() || attributes.isSymbolicLink()) {
+            if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()
+                    || isWindowsReparsePoint(path, dosAttributes)) {
                 throw new IOException("Unsupported world snapshot directory: " + path);
             }
             requireContainedRealPath(source, path);
         }
 
         private static void requireRegularFile(Path source, Path path,
-                                               BasicFileAttributes attributes)
+                                               BasicFileAttributes attributes,
+                                               DosAttributeReader dosAttributes)
                 throws IOException {
-            if (!attributes.isRegularFile() || attributes.isSymbolicLink()) {
+            if (!attributes.isRegularFile() || attributes.isOther() || attributes.isSymbolicLink()
+                    || isWindowsReparsePoint(path, dosAttributes)) {
                 throw new IOException("Unsupported world snapshot entry: " + path);
             }
             requireContainedRealPath(source, path);
@@ -868,14 +885,21 @@ public final class WorldSnapshotController {
             private static SnapshotEntry capture(Path source, Path path,
                                                  BasicFileAttributes enumerated)
                     throws IOException {
+                return capture(source, path, enumerated, DEFAULT_DOS_READER);
+            }
+
+            private static SnapshotEntry capture(Path source, Path path,
+                                                 BasicFileAttributes enumerated,
+                                                 DosAttributeReader dosAttributes)
+                    throws IOException {
                 // Windows tree walking can supply cached FindData attributes. Establish
                 // the observation using the same fresh NOFOLLOW query as later checks.
                 BasicFileAttributes current = Files.readAttributes(path,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
                 if (enumerated.isDirectory()) {
-                    requireDirectory(source, path, current);
+                    requireDirectory(source, path, current, dosAttributes);
                 } else {
-                    requireRegularFile(source, path, current);
+                    requireRegularFile(source, path, current, dosAttributes);
                 }
                 Object enumeratedKey = enumerated.fileKey();
                 Object currentKey = current.fileKey();
@@ -894,9 +918,14 @@ public final class WorldSnapshotController {
             }
 
             private void verifyDirectory(Path source, Path path) throws IOException {
+                verifyDirectory(source, path, DEFAULT_DOS_READER);
+            }
+
+            private void verifyDirectory(Path source, Path path, DosAttributeReader dosAttributes)
+                    throws IOException {
                 BasicFileAttributes current = Files.readAttributes(path,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                requireDirectory(source, path, current);
+                requireDirectory(source, path, current, dosAttributes);
                 verifyFileKey(path, current);
                 if (!modifiedTime.equals(current.lastModifiedTime())) {
                     throw new IOException("World directory changed while staging snapshot: " + path
@@ -906,9 +935,14 @@ public final class WorldSnapshotController {
             }
 
             private void verifyFile(Path source, Path path) throws IOException {
+                verifyFile(source, path, DEFAULT_DOS_READER);
+            }
+
+            private void verifyFile(Path source, Path path, DosAttributeReader dosAttributes)
+                    throws IOException {
                 BasicFileAttributes current = Files.readAttributes(path,
                     BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                requireRegularFile(source, path, current);
+                requireRegularFile(source, path, current, dosAttributes);
                 verifyFileKey(path, current);
                 if (size != current.size()
                         || modifiedMillis != current.lastModifiedTime().toMillis()) {
@@ -959,19 +993,72 @@ public final class WorldSnapshotController {
         @Override public void close() throws IOException { deleteTree(root); }
     }
 
+    @FunctionalInterface
+    interface DosAttributeReader {
+        Object read(Path path) throws IOException;
+    }
+
+    private static final int WINDOWS_REPARSE_POINT = 0x400;
+    private static final DosAttributeReader DEFAULT_DOS_READER = path ->
+        Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
+
+    private static boolean isWindowsReparsePoint(Path node, DosAttributeReader reader)
+            throws IOException {
+        try {
+            Object flags = reader.read(node);
+            return flags instanceof Number
+                && (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
+        } catch (UnsupportedOperationException unsupported) {
+            return false;
+        }
+    }
+
     private static void deleteTree(Path root) throws IOException {
+        deleteTree(root, DEFAULT_DOS_READER);
+    }
+
+    static void deleteTree(Path root, DosAttributeReader dosAttributes) throws IOException {
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return;
-        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+        Path absoluteRoot = root.toAbsolutePath().normalize();
+        BasicFileAttributes rootAttrs = Files.readAttributes(absoluteRoot,
+            BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (rootAttrs.isSymbolicLink() || rootAttrs.isOther()
+                || Files.isSymbolicLink(absoluteRoot)
+                || isWindowsReparsePoint(absoluteRoot, dosAttributes)
+                || !absoluteRoot.equals(absoluteRoot.toRealPath())) {
+            Files.deleteIfExists(absoluteRoot);
+            return;
+        }
+        Files.walkFileTree(absoluteRoot, new SimpleFileVisitor<Path>() {
+            @Override public FileVisitResult preVisitDirectory(Path directory,
+                    BasicFileAttributes attributes) throws IOException {
+                Path absolute = directory.toAbsolutePath().normalize();
+                if (!absolute.equals(absoluteRoot)) {
+                    if (attributes.isSymbolicLink() || attributes.isOther()
+                            || Files.isSymbolicLink(absolute)
+                            || isWindowsReparsePoint(absolute, dosAttributes)) {
+                        Files.deleteIfExists(absolute);
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    Path real = absolute.toRealPath();
+                    if (!absolute.equals(real) || !real.startsWith(absoluteRoot)) {
+                        Files.deleteIfExists(absolute);
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
             @Override public FileVisitResult visitFile(Path file,
                     BasicFileAttributes attributes) throws IOException {
-                Files.delete(file);
+                Files.deleteIfExists(file);
                 return FileVisitResult.CONTINUE;
             }
 
             @Override public FileVisitResult postVisitDirectory(Path directory,
                     IOException failure) throws IOException {
                 if (failure != null) throw failure;
-                Files.delete(directory);
+                Files.deleteIfExists(directory);
                 return FileVisitResult.CONTINUE;
             }
         });
