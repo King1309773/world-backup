@@ -461,7 +461,9 @@ public final class BackupRepository {
             @Override public java.nio.file.FileVisitResult preVisitDirectory(Path directory,
                     BasicFileAttributes attributes) throws IOException {
                 cancellation.check();
-                if (!attributes.isDirectory() || attributes.isSymbolicLink()
+                if (!attributes.isDirectory() || attributes.isOther()
+                        || attributes.isSymbolicLink()
+                        || RestoredTreeVerifier.isWindowsReparsePoint(directory)
                         || !directory.toAbsolutePath().normalize().equals(directory.toRealPath())) {
                     throw new IOException("Unsafe detached snapshot directory");
                 }
@@ -470,7 +472,9 @@ public final class BackupRepository {
             @Override public java.nio.file.FileVisitResult visitFile(Path file,
                     BasicFileAttributes attributes) throws IOException {
                 cancellation.check();
-                if (!attributes.isRegularFile() || attributes.isSymbolicLink()
+                if (!attributes.isRegularFile() || attributes.isOther()
+                        || attributes.isSymbolicLink()
+                        || RestoredTreeVerifier.isWindowsReparsePoint(file)
                         || !file.toAbsolutePath().normalize().equals(file.toRealPath())) {
                     throw new IOException("Unsafe detached snapshot payload");
                 }
@@ -1841,8 +1845,9 @@ public final class BackupRepository {
         Path lexical = directory.toAbsolutePath().normalize();
         BasicFileAttributes attributes = Files.readAttributes(lexical,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attributes.isDirectory() || attributes.isSymbolicLink()
+        if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()
                 || Files.isSymbolicLink(lexical)
+                || RestoredTreeVerifier.isWindowsReparsePoint(lexical)
                 || !lexical.equals(lexical.toRealPath())) {
             throw new BackupException("worldbackup.error.path_escape", requestedRoot);
         }

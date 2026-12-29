@@ -577,6 +577,41 @@ public class WorldSnapshotControllerTest {
         }
     }
 
+    @Test
+    public void stagerRejectsWindowsReparseDirectoryAndDeleteTreeNeverTraversesReparse() throws Exception {
+        Path game = temporaryFolder.newFolder("game-reparse-stage").toPath().toRealPath();
+        Path world = Files.createDirectories(game.resolve("saves/world"));
+        Files.write(world.resolve("level.dat"), "level".getBytes(StandardCharsets.UTF_8));
+        Path suspiciousDir = Files.createDirectories(world.resolve("region"));
+        Path victim = suspiciousDir.resolve("keep.txt");
+        Files.write(victim, "precious".getBytes(StandardCharsets.UTF_8));
+
+        WorldSnapshotController.DosAttributeReader flagSuspicious = p ->
+            p.toAbsolutePath().normalize().equals(suspiciousDir) ? 0x400 : 0;
+
+        WorldSnapshotController.NioSnapshotStager stager =
+            new WorldSnapshotController.NioSnapshotStager(
+                game.resolve(".worldbackup-staging"),
+                store -> store.getUsableSpace(),
+                (src, dst) -> Files.copy(src, dst),
+                flagSuspicious);
+
+        try {
+            stager.stage(world, new BackupCancellation());
+            org.junit.Assert.fail("Expected IOException rejecting 0x400 reparse directory during staging");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("Unsupported world snapshot"));
+        }
+
+        // Also verify deleteTree never descends into a 0x400 reparse directory
+        try {
+            WorldSnapshotController.deleteTree(world, flagSuspicious);
+        } catch (java.nio.file.DirectoryNotEmptyException expectedOnSimulatedDir) {
+            // Proves deleteTree tried to unlink suspiciousDir directly without walking into it
+        }
+        assertTrue("Child inside reparse dir must not be deleted", Files.exists(victim));
+    }
+
     private static final class FakeServer implements WorldSnapshotController.SnapshotServer {
         private final List<String> calls;
         private final List<WorldSnapshotController.SnapshotWorld> worlds;

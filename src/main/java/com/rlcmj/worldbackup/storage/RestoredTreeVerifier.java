@@ -35,6 +35,14 @@ import java.util.Set;
 final class RestoredTreeVerifier {
     private static final int WINDOWS_REPARSE_POINT = 0x400;
 
+    @FunctionalInterface
+    interface DosAttributeReader {
+        Object read(Path path) throws IOException;
+    }
+
+    private static final DosAttributeReader DEFAULT_DOS_READER = path ->
+        Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
+
     private RestoredTreeVerifier() { }
 
     static void verifyMeasuredTree(Path restored, SnapshotManifest expected, ProgressSink progress,
@@ -182,6 +190,7 @@ final class RestoredTreeVerifier {
             LinkOption.NOFOLLOW_LINKS);
         Path absolute = directory.toAbsolutePath().normalize();
         if (!current.isDirectory() || current.isSymbolicLink() || current.isOther()
+                || isWindowsReparsePoint(directory)
                 || !absolute.equals(absolute.toRealPath()) || !absolute.startsWith(root)) {
             throw new IOException("Unsafe restored node: " + directory);
         }
@@ -191,15 +200,19 @@ final class RestoredTreeVerifier {
             throws IOException {
         Path absolute = file.toAbsolutePath().normalize();
         if (!observed.isRegularFile() || observed.isSymbolicLink() || observed.isOther()
+                || isWindowsReparsePoint(file)
                 || !absolute.startsWith(root)) {
             throw new IOException("Unsafe restored node: " + file);
         }
     }
 
     static boolean isWindowsReparsePoint(Path node) throws IOException {
+        return isWindowsReparsePoint(node, DEFAULT_DOS_READER);
+    }
+
+    static boolean isWindowsReparsePoint(Path node, DosAttributeReader reader) throws IOException {
         try {
-            Object flags = Files.getAttribute(node, "dos:attributes",
-                LinkOption.NOFOLLOW_LINKS);
+            Object flags = reader.read(node);
             return flags instanceof Number
                 && (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
         } catch (UnsupportedOperationException unsupported) {
@@ -228,6 +241,7 @@ final class RestoredTreeVerifier {
         BasicFileAttributes after = Files.readAttributes(file, BasicFileAttributes.class,
             LinkOption.NOFOLLOW_LINKS);
         if (!after.isRegularFile() || after.isSymbolicLink() || after.isOther()
+                || isWindowsReparsePoint(file)
                 || !sameFileState(before, after) || size != before.size()) {
             throw new IOException("Restored file changed during verification: " + file);
         }
@@ -259,14 +273,20 @@ final class RestoredTreeVerifier {
     }
 
     static Path resolveArchive(Path repository, String archiveName) throws BackupException {
+        return resolveArchive(repository, archiveName, DEFAULT_DOS_READER);
+    }
+
+    static Path resolveArchive(Path repository, String archiveName, DosAttributeReader dosReader)
+            throws BackupException {
         String safe = PortablePaths.requireSafeBasename(archiveName);
         Path archive = repository.resolve(safe).normalize();
         requireDirectChild(repository, archive, archiveName);
         try {
             BasicFileAttributes attributes = Files.readAttributes(archive,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attributes.isRegularFile() || attributes.isSymbolicLink()
+            if (!attributes.isRegularFile() || attributes.isOther() || attributes.isSymbolicLink()
                     || Files.isSymbolicLink(archive)
+                    || isWindowsReparsePoint(archive, dosReader)
                     || !archive.toRealPath().getParent().equals(repository)) {
                 throw pathEscape(archiveName);
             }
@@ -295,6 +315,11 @@ final class RestoredTreeVerifier {
     }
 
     static void validateCatalogFile(Path repository) throws BackupException {
+        validateCatalogFile(repository, DEFAULT_DOS_READER);
+    }
+
+    static void validateCatalogFile(Path repository, DosAttributeReader dosReader)
+            throws BackupException {
         Path index = repository.resolve("index.json").normalize();
         requireDirectChild(repository, index, "index.json");
         if (!Files.exists(index, LinkOption.NOFOLLOW_LINKS)) {
@@ -303,8 +328,9 @@ final class RestoredTreeVerifier {
         try {
             BasicFileAttributes attributes = Files.readAttributes(index,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attributes.isRegularFile() || attributes.isSymbolicLink()
+            if (!attributes.isRegularFile() || attributes.isOther() || attributes.isSymbolicLink()
                     || Files.isSymbolicLink(index)
+                    || isWindowsReparsePoint(index, dosReader)
                     || !index.toRealPath().getParent().equals(repository)) {
                 throw pathEscape(index);
             }
@@ -316,13 +342,20 @@ final class RestoredTreeVerifier {
     }
 
     static Path requireDirectory(Path requested) throws BackupException {
+        return requireDirectory(requested, DEFAULT_DOS_READER);
+    }
+
+    static Path requireDirectory(Path requested, DosAttributeReader dosReader)
+            throws BackupException {
         try {
             Path absolute = requested.toAbsolutePath().normalize();
             BasicFileAttributes attributes = Files.readAttributes(absolute,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             Path real = absolute.toRealPath();
-            if (!attributes.isDirectory() || attributes.isSymbolicLink()
-                    || Files.isSymbolicLink(absolute) || !absolute.equals(real)) {
+            if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()
+                    || Files.isSymbolicLink(absolute)
+                    || isWindowsReparsePoint(absolute, dosReader)
+                    || !absolute.equals(real)) {
                 throw pathEscape(requested);
             }
             return real;
@@ -351,6 +384,11 @@ final class RestoredTreeVerifier {
     }
 
     static Path createSafeDirectory(Path parent, String name) throws BackupException, IOException {
+        return createSafeDirectory(parent, name, DEFAULT_DOS_READER);
+    }
+
+    static Path createSafeDirectory(Path parent, String name, DosAttributeReader dosReader)
+            throws BackupException, IOException {
         String safe = PortablePaths.requireSafeBasename(name);
         Path directory = parent.resolve(safe).normalize();
         requireDirectChild(parent, directory, name);
@@ -361,8 +399,9 @@ final class RestoredTreeVerifier {
         }
         BasicFileAttributes attributes = Files.readAttributes(directory,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attributes.isDirectory() || attributes.isSymbolicLink()
+        if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()
                 || Files.isSymbolicLink(directory)
+                || isWindowsReparsePoint(directory, dosReader)
                 || !directory.toAbsolutePath().normalize().equals(directory.toRealPath())) {
             throw pathEscape(directory);
         }
@@ -370,14 +409,20 @@ final class RestoredTreeVerifier {
     }
 
     static void validateWorldTarget(Path world) throws BackupException {
+        validateWorldTarget(world, DEFAULT_DOS_READER);
+    }
+
+    static void validateWorldTarget(Path world, DosAttributeReader dosReader)
+            throws BackupException {
         if (!Files.exists(world, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
         try {
             BasicFileAttributes attributes = Files.readAttributes(world,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attributes.isDirectory() || attributes.isSymbolicLink()
+            if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()
                     || Files.isSymbolicLink(world)
+                    || isWindowsReparsePoint(world, dosReader)
                     || !world.toAbsolutePath().normalize().equals(world.toRealPath())) {
                 throw pathEscape(world);
             }
@@ -403,13 +448,19 @@ final class RestoredTreeVerifier {
     }
 
     static void deleteTree(Path root) throws IOException {
+        deleteTree(root, DEFAULT_DOS_READER);
+    }
+
+    static void deleteTree(Path root, DosAttributeReader dosReader) throws IOException {
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
         Path absoluteRoot = root.toAbsolutePath().normalize();
         BasicFileAttributes rootAttributes = Files.readAttributes(absoluteRoot,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (rootAttributes.isSymbolicLink() || Files.isSymbolicLink(absoluteRoot)
+        if (rootAttributes.isSymbolicLink() || rootAttributes.isOther()
+                || Files.isSymbolicLink(absoluteRoot)
+                || isWindowsReparsePoint(absoluteRoot, dosReader)
                 || !absoluteRoot.equals(absoluteRoot.toRealPath())) {
             Files.deleteIfExists(absoluteRoot);
             return;
@@ -422,7 +473,9 @@ final class RestoredTreeVerifier {
                 Path absolute = directory.toAbsolutePath().normalize();
                 if (!absolute.equals(absoluteRoot)) {
                     Path real = absolute.toRealPath();
-                    if (attributes.isSymbolicLink() || Files.isSymbolicLink(absolute)
+                    if (attributes.isSymbolicLink() || attributes.isOther()
+                            || Files.isSymbolicLink(absolute)
+                            || isWindowsReparsePoint(absolute, dosReader)
                             || !absolute.equals(real) || !real.startsWith(absoluteRoot)) {
                         Files.deleteIfExists(absolute);
                         return FileVisitResult.SKIP_SUBTREE;
