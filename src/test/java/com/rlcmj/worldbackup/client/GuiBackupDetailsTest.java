@@ -200,5 +200,7 @@ public class GuiBackupDetailsTest {
 
         assertEquals("CleanLabel", GuiBackupDetails.sanitizeDisplay("§cClean\nLabel"));
         assertEquals("", GuiBackupDetails.sanitizeDisplay(null));
+        assertEquals("region/r.0.0.mca",
+            BackupErrorFormatter.sanitizePathText("region/§ar.0.0.mca"));
     }
 }

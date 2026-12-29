@@ -410,6 +410,57 @@ final class RestoredTreeVerifier {
         return directory;
     }
 
+    static Path resolveSubdirectory(Path repository, String childName, boolean create,
+                                    DosAttributeReader dosReader) throws BackupException {
+        Objects.requireNonNull(repository, "repository");
+        Objects.requireNonNull(dosReader, "dosReader");
+        String safeChild = PortablePaths.requireSafeBasename(childName);
+        try {
+            Path repo = repository.toAbsolutePath().normalize();
+            BasicFileAttributes repoAttr = Files.readAttributes(repo,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!repoAttr.isDirectory() || repoAttr.isOther() || repoAttr.isSymbolicLink()
+                    || isWindowsReparsePoint(repo, dosReader)) {
+                throw new BackupException("worldbackup.error.path_escape", repository.toString());
+            }
+            Path realRepo = repo.toRealPath();
+            if (!repo.equals(realRepo)) {
+                throw new BackupException("worldbackup.error.path_escape", repository.toString());
+            }
+            BasicFileAttributes repoAfter = Files.readAttributes(repo,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!sameIdentity(repoAttr, repoAfter) || isWindowsReparsePoint(repo, dosReader)) {
+                throw new BackupException("worldbackup.error.path_escape", repository.toString());
+            }
+            Path dir = repo.resolve(safeChild).normalize();
+            if (!dir.getParent().equals(repo)) {
+                throw new BackupException("worldbackup.error.path_escape", dir.toString());
+            }
+            if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+                if (!create) {
+                    return null;
+                }
+                try {
+                    Files.createDirectory(dir);
+                } catch (FileAlreadyExistsException exists) {
+                    // Validated below without following symlinks or reparse points.
+                }
+            }
+            BasicFileAttributes attr = Files.readAttributes(dir,
+                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attr.isDirectory() || attr.isOther() || attr.isSymbolicLink()
+                    || isWindowsReparsePoint(dir, dosReader)
+                    || !dir.equals(dir.toRealPath())) {
+                throw new BackupException("worldbackup.error.path_escape", dir.toString());
+            }
+            return dir;
+        } catch (BackupException failure) {
+            throw failure;
+        } catch (IOException | RuntimeException failure) {
+            throw new BackupException("worldbackup.error.path_escape", failure, repository.toString());
+        }
+    }
+
     static void validateWorldTarget(Path world) throws BackupException {
         validateWorldTarget(world, DEFAULT_DOS_READER);
     }

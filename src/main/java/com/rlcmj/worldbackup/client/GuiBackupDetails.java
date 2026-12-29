@@ -77,6 +77,7 @@ public final class GuiBackupDetails extends GuiScreen {
     private boolean screenActive;
     private boolean verifyRunning;
     private boolean verifyButtonCancels;
+    private boolean externalVerifyCancelRequested;
     private String auditBannerText;
     private int auditBannerColor = 0xFFCC66;
 
@@ -196,12 +197,15 @@ public final class GuiBackupDetails extends GuiScreen {
         } else if (button.id == COMPARE_BASELINE) {
             stepBaseline(1);
         } else if (button.id == EXPORT_ZIP) {
-            if (exportZipEnabled(checked, errorKey, repository, verifyRunning, coordinator.isBusy())) {
+            if (exportZipEnabled(checked, errorKey, repository,
+                    shouldShowVerifyCancel(verifyRunning, coordinator.getActiveMaintenanceKind()),
+                    coordinator.isBusy())) {
                 mc.displayGuiScreen(new GuiExportZip(this, worldFolder, repository, version, coordinator));
             }
         } else if (button.id == DEEP_VERIFY) {
             if (verifyButtonCancels) {
                 if (coordinator.cancelMaintenance(BackupCoordinator.MaintenanceKind.VERIFY)) {
+                    externalVerifyCancelRequested = !verifyRunning;
                     auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_cancelling");
                     auditBannerColor = 0xFFCC66;
                 }
@@ -231,6 +235,7 @@ public final class GuiBackupDetails extends GuiScreen {
             return;
         }
         verifyRunning = true;
+        externalVerifyCancelRequested = false;
         auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_running");
         auditBannerColor = 0xFFCC66;
         boolean accepted = coordinator.requestCancellableMaintenance(
@@ -476,7 +481,8 @@ public final class GuiBackupDetails extends GuiScreen {
                 int pathLeft = layout.left + 14;
                 int pathMaxWidth = Math.max(1, contentRight - sizeWidth - pathLeft - 6);
                 String fittedPath = ProgressDisplayModel.fitText(
-                    change.getPath(), pathMaxWidth, fontRenderer::getStringWidth);
+                    BackupErrorFormatter.sanitizePathText(change.getPath()),
+                    pathMaxWidth, fontRenderer::getStringWidth);
                 fontRenderer.drawString(fittedPath, pathLeft, textY, 0xEEEEEE);
                 fontRenderer.drawString(sizeText, contentRight - sizeWidth, textY, tagColor);
             }
@@ -518,6 +524,10 @@ public final class GuiBackupDetails extends GuiScreen {
         boolean cancelVerify = shouldShowVerifyCancel(verifyRunning,
             coordinator.getActiveMaintenanceKind());
         verifyButtonCancels = cancelVerify;
+        if (!cancelVerify && externalVerifyCancelRequested) {
+            externalVerifyCancelRequested = false;
+            auditBannerText = null;
+        }
         verifyBtn.enabled = cancelVerify || (repository != null && !coordinator.isBusy());
         verifyBtn.displayString = ProgressDisplayModel.fitText(
             I18n.format(cancelVerify

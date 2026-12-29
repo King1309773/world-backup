@@ -65,41 +65,7 @@ final class CasRecipeStore {
     static Path resolveSnapshotsDir(Path repository, boolean create,
                                     RestoredTreeVerifier.DosAttributeReader dosReader)
             throws BackupException {
-        try {
-            Path repo = repository.toAbsolutePath().normalize();
-            BasicFileAttributes repoAttr = Files.readAttributes(repo,
-                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!repoAttr.isDirectory() || repoAttr.isOther() || repoAttr.isSymbolicLink()
-                    || RestoredTreeVerifier.isWindowsReparsePoint(repo, dosReader)) {
-                throw new BackupException("worldbackup.error.path_escape", repository.toString());
-            }
-            Path realRepo = repo.toRealPath();
-            if (!repo.equals(realRepo)) {
-                throw new BackupException("worldbackup.error.path_escape", repository.toString());
-            }
-            Path dir = repo.resolve(SNAPSHOTS_DIR).normalize();
-            if (!dir.getParent().equals(repo)) {
-                throw new BackupException("worldbackup.error.path_escape", dir.toString());
-            }
-            if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
-                if (!create) {
-                    return null;
-                }
-                Files.createDirectory(dir);
-            }
-            BasicFileAttributes attr = Files.readAttributes(dir,
-                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attr.isDirectory() || attr.isOther() || attr.isSymbolicLink()
-                    || RestoredTreeVerifier.isWindowsReparsePoint(dir, dosReader)
-                    || !dir.equals(dir.toRealPath())) {
-                throw new BackupException("worldbackup.error.path_escape", dir.toString());
-            }
-            return dir;
-        } catch (BackupException failure) {
-            throw failure;
-        } catch (IOException | RuntimeException failure) {
-            throw new BackupException("worldbackup.error.path_escape", failure, repository.toString());
-        }
+        return RestoredTreeVerifier.resolveSubdirectory(repository, SNAPSHOTS_DIR, create, dosReader);
     }
 
     static WrittenRecipe write(Path repository, String archiveName, CasRecipe recipe,
@@ -119,7 +85,8 @@ final class CasRecipeStore {
                 digest.reset();
                 CountingOutputStream counter = new CountingOutputStream(output, writtenBytes);
                 try (DigestOutputStream digestOut = new DigestOutputStream(counter, digest);
-                     GZIPOutputStream gzip = new GZIPOutputStream(new BufferedOutputStream(digestOut, IO_BUFFER_BYTES));
+                     GZIPOutputStream gzip = new GZIPOutputStream(
+                         new BufferedOutputStream(digestOut, IO_BUFFER_BYTES), IO_BUFFER_BYTES);
                      Writer writer = new OutputStreamWriter(gzip, StandardCharsets.UTF_8)) {
                     GSON.toJson(recipe, writer);
                     writer.flush();
@@ -171,7 +138,7 @@ final class CasRecipeStore {
                     LinkOption.NOFOLLOW_LINKS);
                  DigestInputStream digestIn = new DigestInputStream(
                      new BufferedInputStream(fileIn, IO_BUFFER_BYTES), digest);
-                 GZIPInputStream gzip = new GZIPInputStream(digestIn)) {
+                 GZIPInputStream gzip = new GZIPInputStream(digestIn, IO_BUFFER_BYTES)) {
                 byte[] buffer = new byte[IO_BUFFER_BYTES];
                 long total = 0L;
                 int count;

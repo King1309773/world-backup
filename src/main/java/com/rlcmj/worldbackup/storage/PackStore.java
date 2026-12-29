@@ -91,41 +91,7 @@ final class PackStore {
     static Path resolvePacksDir(Path repository, boolean create,
                                 RestoredTreeVerifier.DosAttributeReader dosReader)
             throws BackupException {
-        try {
-            Path repo = repository.toAbsolutePath().normalize();
-            BasicFileAttributes repoAttr = Files.readAttributes(repo,
-                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!repoAttr.isDirectory() || repoAttr.isOther() || repoAttr.isSymbolicLink()
-                    || RestoredTreeVerifier.isWindowsReparsePoint(repo, dosReader)) {
-                throw new BackupException("worldbackup.error.path_escape", repository.toString());
-            }
-            Path realRepo = repo.toRealPath();
-            if (!repo.equals(realRepo)) {
-                throw new BackupException("worldbackup.error.path_escape", repository.toString());
-            }
-            Path packs = repo.resolve(PACKS_DIR).normalize();
-            if (!packs.getParent().equals(repo)) {
-                throw new BackupException("worldbackup.error.path_escape", packs.toString());
-            }
-            if (!Files.exists(packs, LinkOption.NOFOLLOW_LINKS)) {
-                if (!create) {
-                    return null;
-                }
-                Files.createDirectory(packs);
-            }
-            BasicFileAttributes attr = Files.readAttributes(packs,
-                BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attr.isDirectory() || attr.isOther() || attr.isSymbolicLink()
-                    || RestoredTreeVerifier.isWindowsReparsePoint(packs, dosReader)
-                    || !packs.equals(packs.toRealPath())) {
-                throw new BackupException("worldbackup.error.path_escape", packs.toString());
-            }
-            return packs;
-        } catch (BackupException failure) {
-            throw failure;
-        } catch (IOException | RuntimeException failure) {
-            throw new BackupException("worldbackup.error.path_escape", failure, repository.toString());
-        }
+        return RestoredTreeVerifier.resolveSubdirectory(repository, PACKS_DIR, create, dosReader);
     }
 
     static boolean shouldCompress(String relativePath, byte[] headBytes) {

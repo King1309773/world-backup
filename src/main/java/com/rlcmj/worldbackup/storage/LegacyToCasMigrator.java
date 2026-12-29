@@ -782,7 +782,7 @@ final class LegacyToCasMigrator {
 
         ZipFilePool(int maxOpen) {
             this.maxOpen = Math.max(1, maxOpen);
-            int initialCapacity = this.maxOpen >= 16 ? 16 : this.maxOpen + 1;
+            int initialCapacity = Math.max(16, (int) Math.ceil(this.maxOpen / 0.75f) + 1);
             this.openFiles = new LinkedHashMap<Path, ZipFile>(initialCapacity, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<Path, ZipFile> eldest) {
