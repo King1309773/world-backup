@@ -203,6 +203,110 @@ public class CasEndToEndTest {
         restorer.validateAvailability(repo, "MixedWorld", zipRes.getVersionId());
     }
 
+    @Test public void streamingCasSpoolerSpillsToPacksAndRollsBackCleanlyOnSkipOrLowSpace() throws Exception {
+        Path gameDir = temp.newFolder("stream-cas-game").toPath();
+        Path saves = Files.createDirectories(gameDir.resolve("saves"));
+        Path world = Files.createDirectories(saves.resolve("StreamWorld"));
+        Files.createDirectories(world.resolve("region"));
+        Path repo = gameDir.resolve("backups").resolve("StreamWorld");
+
+        writeLevelDat(world.resolve("level.dat"), "StreamWorld", 100L, 1.0D);
+        // Build a region with 8 chunks (~64 KiB) + 2 trailing non-zero gap sectors -> exceeds 4 KiB spool threshold!
+        byte[] region = buildRegion(8, 777L);
+        byte[] expanded = new byte[region.length + 2 * 4096];
+        System.arraycopy(region, 0, expanded, 0, region.length);
+        for (int i = region.length; i < expanded.length; i++) {
+            expanded[i] = (byte) ((i * 31) ^ 0x5A);
+        }
+        Files.write(world.resolve("region/r.0.0.mca"), expanded);
+        byte[] extraData = new byte[24 * 1024];
+        new Random(999L).nextBytes(extraData);
+        Files.write(world.resolve("data.bin"), extraData);
+
+        java.util.concurrent.atomic.AtomicLong usableSpace = new java.util.concurrent.atomic.AtomicLong(
+            512L * 1024L * 1024L);
+        BackupRepository streamingRepo = new BackupRepository(
+            new ArchiveStore(), new CatalogStore(), new SnapshotScanner(), new RetentionPlanner(),
+            path -> usableSpace.get(), System::currentTimeMillis,
+            () -> String.format(java.util.Locale.ROOT, "%08x", new Random().nextInt()),
+            4096L);
+
+        long t = 1_700_100_000_000L;
+        java.util.concurrent.atomic.AtomicLong writeProgressCalls = new java.util.concurrent.atomic.AtomicLong();
+        ProgressSink progress = (stage, unit, total) -> new com.rlcmj.worldbackup.progress.ProgressStep() {
+            @Override public void advance(long delta) {
+                if (stage == com.rlcmj.worldbackup.progress.ProgressStage.ARCHIVE_WRITE && delta > 0L) {
+                    writeProgressCalls.incrementAndGet();
+                }
+            }
+            @Override public void set(long value) { }
+            @Override public void complete() { }
+        };
+
+        BackupResult first = streamingRepo.createBackup(world, repo, "StreamWorld", "StreamWorld",
+            BackupMode.INCREMENTAL, BackupTrigger.MANUAL, 10, 5, t,
+            new BackupCancellation(), CompressionProfile.BALANCED, true, true,
+            progress, BackgroundIoLimiter.unlimited());
+        assertTrue(first.isSuccess());
+        assertFalse(first.isSkipped());
+        assertTrue("Expected incremental ARCHIVE_WRITE progress updates", writeProgressCalls.get() >= 2L);
+
+        // Verify byte-exact restore from streamed CAS backup
+        Path restored = new BackupRestorer().restoreAsNewWorld(
+            gameDir, saves, "StreamWorld", repo, first.getVersionId(), "StreamRestored", ProgressSink.NONE);
+        assertArrayEquals(expanded, Files.readAllBytes(restored.resolve("region/r.0.0.mca")));
+        assertArrayEquals(extraData, Files.readAllBytes(restored.resolve("data.bin")));
+
+        long packCountBeforeSkip;
+        try (Stream<Path> packs = Files.list(repo.resolve("packs"))) {
+            packCountBeforeSkip = packs.count();
+        }
+        assertTrue(packCountBeforeSkip >= 1L);
+
+        // Modify ONLY non-zero gap sectors (> 8 KiB, exceeding 4 KiB spool threshold!) while keeping
+        // chunk content hash & level.dat semantic hash identical -> spills temp pack then skips!
+        for (int i = region.length; i < expanded.length; i++) {
+            expanded[i] = (byte) ((i * 17) ^ 0xA5);
+        }
+        Files.write(world.resolve("region/r.0.0.mca"), expanded);
+        BackupResult skipped = streamingRepo.createBackup(world, repo, "StreamWorld", "StreamWorld",
+            BackupMode.INCREMENTAL, BackupTrigger.SCHEDULED, 10, 5, t + 1000L,
+            new BackupCancellation(), CompressionProfile.BALANCED, true, true,
+            ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+        assertTrue(skipped.isSuccess());
+        assertTrue("Expected skipUnchanged even after spooler spilled gap bytes", skipped.isSkipped());
+
+        // Zero stray .tmp or extra .wbpk packs must remain after rollback on skip!
+        try (Stream<Path> packs = Files.list(repo.resolve("packs"))) {
+            java.util.List<Path> entries = packs.collect(java.util.stream.Collectors.toList());
+            assertEquals("No extra packs or .tmp files should remain after skipped spill",
+                packCountBeforeSkip, entries.size());
+            for (Path p : entries) {
+                assertFalse("Stray temp pack: " + p, p.getFileName().toString().endsWith(".tmp"));
+            }
+        }
+
+        // Now modify data.bin with genuinely new random bytes and simulate low disk space -> must fail cleanly & roll back!
+        byte[] moreData = new byte[32 * 1024];
+        new Random(1234L).nextBytes(moreData);
+        Files.write(world.resolve("data.bin"), moreData);
+        usableSpace.set(64L * 1024L * 1024L + 1024L); // just above 64 MiB reserve, too small for 4 KiB+ spill!
+        try {
+            streamingRepo.createBackup(world, repo, "StreamWorld", "StreamWorld",
+                BackupMode.INCREMENTAL, BackupTrigger.MANUAL, 10, 5, t + 2000L,
+                new BackupCancellation(), CompressionProfile.BALANCED, true, true,
+                ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+            fail("Expected disk space error during streaming spill");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.disk_space_archive", expected.getTranslationKey());
+        }
+        try (Stream<Path> packs = Files.list(repo.resolve("packs"))) {
+            java.util.List<Path> entries = packs.collect(java.util.stream.Collectors.toList());
+            assertEquals("Failed spill must clean up all temp/rolled packs",
+                packCountBeforeSkip, entries.size());
+        }
+    }
+
     private static byte[] buildRegion(int chunkCount, long seed) {
         byte[] region = new byte[(2 + chunkCount * 2) * 4096];
         for (int i = 0; i < chunkCount; i++) {

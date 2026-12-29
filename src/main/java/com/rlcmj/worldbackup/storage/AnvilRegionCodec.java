@@ -39,6 +39,13 @@ final class AnvilRegionCodec {
         byte[] fetch(String sha256) throws IOException;
     }
 
+    @FunctionalInterface
+    interface BlobSink {
+        BlobSink DISCARD = (sha256, bytes, kind, compressible) -> { };
+
+        void accept(String sha256, byte[] bytes, byte kind, boolean compressible) throws IOException;
+    }
+
     private AnvilRegionCodec() { }
 
     static boolean isCandidatePath(String relativePath) {
@@ -127,6 +134,97 @@ final class AnvilRegionCodec {
             String chunkContentHash = computeChunkContentHash(chunks, digest);
             return new SplitRegion(totalSectors, headerSha, header, chunks, gaps, chunkContentHash);
         }
+    }
+
+    /**
+     * Streams a valid Anvil .mca file directly to {@code sink} one blob at a time without
+     * retaining chunk or gap payloads in heap. Returns {@code null} if the file is not a
+     * valid, non-overlapping 4 KiB-aligned Anvil region file.
+     */
+    static SplitSummary splitStreaming(Path file, BackupCancellation cancellation, BlobSink sink)
+            throws IOException {
+        Objects.requireNonNull(file, "file");
+        Objects.requireNonNull(sink, "sink");
+        checkCancellation(cancellation);
+        long fileSize = Files.size(file);
+        if (fileSize < HEADER_BYTES || fileSize > MAX_MCA_BYTES || (fileSize % SECTOR_BYTES) != 0L) {
+            return null;
+        }
+        int totalSectors = (int) (fileSize / SECTOR_BYTES);
+        byte[] header = new byte[HEADER_BYTES];
+        BitSet occupied = new BitSet(totalSectors);
+        occupied.set(0, 2);
+
+        List<SlotRef> presentSlots = new ArrayList<>();
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ,
+                LinkOption.NOFOLLOW_LINKS)) {
+            if (channel.size() != fileSize) {
+                throw new IOException("Region file size changed while reading: " + file);
+            }
+            if (!readFully(channel, 0L, header, 0, HEADER_BYTES, cancellation)) {
+                return null;
+            }
+            ByteBuffer locBuf = ByteBuffer.wrap(header, 0, SECTOR_BYTES).order(ByteOrder.BIG_ENDIAN);
+            for (int slot = 0; slot < SLOT_COUNT; slot++) {
+                int entry = locBuf.getInt(slot * 4);
+                if (entry == 0) {
+                    continue;
+                }
+                int sectorOffset = (entry >>> 8) & 0xFFFFFF;
+                int sectorCount = entry & 0xFF;
+                if (sectorOffset < 2 || sectorCount < 1
+                        || (long) sectorOffset + sectorCount > totalSectors) {
+                    return null;
+                }
+                int end = sectorOffset + sectorCount;
+                int nextSet = occupied.nextSetBit(sectorOffset);
+                if (nextSet >= 0 && nextSet < end) {
+                    return null;
+                }
+                occupied.set(sectorOffset, end);
+                presentSlots.add(new SlotRef(slot, sectorOffset, sectorCount));
+            }
+
+            presentSlots.sort(Comparator.comparingInt(a -> a.sectorOffset));
+            MessageDigest digest = sha256();
+            String headerSha = hex(digest, header, 0, HEADER_BYTES);
+            sink.accept(headerSha, header, PackStore.KIND_HEADER, true);
+            header = null;
+
+            List<ChunkEntry> chunkEntries = new ArrayList<>(presentSlots.size());
+            for (SlotRef ref : presentSlots) {
+                checkCancellation(cancellation);
+                int rawLen = ref.sectorCount * SECTOR_BYTES;
+                byte[] sectorData = new byte[rawLen];
+                if (!readFully(channel, (long) ref.sectorOffset * SECTOR_BYTES,
+                        sectorData, 0, rawLen, cancellation)) {
+                    throw new IOException("Unexpected EOF reading chunk sector: " + file);
+                }
+                int storedLen = trimmedChunkLength(sectorData);
+                byte[] payload = storedLen == rawLen ? sectorData : copyPrefix(sectorData, storedLen);
+                String chunkSha = hex(digest, payload, 0, storedLen);
+                sink.accept(chunkSha, payload, PackStore.KIND_CHUNK, false);
+                chunkEntries.add(new ChunkEntry(ref.slot, ref.sectorOffset, ref.sectorCount,
+                    storedLen, chunkSha));
+            }
+            chunkEntries.sort(Comparator.comparingInt(c -> c.slot));
+
+            List<GapEntry> gapEntries = streamNonZeroGaps(channel, totalSectors, occupied,
+                digest, cancellation, sink);
+
+            if (channel.size() != fileSize) {
+                throw new IOException("Region file size changed while splitting: " + file);
+            }
+            String chunkContentHash = computeChunkContentHashFromEntries(chunkEntries);
+            RegionRecipe recipe = new RegionRecipe(totalSectors, headerSha, chunkEntries, gapEntries);
+            return new SplitSummary(totalSectors, headerSha, recipe, chunkContentHash);
+        }
+    }
+
+    static String computeChunkContentHash(Path file, BackupCancellation cancellation)
+            throws IOException {
+        SplitSummary summary = splitStreaming(file, cancellation, BlobSink.DISCARD);
+        return summary == null ? null : summary.chunkContentHash;
     }
 
     static byte[] reconstructBytes(RegionRecipe recipe, BlobFetcher fetcher,
@@ -352,6 +450,60 @@ final class AnvilRegionCodec {
         return new GapSlice(startSector, count, sha, combined);
     }
 
+    private static List<GapEntry> streamNonZeroGaps(FileChannel channel, int totalSectors,
+            BitSet occupied, MessageDigest digest, BackupCancellation cancellation, BlobSink sink)
+            throws IOException {
+        List<GapEntry> gaps = new ArrayList<>();
+        byte[] sector = new byte[SECTOR_BYTES];
+        int runStart = -1;
+        List<byte[]> runBuffers = new ArrayList<>();
+        for (int s = 2; s < totalSectors; s++) {
+            checkCancellation(cancellation);
+            if (occupied.get(s)) {
+                if (runStart >= 0) {
+                    gaps.add(flushGapRunStreaming(runStart, runBuffers, digest, sink));
+                    runStart = -1;
+                }
+                continue;
+            }
+            if (!readFully(channel, (long) s * SECTOR_BYTES, sector, 0, SECTOR_BYTES, cancellation)) {
+                throw new IOException("Unexpected EOF reading gap sector " + s);
+            }
+            if (isAllZero(sector)) {
+                if (runStart >= 0) {
+                    gaps.add(flushGapRunStreaming(runStart, runBuffers, digest, sink));
+                    runStart = -1;
+                }
+                continue;
+            }
+            if (runStart < 0) {
+                runStart = s;
+            }
+            runBuffers.add(sector.clone());
+            if (runBuffers.size() >= MAX_GAP_SECTORS_PER_SLICE) {
+                gaps.add(flushGapRunStreaming(runStart, runBuffers, digest, sink));
+                runStart = -1;
+            }
+        }
+        if (runStart >= 0) {
+            gaps.add(flushGapRunStreaming(runStart, runBuffers, digest, sink));
+        }
+        return gaps;
+    }
+
+    private static GapEntry flushGapRunStreaming(int startSector, List<byte[]> sectors,
+            MessageDigest digest, BlobSink sink) throws IOException {
+        int count = sectors.size();
+        byte[] combined = new byte[count * SECTOR_BYTES];
+        for (int i = 0; i < count; i++) {
+            System.arraycopy(sectors.get(i), 0, combined, i * SECTOR_BYTES, SECTOR_BYTES);
+        }
+        sectors.clear();
+        String sha = hex(digest, combined, 0, combined.length);
+        sink.accept(sha, combined, PackStore.KIND_GAP, true);
+        return new GapEntry(startSector, count, sha);
+    }
+
     private static boolean isAllZero(byte[] data) {
         for (byte b : data) {
             if (b != 0) {
@@ -522,6 +674,21 @@ final class AnvilRegionCodec {
             this.sectorOffset = sectorOffset;
             this.sectorCount = sectorCount;
             this.sha256 = sha256;
+        }
+    }
+
+    static final class SplitSummary {
+        final int totalSectors;
+        final String headerSha256;
+        final RegionRecipe recipe;
+        final String chunkContentHash;
+
+        SplitSummary(int totalSectors, String headerSha256, RegionRecipe recipe,
+                     String chunkContentHash) {
+            this.totalSectors = totalSectors;
+            this.headerSha256 = headerSha256;
+            this.recipe = recipe;
+            this.chunkContentHash = chunkContentHash;
         }
     }
 

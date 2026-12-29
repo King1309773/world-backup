@@ -53,6 +53,7 @@ import org.apache.logging.log4j.Logger;
 public final class BackupRepository {
     private static final Logger LOGGER = LogManager.getLogger("World Backup");
     private static final long SPACE_RESERVE_BYTES = 64L * 1024L * 1024L;
+    static final long DEFAULT_CAS_BUFFER_FLUSH_BYTES = 4L * 1024L * 1024L;
     private static final long MAX_MANAGED_TIMESTAMP_MILLIS = 253_402_300_799_999L;
     private static final Object BACKUP_LOCK = new Object();
 
@@ -93,6 +94,7 @@ public final class BackupRepository {
     private final SpaceProbe spaceProbe;
     private final Clock clock;
     private final IdSource idSource;
+    private final long casBufferFlushBytes;
 
     public SnapshotPlan preflight(Path world, Path repository, String worldId,
             String displayName, ConfigSnapshot config, BackupCancellation cancellation)
@@ -491,11 +493,20 @@ public final class BackupRepository {
         };
         this.clock = System::currentTimeMillis;
         this.idSource = () -> String.format(Locale.ROOT, "%08x", random.nextInt());
+        this.casBufferFlushBytes = DEFAULT_CAS_BUFFER_FLUSH_BYTES;
     }
 
     BackupRepository(ArchiveStore archiveStore, CatalogStore catalogStore,
                      SnapshotScanner scanner, RetentionPlanner retentionPlanner,
                      SpaceProbe spaceProbe, Clock clock, IdSource idSource) {
+        this(archiveStore, catalogStore, scanner, retentionPlanner, spaceProbe, clock, idSource,
+            DEFAULT_CAS_BUFFER_FLUSH_BYTES);
+    }
+
+    BackupRepository(ArchiveStore archiveStore, CatalogStore catalogStore,
+                     SnapshotScanner scanner, RetentionPlanner retentionPlanner,
+                     SpaceProbe spaceProbe, Clock clock, IdSource idSource,
+                     long casBufferFlushBytes) {
         this.archiveStore = Objects.requireNonNull(archiveStore, "archiveStore");
         this.catalogStore = Objects.requireNonNull(catalogStore, "catalogStore");
         this.scanner = Objects.requireNonNull(scanner, "scanner");
@@ -503,6 +514,7 @@ public final class BackupRepository {
         this.spaceProbe = Objects.requireNonNull(spaceProbe, "spaceProbe");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.idSource = Objects.requireNonNull(idSource, "idSource");
+        this.casBufferFlushBytes = Math.max(1L, casBufferFlushBytes);
     }
 
     public synchronized BackupResult createBackup(Path worldRoot, Path repoRoot,
@@ -699,133 +711,131 @@ public final class BackupRepository {
         try {
             long originalBytes = sumIncludedBytes(repository, snapshot,
                 new ArrayList<>(snapshot.getFiles().keySet()));
+            long nonInheritedBytes = 0L;
+            for (Map.Entry<String, FileFingerprint> item : snapshot.getFiles().entrySet()) {
+                if (!inheritedPaths.contains(item.getKey())) {
+                    long sz = item.getValue().getSize();
+                    nonInheritedBytes = Long.MAX_VALUE - nonInheritedBytes < sz
+                        ? Long.MAX_VALUE : nonInheritedBytes + sz;
+                }
+            }
             Map<String, CasRecipeStore.RecipeEntry> entries = new java.util.TreeMap<>();
             Map<String, String> semanticDigests = new java.util.TreeMap<>();
-            List<PendingBlob> pendingBlobs = new ArrayList<>();
-            long newRawEstimate = 0L;
 
             PackStore.PackIndex index = existingIndex != null
                 ? existingIndex : PackStore.openIndex(repository, cancellation);
-            Set<String> seenHashes = new HashSet<>();
 
-            for (Map.Entry<String, FileFingerprint> item : snapshot.getFiles().entrySet()) {
-                checkCancellation(cancellation);
-                String path = item.getKey();
-                FileFingerprint fp = item.getValue();
-                if (inheritedPaths.contains(path) && parentRecipe != null) {
-                    CasRecipeStore.RecipeEntry reused = parentRecipe.entries.get(path);
-                    if (reused == null || reused.size != fp.getSize()
-                            || !reused.sha256.equals(fp.getSha256())) {
-                        throw SnapshotChain.invalid("Inherited CAS recipe entry missing for " + path);
-                    }
-                    entries.put(path, reused);
-                    if (!ChangeDetector.isIgnoredPath(path) && reused.semanticDigest != null) {
-                        semanticDigests.put(path, reused.semanticDigest);
-                    }
-                    continue;
-                }
-
-                Path file = world.resolve(path);
-                if (AnvilRegionCodec.isCandidatePath(path)) {
-                    AnvilRegionCodec.SplitRegion split = AnvilRegionCodec.split(file, cancellation);
-                    if (split != null) {
-                        newRawEstimate += queuePending(pendingBlobs, index, seenHashes,
-                            split.headerSha256, split.headerBytes, PackStore.KIND_HEADER, true);
-                        for (AnvilRegionCodec.ChunkSlice chunk : split.chunks) {
-                            newRawEstimate += queuePending(pendingBlobs, index, seenHashes,
-                                chunk.sha256, chunk.bytes, PackStore.KIND_CHUNK, false);
+            ProgressStep writing = progress.begin(ProgressStage.ARCHIVE_WRITE,
+                ProgressUnit.BYTES, Math.max(0L, nonInheritedBytes));
+            long newPackBytes;
+            List<Path> committedPacks;
+            String semanticHash;
+            try (CasBlobSpooler spooler = new CasBlobSpooler(repository, index, profile,
+                    cancellation, backgroundIo, casBufferFlushBytes)) {
+                for (Map.Entry<String, FileFingerprint> item : snapshot.getFiles().entrySet()) {
+                    checkCancellation(cancellation);
+                    String path = item.getKey();
+                    FileFingerprint fp = item.getValue();
+                    if (inheritedPaths.contains(path) && parentRecipe != null) {
+                        CasRecipeStore.RecipeEntry reused = parentRecipe.entries.get(path);
+                        if (reused == null || reused.size != fp.getSize()
+                                || !reused.sha256.equals(fp.getSha256())) {
+                            throw SnapshotChain.invalid("Inherited CAS recipe entry missing for " + path);
                         }
-                        for (AnvilRegionCodec.GapSlice gap : split.gaps) {
-                            newRawEstimate += queuePending(pendingBlobs, index, seenHashes,
-                                gap.sha256, gap.bytes, PackStore.KIND_GAP, true);
+                        entries.put(path, reused);
+                        if (!ChangeDetector.isIgnoredPath(path) && reused.semanticDigest != null) {
+                            semanticDigests.put(path, reused.semanticDigest);
                         }
-                        CasRecipeStore.RecipeEntry recipeEntry = CasRecipeStore.RecipeEntry.mcaRegion(
-                            fp.getSize(), fp.getSha256(), split.chunkContentHash, split.toRecipe());
-                        entries.put(path, recipeEntry);
-                        semanticDigests.put(path, split.chunkContentHash);
                         continue;
                     }
-                }
 
-                String fileSemantic = ChangeDetector.isIgnoredPath(path) ? null
-                    : ChangeDetector.fileSemanticDigest(path, file, fp.getSha256(), null, cancellation);
-                if (fileSemantic != null) {
-                    semanticDigests.put(path, fileSemantic);
-                }
-
-                if (fp.getSize() > PackStore.LARGE_FILE_THRESHOLD) {
-                    List<CasRecipeStore.BlockRef> blocks = new ArrayList<>();
-                    try (java.io.InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-                        byte[] buf = new byte[PackStore.LARGE_FILE_BLOCK_SIZE];
-                        long remaining = fp.getSize();
-                        boolean firstBlock = true;
-                        boolean compressible = true;
-                        while (remaining > 0L) {
-                            checkCancellation(cancellation);
-                            int want = (int) Math.min(buf.length, remaining);
-                            int filled = 0;
-                            while (filled < want) {
-                                int n = in.read(buf, filled, want - filled);
-                                if (n < 0) throw new IOException("Unexpected EOF: " + path);
-                                filled += n;
-                            }
-                            byte[] blockBytes = filled == buf.length ? buf.clone()
-                                : java.util.Arrays.copyOf(buf, filled);
-                            if (firstBlock) {
-                                compressible = PackStore.shouldCompress(path, blockBytes);
-                                firstBlock = false;
-                            }
-                            String blockSha = PackStore.sha256Hex(blockBytes);
-                            blocks.add(new CasRecipeStore.BlockRef(filled, blockSha));
-                            newRawEstimate += queuePending(pendingBlobs, index, seenHashes,
-                                blockSha, blockBytes, PackStore.KIND_FILE, compressible);
-                            remaining -= filled;
+                    Path file = world.resolve(path);
+                    if (AnvilRegionCodec.isCandidatePath(path)) {
+                        AnvilRegionCodec.SplitSummary split = AnvilRegionCodec.splitStreaming(
+                            file, cancellation, (sha, bytes, kind, compressible) -> {
+                                spooler.acceptFromIo(sha, bytes, kind, compressible);
+                                writing.advance(bytes.length);
+                            });
+                        if (split != null) {
+                            CasRecipeStore.RecipeEntry recipeEntry = CasRecipeStore.RecipeEntry.mcaRegion(
+                                fp.getSize(), fp.getSha256(), split.chunkContentHash, split.recipe);
+                            entries.put(path, recipeEntry);
+                            semanticDigests.put(path, split.chunkContentHash);
+                            continue;
                         }
                     }
-                    entries.put(path, CasRecipeStore.RecipeEntry.blobList(
-                        fp.getSize(), fp.getSha256(), fileSemantic, blocks));
-                } else {
-                    byte[] raw = Files.readAllBytes(file);
-                    if (raw.length != fp.getSize()) {
-                        throw new IOException("File size changed while packing: " + path);
+
+                    String fileSemantic = ChangeDetector.isIgnoredPath(path) ? null
+                        : ChangeDetector.fileSemanticDigest(path, file, fp.getSha256(), null, cancellation);
+                    if (fileSemantic != null) {
+                        semanticDigests.put(path, fileSemantic);
                     }
-                    boolean compressible = PackStore.shouldCompress(path, raw);
-                    newRawEstimate += queuePending(pendingBlobs, index, seenHashes,
-                        fp.getSha256(), raw, PackStore.KIND_FILE, compressible);
-                    entries.put(path, CasRecipeStore.RecipeEntry.fileBlob(
-                        fp.getSize(), fp.getSha256(), fileSemantic));
+
+                    if (fp.getSize() > PackStore.LARGE_FILE_THRESHOLD) {
+                        List<CasRecipeStore.BlockRef> blocks = new ArrayList<>();
+                        try (java.io.InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                            byte[] buf = new byte[PackStore.LARGE_FILE_BLOCK_SIZE];
+                            long remaining = fp.getSize();
+                            boolean firstBlock = true;
+                            boolean compressible = true;
+                            while (remaining > 0L) {
+                                checkCancellation(cancellation);
+                                int want = (int) Math.min(buf.length, remaining);
+                                int filled = 0;
+                                while (filled < want) {
+                                    int n = in.read(buf, filled, want - filled);
+                                    if (n < 0) throw new IOException("Unexpected EOF: " + path);
+                                    filled += n;
+                                }
+                                byte[] blockBytes = filled == buf.length ? buf.clone()
+                                    : java.util.Arrays.copyOf(buf, filled);
+                                if (firstBlock) {
+                                    compressible = PackStore.shouldCompress(path, blockBytes);
+                                    firstBlock = false;
+                                }
+                                String blockSha = PackStore.sha256Hex(blockBytes);
+                                blocks.add(new CasRecipeStore.BlockRef(filled, blockSha));
+                                spooler.accept(blockSha, blockBytes, PackStore.KIND_FILE, compressible);
+                                writing.advance(filled);
+                                remaining -= filled;
+                            }
+                        }
+                        entries.put(path, CasRecipeStore.RecipeEntry.blobList(
+                            fp.getSize(), fp.getSha256(), fileSemantic, blocks));
+                    } else {
+                        byte[] raw = Files.readAllBytes(file);
+                        if (raw.length != fp.getSize()) {
+                            throw new IOException("File size changed while packing: " + path);
+                        }
+                        boolean compressible = PackStore.shouldCompress(path, raw);
+                        spooler.accept(fp.getSha256(), raw, PackStore.KIND_FILE, compressible);
+                        writing.advance(raw.length);
+                        entries.put(path, CasRecipeStore.RecipeEntry.fileBlob(
+                            fp.getSize(), fp.getSha256(), fileSemantic));
+                    }
                 }
-            }
 
-            String semanticHash = ChangeDetector.combineManifestHash(snapshot, semanticDigests);
-            BackupVersion latestVis = latestVisible(current.getVersions());
-            if (!metadataRequest.isPinned() && trigger != BackupTrigger.MANUAL
-                    && skipUnchanged && latestVis != null
-                    && semanticHash != null && semanticHash.equals(latestVis.getSemanticHash())) {
-                long duration = Math.max(0L, clock.currentTimeMillis() - startedAtMillis);
-                return BackupResult.skipped(latestVis.getId(), duration, originalBytes);
-            }
+                semanticHash = ChangeDetector.combineManifestHash(snapshot, semanticDigests);
+                BackupVersion latestVis = latestVisible(current.getVersions());
+                if (!metadataRequest.isPinned() && trigger != BackupTrigger.MANUAL
+                        && skipUnchanged && latestVis != null
+                        && semanticHash != null && semanticHash.equals(latestVis.getSemanticHash())) {
+                    // Spooler closes without commit(), rolling back any spilled temp/intermediate packs.
+                    writing.complete();
+                    long duration = Math.max(0L, clock.currentTimeMillis() - startedAtMillis);
+                    return BackupResult.skipped(latestVis.getId(), duration, originalBytes);
+                }
 
-            requireSpace(repository, newRawEstimate);
+                committedPacks = spooler.commit();
+                newPackBytes = spooler.getTotalWrittenBytes();
+            } catch (WrappedBackupIoException wrapped) {
+                throw wrapped.backupException;
+            }
+            writing.complete();
 
             long createdAt = nextCreatedAt(current, clock.currentTimeMillis());
             String id = uniqueCasId(current, createdAt, repository);
             String archiveName = id + CasRecipeStore.RECIPE_EXT;
-
-            ProgressStep writing = progress.begin(ProgressStage.ARCHIVE_WRITE,
-                ProgressUnit.BYTES, Math.max(0L, newRawEstimate));
-            long newPackBytes;
-            List<Path> committedPacks = Collections.emptyList();
-            try (PackStore.PackWriteSession writer = PackStore.openWriter(
-                    repository, index, profile, cancellation, backgroundIo)) {
-                for (PendingBlob blob : pendingBlobs) {
-                    writer.putIfAbsent(blob.sha256, blob.bytes, blob.kind, blob.compressible);
-                    writing.advance(blob.bytes.length);
-                }
-                newPackBytes = writer.getTotalWrittenBytes();
-                committedPacks = writer.commit();
-            }
-            writing.complete();
 
             CasRecipeStore.CasRecipe recipe = new CasRecipeStore.CasRecipe(
                 current.getWorldId(), id, entries);
@@ -882,13 +892,113 @@ public final class BackupRepository {
         }
     }
 
-    private static long queuePending(List<PendingBlob> out, PackStore.PackIndex index,
-            Set<String> seenHashes, String sha256, byte[] bytes, byte kind, boolean compressible) {
-        if (index.contains(sha256) || !seenHashes.add(sha256)) {
-            return 0L;
+    private static final class WrappedBackupIoException extends IOException {
+        final BackupException backupException;
+
+        WrappedBackupIoException(BackupException backupException) {
+            super(backupException);
+            this.backupException = backupException;
         }
-        out.add(new PendingBlob(sha256, bytes, kind, compressible));
-        return bytes.length;
+    }
+
+    /**
+     * Bounded-memory CAS blob spooler: keeps small backups (below {@code flushThresholdBytes}) in
+     * RAM so unchanged-skip ticks touch zero packfiles, then spills directly into a streaming
+     * {@link PackStore.PackWriteSession} so multi-GiB worlds pack in O(1) heap. Closing without
+     * {@link #commit()} rolls back and deletes every temp and rolled-over packfile cleanly.
+     */
+    private final class CasBlobSpooler implements AutoCloseable {
+        private final Path repository;
+        private final PackStore.PackIndex index;
+        private final CompressionProfile profile;
+        private final BackupCancellation cancellation;
+        private final BackgroundIoLimiter backgroundIo;
+        private final long flushThresholdBytes;
+        private final Set<String> seenHashes = new HashSet<>();
+        private final List<PendingBlob> buffered = new ArrayList<>();
+        private long bufferedBytes;
+        private PackStore.PackWriteSession writer;
+        private long totalWrittenBytes;
+
+        CasBlobSpooler(Path repository, PackStore.PackIndex index, CompressionProfile profile,
+                       BackupCancellation cancellation, BackgroundIoLimiter backgroundIo,
+                       long flushThresholdBytes) {
+            this.repository = repository;
+            this.index = index;
+            this.profile = profile;
+            this.cancellation = cancellation;
+            this.backgroundIo = backgroundIo;
+            this.flushThresholdBytes = flushThresholdBytes;
+        }
+
+        void acceptFromIo(String sha256, byte[] bytes, byte kind, boolean compressible)
+                throws IOException {
+            try {
+                accept(sha256, bytes, kind, compressible);
+            } catch (BackupException failure) {
+                throw new WrappedBackupIoException(failure);
+            }
+        }
+
+        void accept(String sha256, byte[] bytes, byte kind, boolean compressible)
+                throws BackupException, IOException {
+            if (index.contains(sha256) || !seenHashes.add(sha256)) {
+                return;
+            }
+            if (writer == null) {
+                long projected = Long.MAX_VALUE - bufferedBytes < bytes.length
+                    ? Long.MAX_VALUE : bufferedBytes + bytes.length;
+                if (projected < flushThresholdBytes) {
+                    buffered.add(new PendingBlob(sha256, bytes, kind, compressible));
+                    bufferedBytes = projected;
+                    return;
+                }
+                requireSpace(repository, projected);
+                writer = PackStore.openWriter(repository, index, profile, cancellation, backgroundIo);
+                for (PendingBlob pending : buffered) {
+                    writer.putIfAbsent(pending.sha256, pending.bytes, pending.kind, pending.compressible);
+                }
+                buffered.clear();
+                bufferedBytes = 0L;
+                writer.putIfAbsent(sha256, bytes, kind, compressible);
+                return;
+            }
+            requireSpace(repository, bytes.length);
+            writer.putIfAbsent(sha256, bytes, kind, compressible);
+        }
+
+        List<Path> commit() throws BackupException, IOException {
+            if (writer == null) {
+                requireSpace(repository, bufferedBytes);
+                if (buffered.isEmpty()) {
+                    totalWrittenBytes = 0L;
+                    return Collections.emptyList();
+                }
+                writer = PackStore.openWriter(repository, index, profile, cancellation, backgroundIo);
+                for (PendingBlob pending : buffered) {
+                    writer.putIfAbsent(pending.sha256, pending.bytes, pending.kind, pending.compressible);
+                }
+                buffered.clear();
+                bufferedBytes = 0L;
+            }
+            List<Path> packs = writer.commit();
+            totalWrittenBytes = writer.getTotalWrittenBytes();
+            return packs;
+        }
+
+        long getTotalWrittenBytes() {
+            return totalWrittenBytes;
+        }
+
+        @Override
+        public void close() {
+            buffered.clear();
+            bufferedBytes = 0L;
+            if (writer != null) {
+                writer.close();
+                writer = null;
+            }
+        }
     }
 
     private static boolean shouldSkipLegacy(Path world, BackupCatalog catalog,

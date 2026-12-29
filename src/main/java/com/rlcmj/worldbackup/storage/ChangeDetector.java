@@ -117,8 +117,8 @@ final class ChangeDetector {
         }
         if (AnvilRegionCodec.isCandidatePath(relativePath)) {
             try {
-                AnvilRegionCodec.SplitRegion split = AnvilRegionCodec.split(file, cancellation);
-                return split != null ? split.chunkContentHash : fallbackSha256;
+                String chunkContentHash = AnvilRegionCodec.computeChunkContentHash(file, cancellation);
+                return chunkContentHash != null ? chunkContentHash : fallbackSha256;
             } catch (IOException | RuntimeException failure) {
                 return fallbackSha256;
             }

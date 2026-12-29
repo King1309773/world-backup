@@ -450,21 +450,12 @@ final class LegacyToCasMigrator {
                 try {
                     extractAndVerifyToFile(zip, entry, tempFile, expected, archiveName,
                         writing, cancellation);
-                    AnvilRegionCodec.SplitRegion split = AnvilRegionCodec.split(tempFile, cancellation);
+                    AnvilRegionCodec.SplitSummary split = AnvilRegionCodec.splitStreaming(
+                        tempFile, cancellation, writer::putIfAbsent);
                     if (split != null) {
-                        writer.putIfAbsent(split.headerSha256, split.headerBytes,
-                            PackStore.KIND_HEADER, true);
-                        for (AnvilRegionCodec.ChunkSlice chunk : split.chunks) {
-                            writer.putIfAbsent(chunk.sha256, chunk.bytes,
-                                PackStore.KIND_CHUNK, false);
-                        }
-                        for (AnvilRegionCodec.GapSlice gap : split.gaps) {
-                            writer.putIfAbsent(gap.sha256, gap.bytes,
-                                PackStore.KIND_GAP, true);
-                        }
                         CasRecipeStore.RecipeEntry recipeEntry = CasRecipeStore.RecipeEntry.mcaRegion(
                             expected.getSize(), expected.getSha256(),
-                            split.chunkContentHash, split.toRecipe());
+                            split.chunkContentHash, split.recipe);
                         return new ConvertedFile(recipeEntry, split.chunkContentHash);
                     }
                     // Fallback for non-standard .mca files
