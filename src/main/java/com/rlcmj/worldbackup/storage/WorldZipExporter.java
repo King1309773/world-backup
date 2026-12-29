@@ -277,10 +277,6 @@ public final class WorldZipExporter {
     private static CasRecipeStore.CasRecipe validateCasHeaderAndLocations(
             Path repo, BackupVersion version, PackStore.PackIndex packIndex,
             BackupCancellation cancellation) throws BackupException {
-        if (!packIndex.getCorruptPacks().isEmpty()) {
-            String corruptPack = packIndex.getCorruptPacks().iterator().next();
-            throw new BackupException("worldbackup.error.archive_corrupt_named", corruptPack);
-        }
         CasRecipeStore.CasRecipe recipe;
         try {
             recipe = CasRecipeStore.readVerified(repo, version.getArchiveName(),
@@ -311,6 +307,10 @@ public final class WorldZipExporter {
         }
         for (String blobSha : requiredBlobs) {
             if (packIndex.locate(blobSha) == null) {
+                if (!packIndex.getCorruptPacks().isEmpty()) {
+                    String corruptPack = packIndex.getCorruptPacks().iterator().next();
+                    throw new BackupException("worldbackup.error.archive_corrupt_named", corruptPack);
+                }
                 throw RestoredTreeVerifier.withArchiveName(
                     new BackupException("worldbackup.error.archive_corrupt"),
                     version.getArchiveName());

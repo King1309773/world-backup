@@ -93,10 +93,13 @@ public class V180ClientUiLogicTest {
         assertEquals(0x66FF66, GuiExportZip.succeededOutcomeColor("gui.worldbackup.status.folder_opened"));
         assertEquals(0x66FF66, GuiExportZip.succeededOutcomeColor(null));
 
-        // GuiMilestonePrompt Ctrl+V requires field visible and focused
+        // GuiMilestonePrompt & GuiBackupMetadata Ctrl+V require field visible and focused
         assertTrue(GuiMilestonePrompt.canHandlePaste(true, true));
         assertFalse(GuiMilestonePrompt.canHandlePaste(false, true));
         assertFalse(GuiMilestonePrompt.canHandlePaste(true, false));
+        assertTrue(GuiBackupMetadata.canHandlePaste(120, true));
+        assertFalse(GuiBackupMetadata.canHandlePaste(100, true));
+        assertFalse(GuiBackupMetadata.canHandlePaste(120, false));
 
         // v1.9.0: Migrate CAS button gating & Esc pause-menu quick action viewport guard
         assertTrue(GuiBackupManager.migrateCasVisible(false, true, true, 427));

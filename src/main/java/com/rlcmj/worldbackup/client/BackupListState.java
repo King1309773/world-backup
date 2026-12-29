@@ -17,12 +17,13 @@ final class BackupListState {
     private final Map<String, AvailabilityResult> outcomes;
     private final int pinnedCount;
     private final long pinnedExtraBytes;
+    private final boolean hasLegacyVersions;
     private final RepositoryStorageStats storageStats;
 
     private BackupListState(Path repository, List<BackupVersion> versions,
                             List<Path> safetyCopies, int stagingCount, boolean safetyMode,
                             Set<String> versionIds, Map<String, AvailabilityResult> outcomes,
-                            int pinnedCount, long pinnedExtraBytes,
+                            int pinnedCount, long pinnedExtraBytes, boolean hasLegacyVersions,
                             RepositoryStorageStats storageStats) {
         this.repository = Objects.requireNonNull(repository, "repository");
         this.versions = versions;
@@ -33,6 +34,7 @@ final class BackupListState {
         this.outcomes = outcomes;
         this.pinnedCount = pinnedCount;
         this.pinnedExtraBytes = pinnedExtraBytes;
+        this.hasLegacyVersions = hasLegacyVersions;
         this.storageStats = storageStats == null ? RepositoryStorageStats.unknown() : storageStats;
     }
 
@@ -40,7 +42,9 @@ final class BackupListState {
         List<BackupVersion> visible = new ArrayList<>();
         Set<String> ids = new HashSet<>();
         int pinned = 0;
+        boolean hasLegacy = false;
         for (BackupVersion version : input) {
+            if (!version.isCas()) hasLegacy = true;
             if (!version.isVisible()) continue;
             if (!ids.add(version.getId())) throw new IllegalArgumentException("duplicate version ID");
             visible.add(version);
@@ -50,7 +54,7 @@ final class BackupListState {
             .thenComparing(BackupVersion::getId));
         return new BackupListState(repository, Collections.unmodifiableList(visible),
             Collections.emptyList(), 0, false, Collections.unmodifiableSet(ids), Collections.emptyMap(),
-            pinned, pinned == 0 ? 0 : pinnedExtraBytes(input, visible),
+            pinned, pinned == 0 ? 0 : pinnedExtraBytes(input, visible), hasLegacy,
             RepositoryStorageStats.unknown());
     }
 
@@ -61,7 +65,7 @@ final class BackupListState {
     static BackupListState safety(Path repository, List<Path> copies, int stagingCount) {
         return new BackupListState(repository, Collections.emptyList(),
             Collections.unmodifiableList(new ArrayList<>(copies)), stagingCount, true,
-            Collections.emptySet(), Collections.emptyMap(), 0, 0,
+            Collections.emptySet(), Collections.emptyMap(), 0, 0, false,
             RepositoryStorageStats.unknown());
     }
 
@@ -75,12 +79,12 @@ final class BackupListState {
         // Metadata and manifests remain shared; only the small outcome map changes.
         return new BackupListState(repository, versions, safetyCopies, stagingCount, safetyMode,
             versionIds, Collections.unmodifiableMap(next), pinnedCount, pinnedExtraBytes,
-            storageStats);
+            hasLegacyVersions, storageStats);
     }
 
     BackupListState withStorageStats(RepositoryStorageStats nextStats) {
         return new BackupListState(repository, versions, safetyCopies, stagingCount, safetyMode,
-            versionIds, outcomes, pinnedCount, pinnedExtraBytes,
+            versionIds, outcomes, pinnedCount, pinnedExtraBytes, hasLegacyVersions,
             Objects.requireNonNull(nextStats, "nextStats"));
     }
 
@@ -122,6 +126,7 @@ final class BackupListState {
     int getTotalCount() { return versions.size(); }
     int getPinnedCount() { return pinnedCount; }
     long getPinnedExtraBytes() { return pinnedExtraBytes; }
+    boolean hasLegacyVersions() { return hasLegacyVersions; }
     RepositoryStorageStats getStorageStats() { return storageStats; }
     boolean isChecked(String id) { return outcomes.containsKey(id); }
     String getErrorKey(String id) {

@@ -54,5 +54,10 @@ public class DimensionChangeBackupPolicyTest {
         assertFalse(policy.pollShouldBackup(server2, false, 1, TEN_MIN, 30_000L, false));
         assertFalse(policy.pollShouldBackup(server2, true, 0, TEN_MIN, 35_000L, false));
         assertTrue(policy.pollShouldBackup(server2, true, -1, TEN_MIN, 40_000L, false));
+
+        // If coordinator rejects the request on a same-tick race, rollbackLastTrigger restores cooldown!
+        policy.rollbackLastTrigger();
+        assertTrue("Next transition should still fire immediately after rolled-back trigger",
+            policy.pollShouldBackup(server2, true, 0, TEN_MIN, 45_000L, false));
     }
 }

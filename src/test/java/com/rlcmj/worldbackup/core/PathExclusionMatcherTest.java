@@ -50,6 +50,8 @@ public class PathExclusionMatcherTest {
 
         assertFalse("level.dat must be hard-protected against all exclusions",
             allStars.isExcluded("level.dat"));
+        assertFalse("Case-variant Level.dat must also stay protected on case-insensitive filesystems",
+            allStars.isExcluded("Level.dat"));
         assertTrue("Other files matching broad globs are still excluded",
             allStars.isExcluded("level.dat_old"));
         assertTrue(allStars.isExcluded("region/r.0.0.mca"));

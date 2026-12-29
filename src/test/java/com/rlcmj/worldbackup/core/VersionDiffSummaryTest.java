@@ -24,11 +24,12 @@ public class VersionDiffSummaryTest {
         curr.put("DIM-1/region/r.0.0.mca", fp(4096, "n1")); // unchanged
         curr.put("DIM1/region/r.0.0.mca", fp(4096, "e1")); // added (end)
         curr.put("DIM7/region/r.1.0.mca", fp(4096, "t1")); // added (DIM7)
+        curr.put("DIM_cache/temp.bin", fp(128, "c1")); // NOT a valid DIM<num> dimension
         curr.put("session.lock", fp(8, "lock2")); // ignored
 
         VersionDiffSummary summary = VersionDiffSummary.between(prev, curr);
         assertFalse(summary.isInitialBaseline());
-        assertEquals(2, summary.getAddedCount());
+        assertEquals(3, summary.getAddedCount());
         assertEquals(1, summary.getModifiedCount());
         assertEquals(1, summary.getDeletedCount());
         assertEquals(Arrays.asList("overworld", "end", "DIM7"), summary.getAffectedDimensions());

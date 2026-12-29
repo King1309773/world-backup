@@ -1162,13 +1162,17 @@ public final class BackupRepository {
             if (allCasVisibleOnly) {
                 // O(V + |B|) incremental CAS blob refcount simulation instead of rebuilding sets per candidate.
                 Map<String, Integer> blobRefCounts = new HashMap<>();
+                Map<String, Integer> archiveRefCounts = new HashMap<>();
                 long liveBlobBytes = 0L;
                 long retainedRecipeBytes = 0L;
-                Set<String> countedArchives = new HashSet<>();
                 for (BackupVersion v : allVersions) {
-                    if (countedArchives.add(v.getArchiveName())) {
+                    Integer prevArchiveCount = archiveRefCounts.get(v.getArchiveName());
+                    if (prevArchiveCount == null) {
+                        archiveRefCounts.put(v.getArchiveName(), 1);
                         Long size = archiveSizes.get(v.getArchiveName());
                         if (size != null) retainedRecipeBytes += size;
+                    } else {
+                        archiveRefCounts.put(v.getArchiveName(), prevArchiveCount + 1);
                     }
                     Set<String> blobs = blobsByCasVersion.get(v.getId());
                     if (blobs != null) {
@@ -1197,9 +1201,18 @@ public final class BackupRepository {
                         break;
                     }
                     keptVisibleIds.remove(candidate.version.getId());
-                    Long recipeSize = archiveSizes.get(candidate.version.getArchiveName());
-                    if (recipeSize != null) {
-                        retainedRecipeBytes = Math.max(0L, retainedRecipeBytes - recipeSize);
+                    String candidateArchive = candidate.version.getArchiveName();
+                    Integer archCount = archiveRefCounts.get(candidateArchive);
+                    if (archCount != null) {
+                        if (archCount <= 1) {
+                            archiveRefCounts.remove(candidateArchive);
+                            Long recipeSize = archiveSizes.get(candidateArchive);
+                            if (recipeSize != null) {
+                                retainedRecipeBytes = Math.max(0L, retainedRecipeBytes - recipeSize);
+                            }
+                        } else {
+                            archiveRefCounts.put(candidateArchive, archCount - 1);
+                        }
                     }
                     Set<String> blobs = blobsByCasVersion.get(candidate.version.getId());
                     if (blobs != null) {

@@ -253,19 +253,13 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         listState = result;
         repository = result.getRepository();
         catalogIdentityValidated = !result.isSafetyMode();
-        hasLegacyVersions = false;
+        hasLegacyVersions = result.hasLegacyVersions();
         if (result.isSafetyMode()) {
             filteredVersions = Collections.emptyList();
             List<String> ids = new ArrayList<>();
             for (Path copy : result.getSafetyCopies()) ids.add(copy.toString());
             viewState.acceptItems(ids, visibleRows());
         } else {
-            for (BackupVersion version : result.getVersions()) {
-                if (!version.isCas()) {
-                    hasLegacyVersions = true;
-                    break;
-                }
-            }
             refreshFilteredVersions();
         }
     }
@@ -412,6 +406,7 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             BackupManagerViewState.Layout currentLayout = layout();
             searchField.y = Math.max(24, currentLayout.filterTop);
             searchField.setVisible(showFilter);
+            searchField.setEnabled(showFilter && navigationEnabled);
         }
         GuiButton filterPinnedBtn = find(FILTER_PINNED);
         filterPinnedBtn.visible = showFilter;

@@ -80,7 +80,7 @@ public final class VersionDiffSummary {
         if (overworld) dims.add("overworld");
         if (nether) dims.add("nether");
         if (end) dims.add("end");
-        dims.addAll(new LinkedHashSet<>(moddedDims));
+        dims.addAll(moddedDims);
         return new VersionDiffSummary(initial, added, modified, deleted, dims);
     }
 
@@ -92,10 +92,24 @@ public final class VersionDiffSummary {
         if (relativePath.startsWith("DIM")) {
             int slash = relativePath.indexOf('/');
             if (slash > 3) {
-                return relativePath.substring(0, slash);
+                String dir = relativePath.substring(0, slash);
+                if (isNumericDimensionDir(dir)) {
+                    return dir;
+                }
             }
         }
         return null;
+    }
+
+    private static boolean isNumericDimensionDir(String dir) {
+        if (!dir.startsWith("DIM") || dir.length() <= 3) return false;
+        int start = dir.charAt(3) == '-' ? 4 : 3;
+        if (start >= dir.length()) return false;
+        for (int i = start; i < dir.length(); i++) {
+            char c = dir.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
     }
 
     public boolean isInitialBaseline() { return initialBaseline; }

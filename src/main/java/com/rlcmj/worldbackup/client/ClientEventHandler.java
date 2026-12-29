@@ -149,7 +149,9 @@ public final class ClientEventHandler {
                 Math.max(1, WorldBackupConfig.dimensionChangeCooldownMinutes));
             if (dimensionChangePolicy.pollShouldBackup(server, dimEnabled,
                     minecraft.player.dimension, dimCooldown, now, coordinator.isBusy())) {
-                coordinator.requestSilently(server, BackupTrigger.DIMENSION_CHANGE);
+                if (!coordinator.requestSilently(server, BackupTrigger.DIMENSION_CHANGE)) {
+                    dimensionChangePolicy.rollbackLastTrigger();
+                }
             }
         }
         boolean worldLoad = loaded && WorldBackupConfig.enabled

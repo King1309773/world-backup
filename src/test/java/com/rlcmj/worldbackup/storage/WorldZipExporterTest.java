@@ -380,6 +380,58 @@ public class WorldZipExporterTest {
             expectedMap("level.dat", longLevel));
     }
 
+    @Test
+    public void exportsHealthyCasVersionEvenWhenUnrelatedPackIsCorruptWhileFailingAffectedVersion()
+            throws Exception {
+        Path gameDir = temp.newFolder("game-corrupt-pack-isolation").toPath();
+        Path world = Files.createDirectories(gameDir.resolve("saves/IsoWorld"));
+        Path repo = Files.createDirectories(gameDir.resolve("backups/IsoWorld"));
+        BackupRepository backups = new BackupRepository();
+
+        // v1 -> pack 1 (unique file1)
+        byte[] v1Level = randomBytes(1024, 951L);
+        Files.write(world.resolve("level.dat"), v1Level);
+        BackupResult r1 = backups.createBackup(world, repo, "IsoWorld", "Iso",
+            BackupMode.INCREMENTAL, BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5,
+            10_000L, new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+        Path pack1 = null;
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(repo.resolve(PackStore.PACKS_DIR), "*.wbpk")) {
+            for (Path p : ds) pack1 = p;
+        }
+        assertNotNull(pack1);
+
+        // v2 -> pack 2 (completely distinct content, zero dependency on pack 1)
+        byte[] v2Level = randomBytes(1024, 952L);
+        Files.write(world.resolve("level.dat"), v2Level);
+        BackupResult r2 = backups.createBackup(world, repo, "IsoWorld", "Iso",
+            BackupMode.INCREMENTAL, BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5,
+            20_000L, new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        // Corrupt pack 1 on disk!
+        Files.write(pack1, new byte[] { 0x00, 0x01, 0x02, 0x03 });
+
+        // Exporting healthy v2 MUST succeed despite corrupt pack 1!
+        WorldZipExporter exporter = new WorldZipExporter();
+        WorldZipExporter.ExportResult healthyExport = exporter.exportWorldZip(
+            gameDir, "IsoWorld", repo, r2.getVersionId(),
+            new BackupCancellation(), ProgressSink.NONE);
+        assertEquals(1, healthyExport.getExportedFiles());
+        assertZipMatchesExpectedFiles(healthyExport.getZipPath(), "IsoWorld",
+            expectedMap("level.dat", v2Level));
+
+        // Exporting affected v1 MUST fail naming the corrupt pack!
+        try {
+            exporter.exportWorldZip(gameDir, "IsoWorld", repo, r1.getVersionId(),
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected corrupt pack error when exporting affected v1");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.archive_corrupt_named", expected.getTranslationKey());
+            assertEquals(pack1.getFileName().toString(), expected.getArguments()[0]);
+        }
+    }
+
     private static void assertZipMatchesExpectedFiles(Path zipPath, String worldFolder,
             Map<String, byte[]> expectedRelativeFiles) throws IOException {
         Map<String, byte[]> actual = new HashMap<>();
