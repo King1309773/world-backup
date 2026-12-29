@@ -138,6 +138,40 @@ public class ChangeDetectorTest {
         assertEquals(statsFromFile, statsFromBytes);
     }
 
+    @Test public void streamingStatsParserFailsClosedOnExtremeNestingInvalidUtf8AndTrailingTokens()
+            throws Exception {
+        // 1) 20,000 levels of nesting MUST fail closed to fallback without StackOverflowError!
+        StringBuilder deep = new StringBuilder(40032);
+        deep.append("{\"a\":");
+        for (int i = 0; i < 20_000; i++) deep.append('[');
+        for (int i = 0; i < 20_000; i++) deep.append(']');
+        deep.append('}');
+        assertEquals("fallback-deep", ChangeDetector.fileSemanticDigestFromBytes(
+            "stats/deep.json", deep.toString().getBytes(StandardCharsets.UTF_8), "fallback-deep"));
+
+        // 2) Invalid UTF-8 bytes MUST fail closed (never silently map two distinct byte arrays to U+FFFD)
+        byte[] badUtf8A = new byte[] { '{', '"', 'k', '"', ':', '"', (byte) 0xFF, '"', '}' };
+        byte[] badUtf8B = new byte[] { '{', '"', 'k', '"', ':', '"', (byte) 0xFE, '"', '}' };
+        assertEquals("fb-a", ChangeDetector.fileSemanticDigestFromBytes("stats/bad.json", badUtf8A, "fb-a"));
+        assertEquals("fb-b", ChangeDetector.fileSemanticDigestFromBytes("stats/bad.json", badUtf8B, "fb-b"));
+
+        // 3) Strict JSON rejects trailing tokens & lenient comments
+        assertEquals("fb-trail", ChangeDetector.fileSemanticDigestFromBytes(
+            "stats/trail.json", "{\"a\":1} extra".getBytes(StandardCharsets.UTF_8), "fb-trail"));
+        assertEquals("fb-comment", ChangeDetector.fileSemanticDigestFromBytes(
+            "stats/comment.json", "{\"a\":1/*c*/}".getBytes(StandardCharsets.UTF_8), "fb-comment"));
+
+        // 4) All JSON value types (null, boolean, string, number, array, object) hash deterministically
+        byte[] rich1 = "{\"stat.playOneMinute\":1,\"n\":null,\"b\":true,\"s\":\"hi\",\"arr\":[1,false,null]}"
+            .getBytes(StandardCharsets.UTF_8);
+        byte[] rich2 = "{\"arr\":[1,false,null],\"b\":true,\"n\":null,\"s\":\"hi\",\"stat.playOneMinute\":999}"
+            .getBytes(StandardCharsets.UTF_8);
+        String h1 = ChangeDetector.fileSemanticDigestFromBytes("stats/rich.json", rich1, "fb1");
+        String h2 = ChangeDetector.fileSemanticDigestFromBytes("stats/rich.json", rich2, "fb2");
+        assertNotEquals("fb1", h1);
+        assertEquals(h1, h2);
+    }
+
     private static void writeLevelDat(Path target, long lastPlayed, long time, long dayTime,
                                       int rainTime, double playerX) throws IOException {
         NBTTagCompound data = new NBTTagCompound();

@@ -342,13 +342,13 @@ final class PackCompactor {
 
     private static boolean deletePackQuietly(Path packsDir, String packName) {
         Path pack = packsDir.resolve(packName).normalize();
-        if (!pack.getParent().equals(packsDir)) {
+        if (!packsDir.equals(pack.getParent())) {
             return false;
         }
         return deleteRegularQuietly(packsDir, pack);
     }
 
-    private static boolean deleteRegularQuietly(Path expectedDir, Path path) {
+    static boolean deleteRegularQuietly(Path expectedDir, Path path) {
         try {
             Path normalizedDir = expectedDir.toAbsolutePath().normalize();
             Path normalized = path.toAbsolutePath().normalize();
@@ -358,7 +358,6 @@ final class PackCompactor {
             BasicFileAttributes attr = Files.readAttributes(normalized,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
-                    || Files.isSymbolicLink(normalized)
                     || RestoredTreeVerifier.isWindowsReparsePoint(normalized)
                     || !normalized.equals(normalized.toRealPath())) {
                 return false;

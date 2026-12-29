@@ -109,5 +109,20 @@ public class RestoreStagingStoreTest {
         BackupException longErr = assertThrows(BackupException.class,
             () -> longFlagStore.delete(game, "restore-io"));
         assertEquals("worldbackup.error.path_escape", longErr.getTranslationKey());
+
+        // Null or non-Number DOS attribute result MUST also fail closed
+        RestoreStagingStore nullAttrStore = new RestoreStagingStore(path -> null, () -> "fixed-id");
+        BackupException nullErr = assertThrows(BackupException.class, () -> nullAttrStore.list(game));
+        assertEquals("worldbackup.error.path_escape", nullErr.getTranslationKey());
+
+        // PackCompactor.deleteRegularQuietly rejects non-direct children & directories
+        Path outsideDir = temp.newFolder("compactor-outside").toPath().toRealPath();
+        Path expectedDir = temp.newFolder("compactor-expected").toPath().toRealPath();
+        Path outsideFile = Files.write(outsideDir.resolve("keep.wbpk"), new byte[] { 1, 2, 3 });
+        Path insideFile = Files.write(expectedDir.resolve("drop.wbpk"), new byte[] { 1, 2, 3 });
+        assertFalse(PackCompactor.deleteRegularQuietly(expectedDir, outsideFile));
+        assertTrue(Files.exists(outsideFile));
+        assertTrue(PackCompactor.deleteRegularQuietly(expectedDir, insideFile));
+        assertFalse(Files.exists(insideFile));
     }
 }

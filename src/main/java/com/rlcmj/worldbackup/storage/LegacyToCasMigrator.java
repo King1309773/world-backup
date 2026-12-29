@@ -474,8 +474,7 @@ final class LegacyToCasMigrator {
         }
 
         byte[] raw = readAndVerifyBytes(zip, entry, expected, archiveName, writing, cancellation);
-        String semanticDigest = computeSemanticDigestForBytes(
-            repo, relPath, raw, expected.getSha256(), cancellation);
+        String semanticDigest = computeSemanticDigestForBytes(relPath, raw, expected.getSha256());
         boolean compressible = PackStore.shouldCompress(relPath, raw);
         writer.putIfAbsent(expected.getSha256(), raw, PackStore.KIND_FILE, compressible);
         CasRecipeStore.RecipeEntry recipeEntry = CasRecipeStore.RecipeEntry.fileBlob(
@@ -583,7 +582,22 @@ final class LegacyToCasMigrator {
         }
         verifyReadback(entry, totalRead, crc.getValue(),
             ArchiveStore.lowercaseHex(fullDigest.digest()), expected, archiveName);
-        String semanticDigest = ChangeDetector.isIgnoredPath(relPath) ? null : expected.getSha256();
+        String semanticDigest;
+        if (ChangeDetector.isIgnoredPath(relPath)) {
+            semanticDigest = null;
+        } else if ("level.dat".equals(relPath) && expected.getSize() <= NewWorldLevelData.maxNbtBytes()) {
+            try (InputStream semIn = zip.getInputStream(entry)) {
+                semanticDigest = ChangeDetector.levelDatDigestFromStream(semIn, expected.getSha256());
+            }
+        } else if (ChangeDetector.isStatsJson(relPath)
+                && expected.getSize() <= ChangeDetector.MAX_STATS_BYTES) {
+            try (InputStream semIn = zip.getInputStream(entry)) {
+                semanticDigest = ChangeDetector.statsJsonDigestFromStream(
+                    semIn, expected.getSha256(), cancellation);
+            }
+        } else {
+            semanticDigest = expected.getSha256();
+        }
         return new ConvertedFile(
             CasRecipeStore.RecipeEntry.blobList(expected.getSize(), expected.getSha256(),
                 semanticDigest, blocks),
@@ -649,8 +663,8 @@ final class LegacyToCasMigrator {
         return out.toByteArray();
     }
 
-    private static String computeSemanticDigestForBytes(Path repo, String relPath, byte[] raw,
-            String fallbackSha, BackupCancellation cancellation) {
+    private static String computeSemanticDigestForBytes(String relPath, byte[] raw,
+            String fallbackSha) {
         if (ChangeDetector.isIgnoredPath(relPath)) {
             return null;
         }
