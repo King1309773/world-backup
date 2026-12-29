@@ -21,6 +21,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.locks.Lock;
 import java.util.regex.Pattern;
 
 /**
@@ -73,6 +74,18 @@ public final class RestoreStagingStore {
         Objects.requireNonNull(cancellation, "cancellation");
         checkCancellation(cancellation);
         Path root = stagingRoot(gameDir);
+        Lock lock = RepositoryLocks.readLock(stagingLockKey(gameDir, root));
+        lock.lock();
+        try {
+            return listLocked(gameDir, root, cancellation);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private List<Path> listLocked(Path gameDir, Path root, BackupCancellation cancellation)
+            throws BackupException {
+        checkCancellation(cancellation);
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
             return Collections.emptyList();
         }
@@ -102,26 +115,59 @@ public final class RestoreStagingStore {
             throw unsafe(null);
         }
         Path root = stagingRoot(gameDir);
+        Lock lock = RepositoryLocks.writeLock(stagingLockKey(gameDir, root));
+        lock.lock();
+        try {
+            deleteLocked(gameDir, root, safeName, true);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void deleteLocked(Path gameDir, Path root, String safeName, boolean cleanupEmptyRoot)
+            throws BackupException {
         requireStagingRoot(gameDir, root);
         DirectoryAnchor rootAnchor = captureDirectory(root);
         Path target = root.resolve(safeName).normalize();
         requireDirectSafeDirectory(root, target);
         Path quarantined = quarantine(root, rootAnchor, target, safeName);
         deleteQuarantinedTree(root, rootAnchor, quarantined);
-        tryRemoveEmptyRoot(root);
+        if (cleanupEmptyRoot) {
+            tryRemoveEmptyRoot(root);
+        }
     }
 
     public int deleteAll(Path gameDir) throws BackupException {
-        List<Path> entries = list(gameDir);
-        if (entries.isEmpty()) {
-            return 0;
+        Path root = stagingRoot(gameDir);
+        Lock lock = RepositoryLocks.writeLock(stagingLockKey(gameDir, root));
+        lock.lock();
+        try {
+            List<Path> entries = listLocked(gameDir, root, new BackupCancellation());
+            if (entries.isEmpty()) {
+                return 0;
+            }
+            int deleted = 0;
+            for (Path entry : entries) {
+                deleteLocked(gameDir, root, safeBasename(entry.getFileName().toString()), false);
+                deleted++;
+            }
+            tryRemoveEmptyRoot(root);
+            return deleted;
+        } finally {
+            lock.unlock();
         }
-        int deleted = 0;
-        for (Path entry : entries) {
-            delete(gameDir, entry.getFileName().toString());
-            deleted++;
+    }
+
+    private static Path stagingLockKey(Path gameDir, Path root) {
+        try {
+            Path saves = gameDir.toAbsolutePath().normalize().resolve("saves");
+            if (Files.isDirectory(saves, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(saves)) {
+                return saves.toRealPath().resolve(STAGING_DIRECTORY);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Fall back to lexical root path when saves/ does not exist yet.
         }
-        return deleted;
+        return root;
     }
 
     static boolean isStagingEntryName(String name) {
@@ -299,11 +345,14 @@ public final class RestoreStagingStore {
         }
     }
 
-    private boolean isWindowsReparsePoint(Path path) {
+    private boolean isWindowsReparsePoint(Path path) throws IOException {
         try {
             Object raw = dosAttributes.read(path);
-            return raw instanceof Integer && ((((Integer) raw).intValue() & WINDOWS_REPARSE_POINT) != 0);
-        } catch (UnsupportedOperationException | IllegalArgumentException | IOException unavailable) {
+            if (!(raw instanceof Number)) {
+                throw new IOException("Unexpected DOS attributes value for " + path);
+            }
+            return (((Number) raw).intValue() & WINDOWS_REPARSE_POINT) != 0;
+        } catch (UnsupportedOperationException unsupported) {
             return false;
         }
     }

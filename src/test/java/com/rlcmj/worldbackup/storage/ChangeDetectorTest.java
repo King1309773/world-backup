@@ -92,6 +92,86 @@ public class ChangeDetectorTest {
         assertNotEquals(h1, ChangeDetector.computeSemanticHash(world, m2, null, new BackupCancellation()));
     }
 
+    @Test public void ignoresIdleStatsWithNestedJsonObjectsLikeExploreAllBiomesAndSupportsInMemoryBytes()
+            throws Exception {
+        Path world = temp.newFolder("stats-object-world").toPath();
+        Files.createDirectories(world.resolve("stats"));
+        writeLevelDat(world.resolve("level.dat"), 1000L, 200L, 6000L, 500, 10.0D);
+
+        byte[] stats1 = ("{\"stat.playOneMinute\":100,\"stat.timeSinceDeath\":50,"
+            + "\"achievement.exploreAllBiomes\":{\"value\":1,\"progress\":[\"Plains\",\"Forest\"]}}")
+            .getBytes(StandardCharsets.UTF_8);
+        byte[] stats2 = ("{\"achievement.exploreAllBiomes\":{\"progress\":[\"Plains\",\"Forest\"],\"value\":1},"
+            + "\"stat.playOneMinute\":9999,\"stat.timeSinceDeath\":7777}")
+            .getBytes(StandardCharsets.UTF_8);
+        byte[] stats3 = ("{\"achievement.exploreAllBiomes\":{\"progress\":[\"Plains\",\"Forest\",\"Desert\"],\"value\":1},"
+            + "\"stat.playOneMinute\":9999,\"stat.timeSinceDeath\":7777}")
+            .getBytes(StandardCharsets.UTF_8);
+
+        Files.write(world.resolve("stats/p1.json"), stats1);
+        SnapshotScanner scanner = new SnapshotScanner();
+        SnapshotManifest m1 = scanner.scan(world, null, null, new BackupCancellation());
+        String h1 = ChangeDetector.computeSemanticHash(world, m1, null, new BackupCancellation());
+
+        Files.write(world.resolve("stats/p1.json"), stats2);
+        SnapshotManifest m2 = scanner.scan(world, null, null, new BackupCancellation());
+        String h2 = ChangeDetector.computeSemanticHash(world, m2, null, new BackupCancellation());
+        assertEquals("Nested JSON stats (exploreAllBiomes) must still ignore volatile idle timers", h1, h2);
+
+        Files.write(world.resolve("stats/p1.json"), stats3);
+        SnapshotManifest m3 = scanner.scan(world, null, null, new BackupCancellation());
+        String h3 = ChangeDetector.computeSemanticHash(world, m3, null, new BackupCancellation());
+        assertNotEquals("Progress change inside nested JSON stat must change semantic hash", h1, h3);
+
+        // In-memory byte digest matches file-based digest for both level.dat and stats/*.json
+        byte[] levelBytes = Files.readAllBytes(world.resolve("level.dat"));
+        String levelFromFile = ChangeDetector.fileSemanticDigest("level.dat",
+            world.resolve("level.dat"), "fallback", null, new BackupCancellation());
+        String levelFromBytes = ChangeDetector.fileSemanticDigestFromBytes(
+            "level.dat", levelBytes, "fallback");
+        assertEquals(levelFromFile, levelFromBytes);
+
+        String statsFromFile = ChangeDetector.fileSemanticDigest("stats/p1.json",
+            world.resolve("stats/p1.json"), "fallback", null, new BackupCancellation());
+        String statsFromBytes = ChangeDetector.fileSemanticDigestFromBytes(
+            "stats/p1.json", stats3, "fallback");
+        assertEquals(statsFromFile, statsFromBytes);
+    }
+
+    @Test public void streamingStatsParserFailsClosedOnExtremeNestingInvalidUtf8AndTrailingTokens()
+            throws Exception {
+        // 1) 20,000 levels of nesting MUST fail closed to fallback without StackOverflowError!
+        StringBuilder deep = new StringBuilder(40032);
+        deep.append("{\"a\":");
+        for (int i = 0; i < 20_000; i++) deep.append('[');
+        for (int i = 0; i < 20_000; i++) deep.append(']');
+        deep.append('}');
+        assertEquals("fallback-deep", ChangeDetector.fileSemanticDigestFromBytes(
+            "stats/deep.json", deep.toString().getBytes(StandardCharsets.UTF_8), "fallback-deep"));
+
+        // 2) Invalid UTF-8 bytes MUST fail closed (never silently map two distinct byte arrays to U+FFFD)
+        byte[] badUtf8A = new byte[] { '{', '"', 'k', '"', ':', '"', (byte) 0xFF, '"', '}' };
+        byte[] badUtf8B = new byte[] { '{', '"', 'k', '"', ':', '"', (byte) 0xFE, '"', '}' };
+        assertEquals("fb-a", ChangeDetector.fileSemanticDigestFromBytes("stats/bad.json", badUtf8A, "fb-a"));
+        assertEquals("fb-b", ChangeDetector.fileSemanticDigestFromBytes("stats/bad.json", badUtf8B, "fb-b"));
+
+        // 3) Strict JSON rejects trailing tokens & lenient comments
+        assertEquals("fb-trail", ChangeDetector.fileSemanticDigestFromBytes(
+            "stats/trail.json", "{\"a\":1} extra".getBytes(StandardCharsets.UTF_8), "fb-trail"));
+        assertEquals("fb-comment", ChangeDetector.fileSemanticDigestFromBytes(
+            "stats/comment.json", "{\"a\":1/*c*/}".getBytes(StandardCharsets.UTF_8), "fb-comment"));
+
+        // 4) All JSON value types (null, boolean, string, number, array, object) hash deterministically
+        byte[] rich1 = "{\"stat.playOneMinute\":1,\"n\":null,\"b\":true,\"s\":\"hi\",\"arr\":[1,false,null]}"
+            .getBytes(StandardCharsets.UTF_8);
+        byte[] rich2 = "{\"arr\":[1,false,null],\"b\":true,\"n\":null,\"s\":\"hi\",\"stat.playOneMinute\":999}"
+            .getBytes(StandardCharsets.UTF_8);
+        String h1 = ChangeDetector.fileSemanticDigestFromBytes("stats/rich.json", rich1, "fb1");
+        String h2 = ChangeDetector.fileSemanticDigestFromBytes("stats/rich.json", rich2, "fb2");
+        assertNotEquals("fb1", h1);
+        assertEquals(h1, h2);
+    }
+
     private static void writeLevelDat(Path target, long lastPlayed, long time, long dayTime,
                                       int rainTime, double playerX) throws IOException {
         NBTTagCompound data = new NBTTagCompound();

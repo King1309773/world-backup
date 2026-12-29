@@ -89,4 +89,40 @@ public class RestoreStagingStoreTest {
             () -> reparseStore.delete(game, "restore-reparse"));
         assertEquals("worldbackup.error.path_escape", reparseError.getTranslationKey());
     }
+
+    @Test
+    public void failsClosedWhenDosAttributeProbeThrowsIoExceptionOrReturnsLongFlags() throws Exception {
+        Path game = temp.newFolder("game-dos-fail").toPath();
+        Path stagingRoot = Files.createDirectories(game.resolve("saves/.worldbackup-restore"));
+        Path entry = Files.createDirectories(stagingRoot.resolve("restore-io"));
+
+        RestoreStagingStore ioFailStore = new RestoreStagingStore(
+            path -> { throw new IOException("attribute read failed"); }, () -> "fixed-id");
+        BackupException listErr = assertThrows(BackupException.class, () -> ioFailStore.list(game));
+        assertEquals("worldbackup.error.path_escape", listErr.getTranslationKey());
+        BackupException delErr = assertThrows(BackupException.class,
+            () -> ioFailStore.delete(game, "restore-io"));
+        assertEquals("worldbackup.error.path_escape", delErr.getTranslationKey());
+
+        RestoreStagingStore longFlagStore = new RestoreStagingStore(
+            path -> path.equals(entry) ? Long.valueOf(0x400L) : Long.valueOf(0L), () -> "fixed-id");
+        BackupException longErr = assertThrows(BackupException.class,
+            () -> longFlagStore.delete(game, "restore-io"));
+        assertEquals("worldbackup.error.path_escape", longErr.getTranslationKey());
+
+        // Null or non-Number DOS attribute result MUST also fail closed
+        RestoreStagingStore nullAttrStore = new RestoreStagingStore(path -> null, () -> "fixed-id");
+        BackupException nullErr = assertThrows(BackupException.class, () -> nullAttrStore.list(game));
+        assertEquals("worldbackup.error.path_escape", nullErr.getTranslationKey());
+
+        // PackCompactor.deleteRegularQuietly rejects non-direct children & directories
+        Path outsideDir = temp.newFolder("compactor-outside").toPath().toRealPath();
+        Path expectedDir = temp.newFolder("compactor-expected").toPath().toRealPath();
+        Path outsideFile = Files.write(outsideDir.resolve("keep.wbpk"), new byte[] { 1, 2, 3 });
+        Path insideFile = Files.write(expectedDir.resolve("drop.wbpk"), new byte[] { 1, 2, 3 });
+        assertFalse(PackCompactor.deleteRegularQuietly(expectedDir, outsideFile));
+        assertTrue(Files.exists(outsideFile));
+        assertTrue(PackCompactor.deleteRegularQuietly(expectedDir, insideFile));
+        assertFalse(Files.exists(insideFile));
+    }
 }

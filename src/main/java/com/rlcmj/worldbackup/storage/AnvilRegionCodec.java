@@ -152,6 +152,22 @@ final class AnvilRegionCodec {
         Objects.requireNonNull(sink, "sink");
         checkCancellation(cancellation);
 
+        Path parent = file.getParent();
+        if (parent != null) {
+            java.nio.file.attribute.BasicFileAttributes parentAttr = Files.readAttributes(parent,
+                java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!parentAttr.isDirectory() || parentAttr.isOther() || parentAttr.isSymbolicLink()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(parent)) {
+                return null;
+            }
+        }
+        java.nio.file.attribute.BasicFileAttributes beforeAttr = Files.readAttributes(file,
+            java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!beforeAttr.isRegularFile() || beforeAttr.isOther() || beforeAttr.isSymbolicLink()
+                || RestoredTreeVerifier.isWindowsReparsePoint(file)) {
+            return null;
+        }
+
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ,
                 LinkOption.NOFOLLOW_LINKS)) {
             long fileSize = channel.size();
@@ -218,6 +234,16 @@ final class AnvilRegionCodec {
 
             if (channel.size() != fileSize) {
                 throw new IOException("Region file size changed while splitting: " + file);
+            }
+            java.nio.file.attribute.BasicFileAttributes afterAttr = Files.readAttributes(file,
+                java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!afterAttr.isRegularFile() || afterAttr.isOther() || afterAttr.isSymbolicLink()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(file)
+                    || afterAttr.size() != fileSize
+                    || !afterAttr.lastModifiedTime().equals(beforeAttr.lastModifiedTime())
+                    || (beforeAttr.fileKey() != null && afterAttr.fileKey() != null
+                        && !beforeAttr.fileKey().equals(afterAttr.fileKey()))) {
+                throw new IOException("Region file changed while splitting: " + file);
             }
             String chunkContentHash = computeChunkContentHashFromEntries(chunkEntries);
             RegionRecipe recipe = new RegionRecipe(totalSectors, headerSha, chunkEntries, gapEntries);
