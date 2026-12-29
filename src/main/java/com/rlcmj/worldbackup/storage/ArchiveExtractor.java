@@ -88,12 +88,15 @@ final class ArchiveExtractor {
     }
 
     static BasicFileAttributes readTargetIdentity(Path root) throws IOException, BackupException {
-        // The resolved path checks ancestors. Read the identity last and reject reparse points
-        // so a replacement of the root between these operations cannot authenticate a link.
+        // Reject symlinks/reparse points BEFORE resolving toRealPath(), then re-read identity
+        // after toRealPath() and verify identity matches so a concurrent replacement cannot pass.
+        BasicFileAttributes before = readPlainTargetDirectory(root);
         if (!root.toRealPath().equals(root)) {
             throw new BackupException("worldbackup.error.path_escape", "target");
         }
-        return readPlainTargetDirectory(root);
+        BasicFileAttributes after = readPlainTargetDirectory(root);
+        requireSameTarget(root, before, after);
+        return after;
     }
 
     static void requireTargetIdentity(Path root, BasicFileAttributes expected)
@@ -115,7 +118,8 @@ final class ArchiveExtractor {
         Path absolute = file.toAbsolutePath().normalize();
         BasicFileAttributes attributes = Files.readAttributes(absolute,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attributes.isRegularFile() || attributes.isSymbolicLink()
+        if (!attributes.isRegularFile() || attributes.isOther() || attributes.isSymbolicLink()
+                || RestoredTreeVerifier.isWindowsReparsePoint(absolute)
                 || !absolute.toRealPath().equals(absolute)) {
             throw new BackupException("worldbackup.error.path_escape", description);
         }
@@ -158,7 +162,8 @@ final class ArchiveExtractor {
             throws IOException, BackupException {
         BasicFileAttributes current = Files.readAttributes(root, BasicFileAttributes.class,
             LinkOption.NOFOLLOW_LINKS);
-        if (!current.isDirectory() || current.isSymbolicLink() || current.isOther()) {
+        if (!current.isDirectory() || current.isSymbolicLink() || current.isOther()
+                || RestoredTreeVerifier.isWindowsReparsePoint(root)) {
             throw new BackupException("worldbackup.error.path_escape", "target");
         }
         return current;
@@ -199,7 +204,8 @@ final class ArchiveExtractor {
         }
         BasicFileAttributes attributes = readAttributesIfExists(destination);
         if (attributes != null) {
-            if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()) {
+            if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(destination)) {
                 throw ArchiveStore.corruptArchive(null);
             }
             Path real = destination.toRealPath(LinkOption.NOFOLLOW_LINKS);
@@ -221,7 +227,8 @@ final class ArchiveExtractor {
         requireTargetMetadata(targetRoot, targetIdentity);
         BasicFileAttributes attributes = Files.readAttributes(destination,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()) {
+        if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()
+                || RestoredTreeVerifier.isWindowsReparsePoint(destination)) {
             throw ArchiveStore.corruptArchive(null);
         }
         Path real = destination.toRealPath();
@@ -236,7 +243,8 @@ final class ArchiveExtractor {
 
     private static Path requireUnsymbolicDirectory(Path absolute, String description,
             BasicFileAttributes attributes) throws IOException, BackupException {
-        if (!attributes.isDirectory() || attributes.isSymbolicLink()) {
+        if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()
+                || RestoredTreeVerifier.isWindowsReparsePoint(absolute)) {
             throw new BackupException("worldbackup.error.path_escape", description);
         }
         Path real = absolute.toRealPath();

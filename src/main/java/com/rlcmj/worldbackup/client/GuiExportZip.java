@@ -3,6 +3,7 @@ package com.rlcmj.worldbackup.client;
 import com.rlcmj.worldbackup.core.BackupVersion;
 import com.rlcmj.worldbackup.progress.ProgressSnapshot;
 import com.rlcmj.worldbackup.runtime.BackupCoordinator;
+import com.rlcmj.worldbackup.storage.SafetyCopyStore;
 import com.rlcmj.worldbackup.storage.WorldZipExporter;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
@@ -42,6 +43,7 @@ public final class GuiExportZip extends GuiScreen {
     private final String worldFolder;
     private final Path repository;
     private final BackupVersion version;
+    private final String safetyCopyName;
     private final BackupCoordinator coordinator;
     private final DateFormat entryDateFormat = DateFormat.getDateTimeInstance(
         DateFormat.MEDIUM, DateFormat.MEDIUM, Locale.getDefault());
@@ -62,7 +64,23 @@ public final class GuiExportZip extends GuiScreen {
         this.worldFolder = Objects.requireNonNull(worldFolder, "worldFolder");
         this.repository = Objects.requireNonNull(repository, "repository");
         this.version = Objects.requireNonNull(version, "version");
+        this.safetyCopyName = null;
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
+    }
+
+    private GuiExportZip(GuiScreen parent, String worldFolder, String safetyCopyName,
+                         BackupCoordinator coordinator) {
+        this.parent = Objects.requireNonNull(parent, "parent");
+        this.worldFolder = Objects.requireNonNull(worldFolder, "worldFolder");
+        this.repository = null;
+        this.version = null;
+        this.safetyCopyName = Objects.requireNonNull(safetyCopyName, "safetyCopyName");
+        this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
+    }
+
+    static GuiExportZip forSafetyCopy(GuiScreen parent, String worldFolder,
+                                      String safetyCopyName, BackupCoordinator coordinator) {
+        return new GuiExportZip(parent, worldFolder, safetyCopyName, coordinator);
     }
 
     static boolean exportLayoutFits(int width, int height, int fontHeight) {
@@ -89,12 +107,24 @@ public final class GuiExportZip extends GuiScreen {
         buttonList.add(primaryButton);
         buttonList.add(secondaryButton);
 
-        String timeText = entryDateFormat.format(new Date(version.getCreatedAt()));
-        String label = version.getLabel();
-        String sourceName = label.isEmpty() ? timeText
-            : BackupErrorFormatter.sanitizeDisplayText(label) + " (" + timeText + ")";
-        String rawInfo = I18n.format("gui.worldbackup.export.source",
-                BackupErrorFormatter.sanitizeDisplayText(worldFolder), sourceName)
+        String sourceLine;
+        if (safetyCopyName != null) {
+            long ts = SafetyCopyStore.parseTimestampMillis(worldFolder, safetyCopyName);
+            String safeCopyText = BackupErrorFormatter.sanitizeDisplayText(safetyCopyName);
+            String label = ts >= 0L
+                ? entryDateFormat.format(new Date(ts)) + " (" + safeCopyText + ")"
+                : safeCopyText;
+            sourceLine = I18n.format("gui.worldbackup.export.source_safety",
+                BackupErrorFormatter.sanitizeDisplayText(worldFolder), label);
+        } else {
+            String timeText = entryDateFormat.format(new Date(version.getCreatedAt()));
+            String label = version.getLabel();
+            String sourceName = label.isEmpty() ? timeText
+                : BackupErrorFormatter.sanitizeDisplayText(label) + " (" + timeText + ")";
+            sourceLine = I18n.format("gui.worldbackup.export.source",
+                BackupErrorFormatter.sanitizeDisplayText(worldFolder), sourceName);
+        }
+        String rawInfo = sourceLine
             + "\n" + I18n.format("gui.worldbackup.export.destination",
                 WorldZipExporter.EXPORTS_DIR_NAME + "/")
             + "\n" + I18n.format("gui.worldbackup.export.details");
@@ -172,8 +202,11 @@ public final class GuiExportZip extends GuiScreen {
         statusMessageKey = null;
         statusArguments = new Object[0];
         boolean accepted = coordinator.requestExport(
-            (cancellation, progress) -> new WorldZipExporter().exportWorldZip(
-                gameDir, worldFolder, repository, version.getId(), cancellation, progress),
+            (cancellation, progress) -> safetyCopyName != null
+                ? new WorldZipExporter().exportSafetyCopyZip(
+                    gameDir, worldFolder, safetyCopyName, cancellation, progress)
+                : new WorldZipExporter().exportWorldZip(
+                    gameDir, worldFolder, repository, version.getId(), cancellation, progress),
             new BackupCoordinator.ExportCallback() {
                 @Override
                 public void succeeded(WorldZipExporter.ExportResult result) {

@@ -558,4 +558,87 @@ public class WorldZipExporterTest {
         new Random(seed).nextBytes(out);
         return Arrays.copyOf(out, len);
     }
+
+    @Test
+    public void exportsSafetyCopyToVerifiedStandaloneZipWithoutMutatingSourceOrOverwriting()
+            throws Exception {
+        Path gameDir = temp.newFolder("game-safety-export").toPath().toRealPath();
+        Path safetyRoot = Files.createDirectories(gameDir.resolve("restore-safety"));
+        String copyName = "MyWorld-20261229-120000-000";
+        Path safetyCopy = Files.createDirectories(safetyRoot.resolve(copyName));
+        byte[] levelBytes = randomBytes(1500, 31L);
+        byte[] regionBytes = randomBytes(8192, 32L);
+        Files.write(safetyCopy.resolve("level.dat"), levelBytes);
+        Files.createDirectories(safetyCopy.resolve("region"));
+        Files.write(safetyCopy.resolve("region/r.0.0.mca"), regionBytes);
+        Files.write(safetyCopy.resolve("session.lock"), "ignore-me".getBytes(StandardCharsets.UTF_8));
+
+        WorldZipExporter exporter = new WorldZipExporter();
+        WorldZipExporter.ExportResult first = exporter.exportSafetyCopyZip(
+            gameDir, "MyWorld", copyName, new BackupCancellation(), ProgressSink.NONE);
+        assertEquals(copyName + ".zip", first.getFileName());
+        assertEquals(2, first.getExportedFiles());
+        assertTrue(Files.exists(first.getZipPath()));
+
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(
+                first.getZipPath().toFile(), StandardCharsets.UTF_8)) {
+            assertNotNull(zf.getEntry("MyWorld/level.dat"));
+            assertNotNull(zf.getEntry("MyWorld/region/r.0.0.mca"));
+            assertNull("session.lock must not be exported", zf.getEntry("MyWorld/session.lock"));
+        }
+
+        // Second export publishes without overwriting first
+        WorldZipExporter.ExportResult second = exporter.exportSafetyCopyZip(
+            gameDir, "MyWorld", copyName, new BackupCancellation(), ProgressSink.NONE);
+        assertEquals(copyName + "-2.zip", second.getFileName());
+        assertTrue(Files.exists(first.getZipPath()));
+        assertTrue(Files.exists(second.getZipPath()));
+        // Source safety copy untouched
+        assertArrayEquals(levelBytes, Files.readAllBytes(safetyCopy.resolve("level.dat")));
+
+        // Rejects wrong-world / invalid safety copy names
+        try {
+            exporter.exportSafetyCopyZip(gameDir, "OtherWorld", copyName,
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected path_escape for mismatched worldId");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.path_escape", expected.getTranslationKey());
+        }
+
+        // Honors cancellation
+        BackupCancellation cancelled = new BackupCancellation();
+        cancelled.cancel();
+        try {
+            exporter.exportSafetyCopyZip(gameDir, "MyWorld", copyName, cancelled, ProgressSink.NONE);
+            fail("Expected cancellation");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.cancelled", expected.getTranslationKey());
+        }
+
+        // Empty or session.lock-only safety copy fails cleanly with worldbackup.error.safety_empty
+        String emptyCopyName = "MyWorld-20261229-120100-000";
+        Path emptyCopy = Files.createDirectories(safetyRoot.resolve(emptyCopyName));
+        Files.write(emptyCopy.resolve("session.lock"), "lock".getBytes(StandardCharsets.UTF_8));
+        try {
+            exporter.exportSafetyCopyZip(gameDir, "MyWorld", emptyCopyName,
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected worldbackup.error.safety_empty for session.lock-only copy");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.safety_empty", expected.getTranslationKey());
+        }
+
+        // DiskSpaceCheck enforces ZIP framing reserve above raw expectedBytes
+        WorldZipExporter tightExporter = new WorldZipExporter(
+            new ArchiveStore(), new CatalogStore(),
+            WorldZipExporter.DEFAULT_IN_MEMORY_MCA_THRESHOLD_BYTES,
+            path -> levelBytes.length + regionBytes.length + 100L, // below 64 KiB framing reserve
+            Files::move);
+        try {
+            tightExporter.exportSafetyCopyZip(gameDir, "MyWorld", copyName,
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected worldbackup.error.disk_space_archive when usable space lacks framing reserve");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.disk_space_archive", expected.getTranslationKey());
+        }
+    }
 }
