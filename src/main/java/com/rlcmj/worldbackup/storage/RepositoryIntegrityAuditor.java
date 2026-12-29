@@ -100,7 +100,7 @@ public final class RepositoryIntegrityAuditor {
             }
             Map<String, List<BackupVersion>> chainCache = new HashMap<>();
             Map<String, Boolean> verifiedBlobOk = new HashMap<>();
-            Map<String, ArchiveStore.ArchiveDescription> verifiedLegacyArchives = new HashMap<>();
+            Map<String, CachedLegacyMeta> verifiedLegacyArchives = new HashMap<>();
             Set<String> corruptLegacyArchives = new TreeSet<>();
             List<String> corruptVersionIds = new ArrayList<>();
             int healthyVersions = 0;
@@ -110,139 +110,169 @@ public final class RepositoryIntegrityAuditor {
 
             ProgressStep step = sink.begin(ProgressStage.ARCHIVE_VERIFY,
                 ProgressUnit.BACKUPS, visible.size());
-            for (BackupVersion version : visible) {
-                checkCancellation(effective);
-                boolean versionHealthy = true;
+            try (PackStore.PackReadSession readSession = PackStore.openReadSession(repo)) {
+                for (BackupVersion version : visible) {
+                    checkCancellation(effective);
+                    boolean versionHealthy = true;
 
-                if (version.isCas()) {
-                    if (duplicateVersionIds
-                            || version.getParentId() != null || version.getBaseId() != null) {
-                        versionHealthy = false;
-                    }
-                    CasRecipeStore.CasRecipe recipe = null;
-                    if (versionHealthy) {
-                        try {
-                            recipe = CasRecipeStore.readVerified(
-                                repo, version.getArchiveName(), version.getRecipeSha256(), effective);
-                        } catch (BackupException failure) {
-                            rethrowIfCancelled(failure);
+                    if (version.isCas()) {
+                        if (duplicateVersionIds
+                                || version.getParentId() != null || version.getBaseId() != null) {
                             versionHealthy = false;
                         }
-                    }
-                    if (recipe != null && !matchesCatalogManifest(catalog, version, recipe)) {
-                        versionHealthy = false;
-                    }
-                    if (recipe != null && versionHealthy) {
-                        // Verify block-list blob lengths match pack index metadata
-                        for (CasRecipeStore.RecipeEntry entry : recipe.entries.values()) {
-                            if (CasRecipeStore.TYPE_BLOB_LIST.equals(entry.type) && entry.blocks != null) {
-                                for (CasRecipeStore.BlockRef block : entry.blocks) {
-                                    PackStore.PackLocation loc = packIndex.locate(block.sha256);
-                                    if (loc == null || loc.rawLen != block.size) {
-                                        versionHealthy = false;
+                        CasRecipeStore.CasRecipe recipe = null;
+                        if (versionHealthy) {
+                            try {
+                                recipe = CasRecipeStore.readVerified(
+                                    repo, version.getArchiveName(), version.getRecipeSha256(), effective);
+                            } catch (BackupException failure) {
+                                rethrowIfCancelled(failure);
+                                versionHealthy = false;
+                            }
+                        }
+                        if (recipe != null && !matchesCatalogManifest(catalog, version, recipe)) {
+                            versionHealthy = false;
+                        }
+                        if (recipe != null && versionHealthy) {
+                            // Verify block-list blob lengths match pack index metadata
+                            for (CasRecipeStore.RecipeEntry entry : recipe.entries.values()) {
+                                if (CasRecipeStore.TYPE_BLOB_LIST.equals(entry.type) && entry.blocks != null) {
+                                    for (CasRecipeStore.BlockRef block : entry.blocks) {
+                                        List<PackStore.PackLocation> locs = packIndex.locateAll(block.sha256);
+                                        boolean anySizeMatch = false;
+                                        for (PackStore.PackLocation loc : locs) {
+                                            if (loc.rawLen == block.size) {
+                                                anySizeMatch = true;
+                                                break;
+                                            }
+                                        }
+                                        if (!anySizeMatch) {
+                                            versionHealthy = false;
+                                        }
                                     }
                                 }
                             }
-                        }
-                        Set<String> blobHashes = CasRecipeStore.collectReferencedBlobs(recipe);
-                        for (String sha : blobHashes) {
-                            checkCancellation(effective);
-                            Boolean cached = verifiedBlobOk.get(sha);
-                            if (cached != null) {
-                                if (!cached) {
+                            Set<String> blobHashes = CasRecipeStore.collectReferencedBlobs(recipe);
+                            for (String sha : blobHashes) {
+                                checkCancellation(effective);
+                                Boolean cached = verifiedBlobOk.get(sha);
+                                if (cached != null) {
+                                    if (!cached) {
+                                        versionHealthy = false;
+                                    }
+                                    continue;
+                                }
+                                List<PackStore.PackLocation> locations = packIndex.locateAll(sha);
+                                if (locations.isEmpty()) {
+                                    verifiedBlobOk.put(sha, Boolean.FALSE);
+                                    versionHealthy = false;
+                                    continue;
+                                }
+                                // Audit EVERY replica across packs so corrupt duplicates are always
+                                // caught and reported, while keeping the version recoverable if at
+                                // least one healthy replica passes SHA-256 verification.
+                                boolean anyHealthyReplica = false;
+                                for (PackStore.PackLocation location : locations) {
+                                    checkCancellation(effective);
+                                    try {
+                                        byte[] raw = readSession.readBlob(location, sha, effective,
+                                            BackgroundIoLimiter.unlimited());
+                                        anyHealthyReplica = true;
+                                        totalBytesHashed = saturatingAdd(totalBytesHashed, raw.length);
+                                    } catch (BackupException failure) {
+                                        rethrowIfCancelled(failure);
+                                        corruptPacks.add(location.packName);
+                                    }
+                                }
+                                if (anyHealthyReplica) {
+                                    verifiedBlobOk.put(sha, Boolean.TRUE);
+                                    verifiedBlobs++;
+                                } else {
+                                    verifiedBlobOk.put(sha, Boolean.FALSE);
                                     versionHealthy = false;
                                 }
-                                continue;
-                            }
-                            PackStore.PackLocation location = packIndex.locate(sha);
-                            if (location == null) {
-                                verifiedBlobOk.put(sha, Boolean.FALSE);
-                                versionHealthy = false;
-                                continue;
-                            }
-                            try {
-                                byte[] raw = PackStore.readBlob(repo, location, sha, effective,
-                                    BackgroundIoLimiter.unlimited());
-                                verifiedBlobOk.put(sha, Boolean.TRUE);
-                                verifiedBlobs++;
-                                totalBytesHashed = saturatingAdd(totalBytesHashed, raw.length);
-                            } catch (BackupException failure) {
-                                rethrowIfCancelled(failure);
-                                verifiedBlobOk.put(sha, Boolean.FALSE);
-                                corruptPacks.add(location.packName);
-                                versionHealthy = false;
                             }
                         }
-                    }
-                } else {
-                    List<BackupVersion> chain;
-                    if (duplicateVersionIds) {
-                        versionHealthy = false;
-                        chain = Collections.emptyList();
                     } else {
-                        try {
-                            chain = RestoreChainPlanner.resolveChainCached(
-                                versionsById, version.getId(), chainCache);
-                        } catch (BackupException failure) {
-                            rethrowIfCancelled(failure);
+                        List<BackupVersion> chain;
+                        if (duplicateVersionIds) {
                             versionHealthy = false;
                             chain = Collections.emptyList();
-                        }
-                    }
-                    for (int chainIndex = 0; chainIndex < chain.size(); chainIndex++) {
-                        checkCancellation(effective);
-                        BackupVersion chainStep = chain.get(chainIndex);
-                        String archiveName = chainStep.getArchiveName();
-                        ArchiveStore.ArchiveDescription description;
-                        if (corruptLegacyArchives.contains(archiveName)) {
-                            versionHealthy = false;
-                            continue;
-                        }
-                        if (verifiedLegacyArchives.containsKey(archiveName)) {
-                            description = verifiedLegacyArchives.get(archiveName);
                         } else {
-                            long[] observedBytes = new long[] { 0L };
-                            ArchiveStore.PayloadObserver byteCounter = new ArchiveStore.PayloadObserver() {
-                                @Override public void bytesRead(long bytes) {
-                                    observedBytes[0] = saturatingAdd(observedBytes[0], bytes);
-                                }
-                            };
                             try {
-                                Path archivePath = resolveSafeArchive(repo, archiveName);
-                                description = archives.readDescription(archivePath, effective, byteCounter,
-                                    BackgroundIoLimiter.unlimited());
-                                verifiedLegacyArchives.put(archiveName, description);
-                                verifiedArchives++;
-                                totalBytesHashed = saturatingAdd(totalBytesHashed, observedBytes[0]);
+                                chain = RestoreChainPlanner.resolveChainCached(
+                                    versionsById, version.getId(), chainCache);
                             } catch (BackupException failure) {
                                 rethrowIfCancelled(failure);
-                                corruptLegacyArchives.add(archiveName);
+                                versionHealthy = false;
+                                chain = Collections.emptyList();
+                            }
+                        }
+                        for (int chainIndex = 0; chainIndex < chain.size(); chainIndex++) {
+                            checkCancellation(effective);
+                            BackupVersion chainStep = chain.get(chainIndex);
+                            String archiveName = chainStep.getArchiveName();
+                            String cacheKey = chainStep.getId() + "\0" + archiveName;
+                            if (corruptLegacyArchives.contains(archiveName)) {
                                 versionHealthy = false;
                                 continue;
                             }
-                        }
-                        try {
-                            RestoreChainPlanner.ArchiveInspection inspection =
-                                new RestoreChainPlanner.ArchiveInspection(
-                                    description.getSnapshot(),
-                                    new RestoreChainPlanner.ArchiveMetadata(
+                            CachedLegacyMeta meta = verifiedLegacyArchives.get(cacheKey);
+                            if (meta == null) {
+                                long[] observedBytes = new long[] { 0L };
+                                ArchiveStore.PayloadObserver byteCounter = new ArchiveStore.PayloadObserver() {
+                                    @Override public void bytesRead(long bytes) {
+                                        observedBytes[0] = saturatingAdd(observedBytes[0], bytes);
+                                    }
+                                };
+                                try {
+                                    Path archivePath = resolveSafeArchive(repo, archiveName);
+                                    ArchiveStore.ArchiveDescription description = archives.readDescription(
+                                        archivePath, effective, byteCounter,
+                                        BackgroundIoLimiter.unlimited());
+                                    verifiedArchives++;
+                                    totalBytesHashed = saturatingAdd(totalBytesHashed, observedBytes[0]);
+                                    // Immediately compare manifest against catalog and discard the
+                                    // duplicate SnapshotManifest to bound heap usage on large repos.
+                                    boolean manifestMatches = description.getSnapshot()
+                                        .equals(chainStep.getManifest());
+                                    meta = new CachedLegacyMeta(manifestMatches,
                                         new TreeSet<>(description.getIncluded()),
-                                        new TreeSet<>(description.getDeleted())));
-                            RestoreChainPlanner.validateArchiveInspection(
-                                chain, chainIndex, chainStep, inspection);
-                        } catch (BackupException failure) {
-                            rethrowIfCancelled(failure);
-                            versionHealthy = false;
+                                        new TreeSet<>(description.getDeleted()));
+                                    verifiedLegacyArchives.put(cacheKey, meta);
+                                } catch (BackupException failure) {
+                                    rethrowIfCancelled(failure);
+                                    corruptLegacyArchives.add(archiveName);
+                                    versionHealthy = false;
+                                    continue;
+                                }
+                            }
+                            if (!meta.manifestMatches) {
+                                versionHealthy = false;
+                                continue;
+                            }
+                            try {
+                                RestoreChainPlanner.ArchiveInspection inspection =
+                                    new RestoreChainPlanner.ArchiveInspection(
+                                        chainStep.getManifest(),
+                                        new RestoreChainPlanner.ArchiveMetadata(
+                                            meta.included, meta.deleted));
+                                RestoreChainPlanner.validateArchiveInspection(
+                                    chain, chainIndex, chainStep, inspection);
+                            } catch (BackupException failure) {
+                                rethrowIfCancelled(failure);
+                                versionHealthy = false;
+                            }
                         }
                     }
-                }
 
-                if (versionHealthy) {
-                    healthyVersions++;
-                } else {
-                    corruptVersionIds.add(version.getId());
+                    if (versionHealthy) {
+                        healthyVersions++;
+                    } else {
+                        corruptVersionIds.add(version.getId());
+                    }
+                    step.advance(1L);
                 }
-                step.advance(1L);
             }
             step.complete();
 
@@ -347,6 +377,18 @@ public final class RepositoryIntegrityAuditor {
         if (b <= 0L) return a;
         if (a > Long.MAX_VALUE - b) return Long.MAX_VALUE;
         return a + b;
+    }
+
+    private static final class CachedLegacyMeta {
+        final boolean manifestMatches;
+        final Set<String> included;
+        final Set<String> deleted;
+
+        CachedLegacyMeta(boolean manifestMatches, Set<String> included, Set<String> deleted) {
+            this.manifestMatches = manifestMatches;
+            this.included = Collections.unmodifiableSet(included);
+            this.deleted = Collections.unmodifiableSet(deleted);
+        }
     }
 
     public static final class AuditReport {

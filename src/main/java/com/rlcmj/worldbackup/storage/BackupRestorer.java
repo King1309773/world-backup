@@ -629,20 +629,22 @@ public final class BackupRestorer {
                     new BackupException("worldbackup.error.archive_corrupt"), version.getArchiveName());
             }
         }
-        for (String blobSha : CasRecipeStore.collectReferencedBlobs(recipe)) {
-            if (verifiedBlobs.contains(blobSha)) {
-                continue;
+        try (PackStore.PackReadSession readSession = PackStore.openReadSession(repository)) {
+            for (String blobSha : CasRecipeStore.collectReferencedBlobs(recipe)) {
+                if (verifiedBlobs.contains(blobSha)) {
+                    continue;
+                }
+                if (!packIndex.contains(blobSha)) {
+                    throw RestoredTreeVerifier.withArchiveName(
+                        new BackupException("worldbackup.error.archive_corrupt"),
+                        version.getArchiveName());
+                }
+                byte[] verified = readSession.readBlobWithFailover(packIndex, blobSha,
+                    effectiveCancel, BackgroundIoLimiter.unlimited());
+                safeObserver.bytesRead(verified.length);
+                safeObserver.fileRead();
+                verifiedBlobs.add(blobSha);
             }
-            PackStore.PackLocation loc = packIndex.locate(blobSha);
-            if (loc == null) {
-                throw RestoredTreeVerifier.withArchiveName(
-                    new BackupException("worldbackup.error.archive_corrupt"), version.getArchiveName());
-            }
-            byte[] verified = PackStore.readBlob(repository, loc, blobSha, effectiveCancel,
-                BackgroundIoLimiter.unlimited());
-            safeObserver.bytesRead(verified.length);
-            safeObserver.fileRead();
-            verifiedBlobs.add(blobSha);
         }
         safeObserver.archiveValidated();
         return recipe;
@@ -656,61 +658,62 @@ public final class BackupRestorer {
         BackupCancellation cancellation = new BackupCancellation();
         ProgressStep rebuilt = progress.begin(ProgressStage.RESTORE_REBUILD, ProgressUnit.FILES,
             recipe.entries.size());
-        AnvilRegionCodec.BlobFetcher fetcher = sha -> {
-            PackStore.PackLocation loc = packIndex.locate(sha);
-            if (loc == null) {
-                throw new IOException("Missing CAS blob: " + sha);
-            }
-            try {
-                byte[] data = PackStore.readBlob(repository, loc, sha, cancellation,
-                    BackgroundIoLimiter.unlimited());
-                safeObserver.bytesRead(data.length);
-                return data;
-            } catch (BackupException failure) {
-                throw new IOException("Failed reading CAS blob: " + sha, failure);
-            }
-        };
-        for (Map.Entry<String, CasRecipeStore.RecipeEntry> pair : recipe.entries.entrySet()) {
-            String relative = pair.getKey();
-            if (RestoreChainPlanner.SESSION_LOCK.equals(relative)) {
-                rebuilt.advance(1);
-                continue;
-            }
-            RestoredTreeVerifier.requireSameDirectory(temporary, temporaryIdentity);
-            Path target = temporary.resolve(relative).normalize();
-            if (!target.startsWith(temporary)) {
-                throw RestoredTreeVerifier.pathEscape(target);
-            }
-            Path parent = target.getParent();
-            if (parent != null && !Files.exists(parent, LinkOption.NOFOLLOW_LINKS)) {
-                Files.createDirectories(parent);
-            }
-            CasRecipeStore.RecipeEntry entry = pair.getValue();
-            if (CasRecipeStore.TYPE_MCA_REGION.equals(entry.type)) {
-                AnvilRegionCodec.reconstruct(entry.region, fetcher, target, cancellation);
-                safeObserver.bytesWritten(entry.size);
-                safeObserver.fileWritten();
-            } else if (CasRecipeStore.TYPE_FILE_BLOB.equals(entry.type)) {
-                byte[] data = fetcher.fetch(entry.sha256);
-                Files.write(target, data, java.nio.file.StandardOpenOption.CREATE_NEW,
-                    java.nio.file.StandardOpenOption.WRITE);
-                safeObserver.bytesWritten(data.length);
-                safeObserver.fileWritten();
-            } else if (CasRecipeStore.TYPE_BLOB_LIST.equals(entry.type)) {
-                try (java.io.OutputStream out = Files.newOutputStream(target,
-                        java.nio.file.StandardOpenOption.CREATE_NEW,
-                        java.nio.file.StandardOpenOption.WRITE)) {
-                    for (CasRecipeStore.BlockRef block : entry.blocks) {
-                        byte[] data = fetcher.fetch(block.sha256);
-                        out.write(data);
-                        safeObserver.bytesWritten(data.length);
-                    }
+        try (PackStore.PackReadSession readSession = PackStore.openReadSession(repository)) {
+            AnvilRegionCodec.BlobFetcher fetcher = sha -> {
+                if (!packIndex.contains(sha)) {
+                    throw new IOException("Missing CAS blob: " + sha);
                 }
-                safeObserver.fileWritten();
-            } else {
-                throw new BackupException("worldbackup.error.archive_corrupt");
+                try {
+                    byte[] data = readSession.readBlobWithFailover(packIndex, sha, cancellation,
+                        BackgroundIoLimiter.unlimited());
+                    safeObserver.bytesRead(data.length);
+                    return data;
+                } catch (BackupException failure) {
+                    throw new IOException("Failed reading CAS blob: " + sha, failure);
+                }
+            };
+            for (Map.Entry<String, CasRecipeStore.RecipeEntry> pair : recipe.entries.entrySet()) {
+                String relative = pair.getKey();
+                if (RestoreChainPlanner.SESSION_LOCK.equals(relative)) {
+                    rebuilt.advance(1);
+                    continue;
+                }
+                RestoredTreeVerifier.requireSameDirectory(temporary, temporaryIdentity);
+                Path target = temporary.resolve(relative).normalize();
+                if (!target.startsWith(temporary)) {
+                    throw RestoredTreeVerifier.pathEscape(target);
+                }
+                Path parent = target.getParent();
+                if (parent != null && !Files.exists(parent, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createDirectories(parent);
+                }
+                CasRecipeStore.RecipeEntry entry = pair.getValue();
+                if (CasRecipeStore.TYPE_MCA_REGION.equals(entry.type)) {
+                    AnvilRegionCodec.reconstruct(entry.region, fetcher, target, cancellation);
+                    safeObserver.bytesWritten(entry.size);
+                    safeObserver.fileWritten();
+                } else if (CasRecipeStore.TYPE_FILE_BLOB.equals(entry.type)) {
+                    byte[] data = fetcher.fetch(entry.sha256);
+                    Files.write(target, data, java.nio.file.StandardOpenOption.CREATE_NEW,
+                        java.nio.file.StandardOpenOption.WRITE);
+                    safeObserver.bytesWritten(data.length);
+                    safeObserver.fileWritten();
+                } else if (CasRecipeStore.TYPE_BLOB_LIST.equals(entry.type)) {
+                    try (java.io.OutputStream out = Files.newOutputStream(target,
+                            java.nio.file.StandardOpenOption.CREATE_NEW,
+                            java.nio.file.StandardOpenOption.WRITE)) {
+                        for (CasRecipeStore.BlockRef block : entry.blocks) {
+                            byte[] data = fetcher.fetch(block.sha256);
+                            out.write(data);
+                            safeObserver.bytesWritten(data.length);
+                        }
+                    }
+                    safeObserver.fileWritten();
+                } else {
+                    throw new BackupException("worldbackup.error.archive_corrupt");
+                }
+                rebuilt.advance(1);
             }
-            rebuilt.advance(1);
         }
         Files.deleteIfExists(temporary.resolve(RestoreChainPlanner.SESSION_LOCK));
         rebuilt.complete();

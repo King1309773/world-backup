@@ -162,4 +162,76 @@ public class PackReadSessionFailoverTest {
             }
         }
     }
+
+    @Test
+    public void restorerAndExporterFailOverToHealthyDuplicatePackWhileAuditorStillReportsCorruptReplica()
+            throws Exception {
+        Path gameDir = temp.newFolder("game-e2e-failover").toPath();
+        Path savesDir = Files.createDirectories(gameDir.resolve("saves"));
+        Path world = Files.createDirectories(savesDir.resolve("FailoverWorld"));
+        Path repo = Files.createDirectories(gameDir.resolve("backups/FailoverWorld"));
+
+        byte[] levelDat = new byte[1024];
+        new Random(991L).nextBytes(levelDat);
+        byte[] dataBin = new byte[8192];
+        new Random(992L).nextBytes(dataBin);
+        Files.write(world.resolve("level.dat"), levelDat);
+        Files.write(world.resolve("extra.dat"), dataBin);
+
+        BackupRepository backups = new BackupRepository();
+        com.rlcmj.worldbackup.core.BackupResult created = backups.createBackup(
+            world, repo, "FailoverWorld", "Failover",
+            com.rlcmj.worldbackup.core.BackupMode.INCREMENTAL,
+            com.rlcmj.worldbackup.core.BackupTrigger.MANUAL,
+            com.rlcmj.worldbackup.core.RetentionPolicy.recentOnly(5), 5,
+            10_000L, new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            com.rlcmj.worldbackup.core.BackupMetadataRequest.none(),
+            com.rlcmj.worldbackup.progress.ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+        assertTrue(created.isSuccess());
+
+        // Write a duplicate healthy copy of extra.dat's blob into a second pack!
+        String extraSha = PackStore.sha256Hex(dataBin);
+        try (PackStore.PackWriteSession dupWriter = PackStore.openWriter(
+                repo, PackStore.PackIndex.empty(), CompressionProfile.BALANCED,
+                new BackupCancellation(), BackgroundIoLimiter.unlimited())) {
+            dupWriter.putIfAbsent(extraSha, dataBin, PackStore.KIND_FILE, false);
+            dupWriter.commit();
+        }
+
+        PackStore.PackIndex index = PackStore.openIndex(repo, new BackupCancellation());
+        List<PackStore.PackLocation> locs = index.locateAll(extraSha);
+        assertEquals(2, locs.size());
+
+        // Corrupt 1 byte inside the lexicographically primary replica's payload!
+        PackStore.PackLocation primary = locs.get(0);
+        Path primaryPath = repo.resolve(PackStore.PACKS_DIR).resolve(primary.packName);
+        try (FileChannel ch = FileChannel.open(primaryPath, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            ByteBuffer one = ByteBuffer.allocate(1);
+            assertEquals(1, ch.read(one, primary.offset));
+            one.flip();
+            one.put(0, (byte) (one.get(0) ^ 0xFF));
+            ch.write(one, primary.offset);
+        }
+
+        // 1) WorldZipExporter MUST fail over to the healthy duplicate replica and succeed!
+        WorldZipExporter.ExportResult exported = new WorldZipExporter().exportWorldZip(
+            gameDir, "FailoverWorld", repo, created.getVersionId(),
+            new BackupCancellation(), com.rlcmj.worldbackup.progress.ProgressSink.NONE);
+        assertTrue(Files.isRegularFile(exported.getZipPath()));
+
+        // 2) BackupRestorer MUST fail over to the healthy duplicate replica and restore exact bytes!
+        Files.write(world.resolve("extra.dat"), "clobbered".getBytes(StandardCharsets.UTF_8));
+        new BackupRestorer().restore(gameDir, savesDir, "FailoverWorld", repo, created.getVersionId());
+        assertArrayEquals(dataBin, Files.readAllBytes(world.resolve("extra.dat")));
+
+        // 3) RepositoryIntegrityAuditor MUST still catch the corrupt replica pack and flag !isHealthy()!
+        RepositoryIntegrityAuditor.AuditReport audit = new BackupManagerService().auditIntegrity(
+            repo, "FailoverWorld", new BackupCancellation(),
+            com.rlcmj.worldbackup.progress.ProgressSink.NONE);
+        assertFalse(audit.isHealthy());
+        assertTrue("Auditor must report corrupt primary pack " + primary.packName,
+            audit.getCorruptPacks().contains(primary.packName));
+        assertEquals("Version remains recoverable via healthy duplicate replica", 0,
+            audit.getCorruptVersions());
+    }
 }
