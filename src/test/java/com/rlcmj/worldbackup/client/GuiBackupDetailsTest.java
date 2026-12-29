@@ -184,4 +184,23 @@ public class GuiBackupDetailsTest {
             java.nio.file.Files.deleteIfExists(tempDir);
         }
     }
+
+    @Test
+    public void verifyCancelStateSyncsWithCoordinatorAndSanitizesDisplayLabels() {
+        assertTrue(GuiBackupDetails.shouldShowVerifyCancel(true, null));
+        assertTrue(GuiBackupDetails.shouldShowVerifyCancel(false,
+            com.rlcmj.worldbackup.runtime.BackupCoordinator.MaintenanceKind.VERIFY));
+        assertTrue(GuiBackupDetails.shouldShowVerifyCancel(true,
+            com.rlcmj.worldbackup.runtime.BackupCoordinator.MaintenanceKind.VERIFY));
+        assertFalse(GuiBackupDetails.shouldShowVerifyCancel(false, null));
+        assertFalse(GuiBackupDetails.shouldShowVerifyCancel(false,
+            com.rlcmj.worldbackup.runtime.BackupCoordinator.MaintenanceKind.COMPACT));
+        assertFalse(GuiBackupDetails.shouldShowVerifyCancel(false,
+            com.rlcmj.worldbackup.runtime.BackupCoordinator.MaintenanceKind.MIGRATE));
+
+        assertEquals("CleanLabel", GuiBackupDetails.sanitizeDisplay("§cClean\nLabel"));
+        assertEquals("", GuiBackupDetails.sanitizeDisplay(null));
+        assertEquals("region/r.0.0.mca",
+            BackupErrorFormatter.sanitizePathText("region/§ar.0.0.mca"));
+    }
 }

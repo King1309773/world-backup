@@ -345,6 +345,7 @@ gui.worldbackup.details_screen.deep_verify=深度校验 (SHA-256)
 gui.worldbackup.details_screen.cancel_verify=取消校验
 gui.worldbackup.details_screen.back=返回
 gui.worldbackup.details_screen.verify_running=正在执行全量 SHA-256 仓库完整性深度校验…
+gui.worldbackup.details_screen.verify_cancelling=正在取消深度完整性校验…
 gui.worldbackup.details_screen.verify_cancelled=已取消深度完整性校验。
 gui.worldbackup.details_screen.verify_healthy=深度校验通过：%s 个恢复点全部完好（%s 个块、%s 个 ZIP，共 %s）。
 gui.worldbackup.details_screen.verify_corrupt=深度校验发现损坏：%s/%s 个恢复点受影响，%s 个损坏数据包。

@@ -353,6 +353,64 @@ public class LegacyToCasMigratorTest {
         }
     }
 
+    @Test
+    public void zipFilePoolReusesOpenHandlesEvictsLruAndClosesCleanly() throws Exception {
+        Path z1 = temp.newFile("pool-1.zip").toPath();
+        Path z2 = temp.newFile("pool-2.zip").toPath();
+        Path z3 = temp.newFile("pool-3.zip").toPath();
+        for (Path z : Arrays.asList(z1, z2, z3)) {
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
+                    Files.newOutputStream(z), StandardCharsets.UTF_8)) {
+                zos.putNextEntry(new java.util.zip.ZipEntry("data/test.txt"));
+                zos.write("hello".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+            }
+        }
+
+        LegacyToCasMigrator.ZipFilePool pool = new LegacyToCasMigrator.ZipFilePool(2);
+        java.util.zip.ZipFile h1;
+        java.util.zip.ZipFile h2;
+        java.util.zip.ZipFile h3;
+        try {
+            h1 = pool.get(z1);
+            java.util.zip.ZipFile h1Again = pool.get(z1);
+            assertSame("Repeated access must reuse cached ZipFile handle", h1, h1Again);
+            assertEquals(1, pool.getOpenCount());
+
+            h2 = pool.get(z2);
+            assertNotNull(h2);
+            assertEquals(2, pool.getOpenCount());
+
+            // Touch z1 so z2 becomes least-recently-used; opening z3 must evict & close z2 while keeping z1
+            assertSame(h1, pool.get(z1));
+            h3 = pool.get(z3);
+            assertNotNull(h3);
+            assertEquals(2, pool.getOpenCount());
+            assertSame("Recently used z1 must remain cached", h1, pool.get(z1));
+            try {
+                h2.getEntry("data/test.txt");
+                fail("Evicted ZipFile handle must be closed");
+            } catch (IllegalStateException expected) {
+                // expected on closed ZipFile
+            }
+        } finally {
+            pool.close();
+        }
+        assertEquals(0, pool.getOpenCount());
+        try {
+            h1.getEntry("data/test.txt");
+            fail("Closed pool must close cached handle h1");
+        } catch (IllegalStateException expected) { }
+        try {
+            h3.getEntry("data/test.txt");
+            fail("Closed pool must close cached handle h3");
+        } catch (IllegalStateException expected) { }
+        try {
+            pool.get(z1);
+            fail("Closed pool must reject further get() calls");
+        } catch (java.io.IOException expected) { }
+    }
+
     private static byte[] randomBytes(int len, long seed) {
         byte[] out = new byte[len];
         new Random(seed).nextBytes(out);

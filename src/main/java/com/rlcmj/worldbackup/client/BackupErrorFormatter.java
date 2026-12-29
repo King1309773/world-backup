@@ -29,6 +29,10 @@ final class BackupErrorFormatter {
         return sanitizeText(raw, 160);
     }
 
+    static String sanitizePathText(String raw) {
+        return sanitizeText(raw, Integer.MAX_VALUE);
+    }
+
     private static Object[] sanitizeArguments(Object[] arguments) {
         if (arguments == null || arguments.length == 0) return new Object[0];
         Object[] sanitized = new Object[arguments.length];

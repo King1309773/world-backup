@@ -15,6 +15,7 @@ import com.rlcmj.worldbackup.progress.ProgressStage;
 import com.rlcmj.worldbackup.progress.ProgressStep;
 import com.rlcmj.worldbackup.progress.ProgressUnit;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -58,6 +59,7 @@ import java.util.zip.ZipFile;
 final class LegacyToCasMigrator {
     private static final long SPACE_RESERVE_BYTES = 64L * 1024L * 1024L;
     private static final int STREAM_BUFFER_BYTES = 65536;
+    private static final int MAX_OPEN_SOURCE_ZIPS = 16;
     private static final String LEGACY_DATA_PREFIX = "data/";
 
     @FunctionalInterface
@@ -228,7 +230,8 @@ final class LegacyToCasMigrator {
 
             try (PackStore.PackWriteSession writer = PackStore.openWriter(
                     repo, existingPackIndex, CompressionProfile.BALANCED,
-                    cancellation, BackgroundIoLimiter.unlimited())) {
+                    cancellation, BackgroundIoLimiter.unlimited());
+                 ZipFilePool zipPool = new ZipFilePool(MAX_OPEN_SOURCE_ZIPS)) {
                 for (LegacyVersionPlan plan : plans) {
                     checkCancellation(cancellation);
                     long bytesBeforeVersion = writer.getTotalWrittenBytes();
@@ -263,7 +266,7 @@ final class LegacyToCasMigrator {
                                 plan.target.getArchiveName());
                         }
                         ConvertedFile converted = packLegacyFile(
-                            repo, src.archivePath, src.archiveName, relPath, fp,
+                            repo, zipPool, src.archivePath, src.archiveName, relPath, fp,
                             writer, writing, cancellation);
                         convertedCache.put(cacheKey, converted);
                         entries.put(relPath, converted.recipeEntry);
@@ -432,53 +435,52 @@ final class LegacyToCasMigrator {
         }
     }
 
-    private static ConvertedFile packLegacyFile(Path repo, Path archivePath, String archiveName,
-            String relPath, FileFingerprint expected, PackStore.PackWriteSession writer,
-            ProgressStep writing, BackupCancellation cancellation)
-            throws BackupException, IOException {
-        try (ZipFile zip = new ZipFile(archivePath.toFile(), StandardCharsets.UTF_8)) {
-            ZipEntry entry = zip.getEntry(LEGACY_DATA_PREFIX + relPath);
-            if (entry == null || entry.isDirectory()) {
-                throw RestoredTreeVerifier.withArchiveName(
-                    new BackupException("worldbackup.error.archive_corrupt"), archiveName);
-            }
-
-            if (AnvilRegionCodec.isCandidatePath(relPath)) {
-                Path tempFile = repo.resolve(".migrate-mca-"
-                    + UUID.randomUUID().toString().replace("-", "") + PackStore.BUILDING_SUFFIX).normalize();
-                RestoredTreeVerifier.requireDirectChild(repo, tempFile, "migrate-mca");
-                try {
-                    extractAndVerifyToFile(zip, entry, tempFile, expected, archiveName,
-                        writing, cancellation);
-                    AnvilRegionCodec.SplitSummary split = AnvilRegionCodec.splitStreaming(
-                        tempFile, cancellation, writer::putIfAbsent);
-                    if (split != null) {
-                        CasRecipeStore.RecipeEntry recipeEntry = CasRecipeStore.RecipeEntry.mcaRegion(
-                            expected.getSize(), expected.getSha256(),
-                            split.chunkContentHash, split.recipe);
-                        return new ConvertedFile(recipeEntry, split.chunkContentHash);
-                    }
-                    // Fallback for non-standard .mca files
-                    return packTempFileAsRegular(tempFile, relPath, expected, writer, cancellation);
-                } finally {
-                    try { Files.deleteIfExists(tempFile); } catch (IOException ignored) { }
-                }
-            }
-
-            if (expected.getSize() > PackStore.LARGE_FILE_THRESHOLD) {
-                return streamLargeLegacyFileToBlocks(zip, entry, relPath, expected, archiveName,
-                    writer, writing, cancellation);
-            }
-
-            byte[] raw = readAndVerifyBytes(zip, entry, expected, archiveName, writing, cancellation);
-            String semanticDigest = computeSemanticDigestForBytes(
-                repo, relPath, raw, expected.getSha256(), cancellation);
-            boolean compressible = PackStore.shouldCompress(relPath, raw);
-            writer.putIfAbsent(expected.getSha256(), raw, PackStore.KIND_FILE, compressible);
-            CasRecipeStore.RecipeEntry recipeEntry = CasRecipeStore.RecipeEntry.fileBlob(
-                expected.getSize(), expected.getSha256(), semanticDigest);
-            return new ConvertedFile(recipeEntry, semanticDigest);
+    private static ConvertedFile packLegacyFile(Path repo, ZipFilePool zipPool, Path archivePath,
+            String archiveName, String relPath, FileFingerprint expected,
+            PackStore.PackWriteSession writer, ProgressStep writing,
+            BackupCancellation cancellation) throws BackupException, IOException {
+        ZipFile zip = zipPool.get(archivePath);
+        ZipEntry entry = zip.getEntry(LEGACY_DATA_PREFIX + relPath);
+        if (entry == null || entry.isDirectory()) {
+            throw RestoredTreeVerifier.withArchiveName(
+                new BackupException("worldbackup.error.archive_corrupt"), archiveName);
         }
+
+        if (AnvilRegionCodec.isCandidatePath(relPath)) {
+            Path tempFile = repo.resolve(".migrate-mca-"
+                + UUID.randomUUID().toString().replace("-", "") + PackStore.BUILDING_SUFFIX).normalize();
+            RestoredTreeVerifier.requireDirectChild(repo, tempFile, "migrate-mca");
+            try {
+                extractAndVerifyToFile(zip, entry, tempFile, expected, archiveName,
+                    writing, cancellation);
+                AnvilRegionCodec.SplitSummary split = AnvilRegionCodec.splitStreaming(
+                    tempFile, cancellation, writer::putIfAbsent);
+                if (split != null) {
+                    CasRecipeStore.RecipeEntry recipeEntry = CasRecipeStore.RecipeEntry.mcaRegion(
+                        expected.getSize(), expected.getSha256(),
+                        split.chunkContentHash, split.recipe);
+                    return new ConvertedFile(recipeEntry, split.chunkContentHash);
+                }
+                // Fallback for non-standard .mca files
+                return packTempFileAsRegular(tempFile, relPath, expected, writer, cancellation);
+            } finally {
+                try { Files.deleteIfExists(tempFile); } catch (IOException ignored) { }
+            }
+        }
+
+        if (expected.getSize() > PackStore.LARGE_FILE_THRESHOLD) {
+            return streamLargeLegacyFileToBlocks(zip, entry, relPath, expected, archiveName,
+                writer, writing, cancellation);
+        }
+
+        byte[] raw = readAndVerifyBytes(zip, entry, expected, archiveName, writing, cancellation);
+        String semanticDigest = computeSemanticDigestForBytes(
+            repo, relPath, raw, expected.getSha256(), cancellation);
+        boolean compressible = PackStore.shouldCompress(relPath, raw);
+        writer.putIfAbsent(expected.getSha256(), raw, PackStore.KIND_FILE, compressible);
+        CasRecipeStore.RecipeEntry recipeEntry = CasRecipeStore.RecipeEntry.fileBlob(
+            expected.getSize(), expected.getSha256(), semanticDigest);
+        return new ConvertedFile(recipeEntry, semanticDigest);
     }
 
     private static ConvertedFile packTempFileAsRegular(Path tempFile, String relPath,
@@ -596,8 +598,9 @@ final class LegacyToCasMigrator {
         byte[] buf = new byte[STREAM_BUFFER_BYTES];
         long total = 0L;
         try (InputStream in = new CheckedInputStream(zip.getInputStream(entry), crc);
-             OutputStream out = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW,
-                 StandardOpenOption.WRITE)) {
+             OutputStream rawOut = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW,
+                 StandardOpenOption.WRITE);
+             OutputStream out = new BufferedOutputStream(rawOut, STREAM_BUFFER_BYTES)) {
             int n;
             while ((n = in.read(buf)) >= 0) {
                 cancellation.check();
@@ -768,6 +771,67 @@ final class LegacyToCasMigrator {
         ConvertedFile(CasRecipeStore.RecipeEntry recipeEntry, String semanticDigest) {
             this.recipeEntry = recipeEntry;
             this.semanticDigest = semanticDigest;
+        }
+    }
+
+    /** LRU-bounded ZipFile handle pool to avoid re-parsing central directories per file during migration. */
+    static final class ZipFilePool implements AutoCloseable {
+        private final int maxOpen;
+        private final LinkedHashMap<Path, ZipFile> openFiles;
+        private boolean closed;
+
+        ZipFilePool(int maxOpen) {
+            this.maxOpen = Math.max(1, maxOpen);
+            int initialCapacity = Math.max(16, (int) Math.ceil(this.maxOpen / 0.75f) + 1);
+            this.openFiles = new LinkedHashMap<Path, ZipFile>(initialCapacity, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Path, ZipFile> eldest) {
+                    if (size() > ZipFilePool.this.maxOpen) {
+                        closeQuietly(eldest.getValue());
+                        return true;
+                    }
+                    return false;
+                }
+            };
+        }
+
+        ZipFile get(Path archivePath) throws IOException {
+            if (closed) {
+                throw new IOException("ZipFilePool is closed");
+            }
+            Path key = Objects.requireNonNull(archivePath, "archivePath").toAbsolutePath().normalize();
+            ZipFile cached = openFiles.get(key);
+            if (cached != null) {
+                return cached;
+            }
+            ZipFile opened = new ZipFile(key.toFile(), StandardCharsets.UTF_8);
+            openFiles.put(key, opened);
+            return opened;
+        }
+
+        int getOpenCount() {
+            return openFiles.size();
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            for (ZipFile zf : openFiles.values()) {
+                closeQuietly(zf);
+            }
+            openFiles.clear();
+        }
+
+        private static void closeQuietly(ZipFile zf) {
+            if (zf != null) {
+                try {
+                    zf.close();
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 
