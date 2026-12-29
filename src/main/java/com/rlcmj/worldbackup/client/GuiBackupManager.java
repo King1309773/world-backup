@@ -1168,10 +1168,11 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     static String formatSafetyPrimaryLine(String worldFolder, String copyName,
                                           java.text.DateFormat dateFormat) {
         long timestamp = SafetyCopyStore.parseTimestampMillis(worldFolder, copyName);
+        String safeName = BackupErrorFormatter.sanitizeDisplayText(copyName);
         if (timestamp >= 0L && dateFormat != null) {
-            return dateFormat.format(new Date(timestamp)) + "  " + copyName;
+            return dateFormat.format(new Date(timestamp)) + "  " + safeName;
         }
-        return copyName;
+        return safeName;
     }
 
     static String formatSafetyHintLine(long sizeBytes, ProgressDisplayModel.Translator translator) {

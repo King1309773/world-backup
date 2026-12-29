@@ -25,13 +25,21 @@ final class SnapshotDependency {
 
     static SnapshotDependency capture(Path file, BackupCancellation cancellation)
             throws IOException {
-        return capture(file, cancellation, BackgroundIoLimiter.unlimited());
+        return capture(file, cancellation, BackgroundIoLimiter.unlimited(),
+            RestoredTreeVerifier.DEFAULT_DOS_READER);
     }
 
     static SnapshotDependency capture(Path file, BackupCancellation cancellation,
                                       BackgroundIoLimiter backgroundIo) throws IOException {
+        return capture(file, cancellation, backgroundIo, RestoredTreeVerifier.DEFAULT_DOS_READER);
+    }
+
+    static SnapshotDependency capture(Path file, BackupCancellation cancellation,
+                                      BackgroundIoLimiter backgroundIo,
+                                      RestoredTreeVerifier.DosAttributeReader dosReader)
+            throws IOException {
         cancellation.check();
-        BasicFileAttributes before = attributes(file);
+        BasicFileAttributes before = attributes(file, dosReader);
         MessageDigest digest;
         try { digest = MessageDigest.getInstance("SHA-256"); }
         catch (NoSuchAlgorithmException failure) { throw new IOException(failure); }
@@ -44,7 +52,7 @@ final class SnapshotDependency {
                 digest.update(buffer, 0, count);
             }
         }
-        BasicFileAttributes after = attributes(file);
+        BasicFileAttributes after = attributes(file, dosReader);
         if (!same(before, after)) throw new IOException("Dependency changed: " + file);
         return new SnapshotDependency(after, digest.digest());
     }
@@ -62,12 +70,14 @@ final class SnapshotDependency {
         }
     }
 
-    private static BasicFileAttributes attributes(Path file) throws IOException {
+    private static BasicFileAttributes attributes(
+            Path file, RestoredTreeVerifier.DosAttributeReader dosReader) throws IOException {
         Path expected = file.toAbsolutePath().normalize();
-        BasicFileAttributes attrs = Files.readAttributes(file,
+        BasicFileAttributes attrs = Files.readAttributes(expected,
             BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!attrs.isRegularFile() || attrs.isSymbolicLink()
-                || !expected.equals(file.toRealPath())) {
+        if (!attrs.isRegularFile() || attrs.isSymbolicLink() || attrs.isOther()
+                || RestoredTreeVerifier.isWindowsReparsePoint(expected, dosReader)
+                || !expected.equals(expected.toRealPath())) {
             throw new IOException("Unsafe backup dependency: " + file);
         }
         return attrs;

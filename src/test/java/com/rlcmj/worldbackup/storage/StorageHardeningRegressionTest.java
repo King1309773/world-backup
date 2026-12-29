@@ -129,4 +129,82 @@ public class StorageHardeningRegressionTest {
             () -> NewWorldLevelData.rename(world, "NewWorld", mutatingCodec, p -> 0));
         assertEquals("worldbackup.error.new_world_level_data", error.getTranslationKey());
     }
+
+    @Test
+    public void archivePublisherPublishFileStateRejectsReparseAndNonNumberDos() throws Exception {
+        Path dir = temp.newFolder("publish-state").toPath().toRealPath();
+        Path archive = Files.write(dir.resolve("sample.zip"), new byte[] { 1, 2, 3 });
+
+        assertThrows(IOException.class,
+            () -> ArchivePublisher.PublishFileState.capture(archive, p -> 0x400));
+        assertThrows(IOException.class,
+            () -> ArchivePublisher.PublishFileState.capture(archive, p -> null));
+        assertThrows(IOException.class,
+            () -> ArchivePublisher.PublishFileState.capture(archive, p -> "bad"));
+
+        ArchivePublisher.PublishFileState ok = ArchivePublisher.PublishFileState.capture(
+            archive, p -> 0);
+        ok.verifyUnchanged();
+
+        ArchivePublisher.PublishFileState noDos = ArchivePublisher.PublishFileState.capture(
+            archive, p -> { throw new UnsupportedOperationException("no dos"); });
+        noDos.verifyUnchanged();
+    }
+
+    @Test
+    public void snapshotDependencyRejectsReparseAndNonNumberDos() throws Exception {
+        Path dir = temp.newFolder("dep-state").toPath().toRealPath();
+        Path index = Files.write(dir.resolve("index.json"), "{}".getBytes(StandardCharsets.UTF_8));
+        BackupCancellation cancel = new BackupCancellation();
+
+        assertThrows(IOException.class, () -> SnapshotDependency.capture(
+            index, cancel, com.rlcmj.worldbackup.core.BackgroundIoLimiter.unlimited(), p -> 0x400));
+        assertThrows(IOException.class, () -> SnapshotDependency.capture(
+            index, cancel, com.rlcmj.worldbackup.core.BackgroundIoLimiter.unlimited(), p -> null));
+        assertThrows(IOException.class, () -> SnapshotDependency.capture(
+            index, cancel, com.rlcmj.worldbackup.core.BackgroundIoLimiter.unlimited(), p -> "bad"));
+
+        SnapshotDependency ok = SnapshotDependency.capture(
+            index, cancel, com.rlcmj.worldbackup.core.BackgroundIoLimiter.unlimited(),
+            p -> { throw new UnsupportedOperationException("no dos"); });
+        ok.verify(index, cancel);
+    }
+
+    @Test
+    public void repositoryIntegrityAuditorRejectsReparseRepoAndIndex() throws Exception {
+        Path root = temp.newFolder("audit-reparse").toPath().toRealPath();
+        Path missingRepo = root.resolve("missing-repo");
+        RepositoryIntegrityAuditor.AuditReport emptyReport = new RepositoryIntegrityAuditor()
+            .audit(missingRepo, "World", new BackupCancellation(),
+                com.rlcmj.worldbackup.progress.ProgressSink.NONE);
+        assertTrue(emptyReport.isHealthy());
+        assertEquals(0, emptyReport.getTotalVisibleVersions());
+
+        Path repo = Files.createDirectory(root.resolve("repo"));
+        new CatalogStore().save(repo, BackupCatalog.empty("World", "World"));
+        Path index = repo.resolve("index.json");
+
+        RepositoryIntegrityAuditor flagRepo = new RepositoryIntegrityAuditor(
+            new CatalogStore(), new ArchiveStore(),
+            p -> p.toAbsolutePath().normalize().equals(repo) ? 0x400 : 0);
+        BackupException repoErr = assertThrows(BackupException.class,
+            () -> flagRepo.audit(repo, "World", new BackupCancellation(),
+                com.rlcmj.worldbackup.progress.ProgressSink.NONE));
+        assertEquals("worldbackup.error.path_escape", repoErr.getTranslationKey());
+
+        RepositoryIntegrityAuditor flagIndex = new RepositoryIntegrityAuditor(
+            new CatalogStore(), new ArchiveStore(),
+            p -> p.toAbsolutePath().normalize().equals(index) ? 0x400 : 0);
+        BackupException indexErr = assertThrows(BackupException.class,
+            () -> flagIndex.audit(repo, "World", new BackupCancellation(),
+                com.rlcmj.worldbackup.progress.ProgressSink.NONE));
+        assertEquals("worldbackup.error.path_escape", indexErr.getTranslationKey());
+
+        RepositoryIntegrityAuditor nullDos = new RepositoryIntegrityAuditor(
+            new CatalogStore(), new ArchiveStore(), p -> null);
+        BackupException nullErr = assertThrows(BackupException.class,
+            () -> nullDos.audit(repo, "World", new BackupCancellation(),
+                com.rlcmj.worldbackup.progress.ProgressSink.NONE));
+        assertEquals("worldbackup.error.path_escape", nullErr.getTranslationKey());
+    }
 }

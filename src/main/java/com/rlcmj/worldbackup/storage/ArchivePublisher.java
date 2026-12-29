@@ -3,6 +3,7 @@ package com.rlcmj.worldbackup.storage;
 import com.rlcmj.worldbackup.core.BackgroundIoLimiter;
 import com.rlcmj.worldbackup.core.BackupCancellation;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -10,6 +11,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -20,6 +22,8 @@ import java.util.UUID;
 
 /** Publishes verified staged ZIP archives into the repository with rollback protection. */
 final class ArchivePublisher {
+    private static final int PUBLISH_IO_BUFFER_BYTES = 65536;
+
     @FunctionalInterface
     interface ArchiveValidator {
         void validate(Path archive, BackupCancellation cancellation,
@@ -40,7 +44,7 @@ final class ArchivePublisher {
         Path rollback = null;
         try {
             Path parent = target.toAbsolutePath().normalize().getParent();
-            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            if (existsFailClosed(target)) {
                 ArchiveBaseline targetBaseline = ArchiveBaseline.capture(target, cancellation);
                 rollback = copyToUniqueFile(target, targetBaseline, parent,
                     ".atomic-rollback", cancellation).path;
@@ -91,7 +95,7 @@ final class ArchivePublisher {
             validator.validate(publishTemp, cancellation, BackgroundIoLimiter.unlimited());
             publish.baseline.verifyMatches(verifiedBaseline.fingerprint, cancellation);
 
-            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            if (existsFailClosed(target)) {
                 ArchiveBaseline targetBaseline = ArchiveBaseline.capture(target, cancellation);
                 PreparedFile saved = copyToUniqueFile(target, targetBaseline, parent,
                     ".rollback", cancellation);
@@ -161,9 +165,10 @@ final class ArchivePublisher {
             try {
                 sourceBaseline.verify(cancellation);
                 ArchiveStore.PayloadFingerprint copied;
-                try (OutputStream opened = output) {
-                    copied = copy(source, opened, cancellation);
-                    opened.flush();
+                try (OutputStream opened = output;
+                     OutputStream buffered = new BufferedOutputStream(opened, PUBLISH_IO_BUFFER_BYTES)) {
+                    copied = copy(source, buffered, cancellation);
+                    buffered.flush();
                 }
                 sourceBaseline.verify(cancellation);
                 if (!ArchiveStore.sameFingerprint(copied, sourceBaseline.fingerprint)) {
@@ -188,7 +193,7 @@ final class ArchivePublisher {
     private static ArchiveStore.PayloadFingerprint copy(Path source, OutputStream output,
                                                         BackupCancellation cancellation)
             throws IOException {
-        byte[] buffer = new byte[ArchiveStore.BUFFER_SIZE];
+        byte[] buffer = new byte[PUBLISH_IO_BUFFER_BYTES];
         MessageDigest digest = ArchiveStore.sha256();
         long size = 0L;
         try (InputStream input = Files.newInputStream(source, StandardOpenOption.READ,
@@ -212,10 +217,19 @@ final class ArchivePublisher {
 
     private static ArchiveStore.PayloadFingerprint fingerprintFile(Path file,
             BackupCancellation cancellation, BackgroundIoLimiter backgroundIo) throws IOException {
-        byte[] buffer = new byte[ArchiveStore.BUFFER_SIZE];
+        byte[] buffer = new byte[PUBLISH_IO_BUFFER_BYTES];
         try (InputStream input = Files.newInputStream(file, StandardOpenOption.READ,
                 LinkOption.NOFOLLOW_LINKS)) {
             return ArchiveStore.fingerprint(input, buffer, cancellation, backgroundIo);
+        }
+    }
+
+    private static boolean existsFailClosed(Path path) throws IOException {
+        try {
+            Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return true;
+        } catch (NoSuchFileException missing) {
+            return false;
         }
     }
 
@@ -238,27 +252,37 @@ final class ArchivePublisher {
         private final long size;
         private final long modifiedTimeMillis;
         private final Object fileKey;
+        private final RestoredTreeVerifier.DosAttributeReader dosReader;
 
-        private PublishFileState(Path path, BasicFileAttributes attributes) {
+        private PublishFileState(Path path, BasicFileAttributes attributes,
+                                 RestoredTreeVerifier.DosAttributeReader dosReader) {
             this.path = path;
             this.size = attributes.size();
             this.modifiedTimeMillis = attributes.lastModifiedTime().toMillis();
             this.fileKey = attributes.fileKey();
+            this.dosReader = dosReader;
         }
 
         private static PublishFileState capture(Path path) throws IOException {
+            return capture(path, RestoredTreeVerifier.DEFAULT_DOS_READER);
+        }
+
+        static PublishFileState capture(Path path,
+                                        RestoredTreeVerifier.DosAttributeReader dosReader)
+                throws IOException {
             Path absolute = path.toAbsolutePath().normalize();
             BasicFileAttributes attributes = Files.readAttributes(absolute,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attributes.isRegularFile() || attributes.isSymbolicLink()
+            if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(absolute, dosReader)
                     || !absolute.toRealPath().equals(absolute)) {
                 throw new IOException("Publish path is not an unsymbolic regular file: "
                     + absolute);
             }
-            return new PublishFileState(absolute, attributes);
+            return new PublishFileState(absolute, attributes, dosReader);
         }
 
-        private void verifyUnchanged() throws IOException {
+        void verifyUnchanged() throws IOException {
             BasicFileAttributes current = currentAttributes();
             if (current.size() != size
                     || current.lastModifiedTime().toMillis() != modifiedTimeMillis
@@ -271,7 +295,8 @@ final class ArchivePublisher {
         private BasicFileAttributes currentAttributes() throws IOException {
             BasicFileAttributes current = Files.readAttributes(path,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!current.isRegularFile() || current.isSymbolicLink()
+            if (!current.isRegularFile() || current.isSymbolicLink() || current.isOther()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(path, dosReader)
                     || !path.toRealPath().equals(path)) {
                 throw new IOException("Publish path is no longer an unsymbolic regular file: "
                     + path);

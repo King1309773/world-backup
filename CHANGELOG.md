@@ -1,5 +1,13 @@
 # 更新日志
 
+## 1.20.0（2026-12-29）
+
+- **归档发布器、增量依赖快照与深度审计安全/吞吐加固（`ArchivePublisher` + `SnapshotDependency` + `RepositoryIntegrityAuditor` + `BackupManagerService`）**：
+  - `ArchivePublisher.PublishFileState` 补齐 `isOther()` 与 Windows `0x400` 重解析点（fail-closed）校验；发布目标探测改为捕获 `NoSuchFileException` 的 fail-closed 模式，避免 `AccessDeniedException` 导致跳过回滚副本保护；归档指纹读取与回滚复制缓冲从 `8 KiB` 提升至 `64 KiB` 并启用 `BufferedOutputStream`。
+  - `SnapshotDependency` 补齐 `isOther()` 与 Windows `0x400` 重解析点（fail-closed）校验，使预检与提交期间对 `index.json` 和父归档的身份校验与仓库层完全对齐。
+  - `RepositoryIntegrityAuditor` 与 `BackupManagerService`（盘容统计与整理入口）将 `repository` 与 `index.json` 存在性探测改为捕获 `NoSuchFileException` 的 fail-closed 策略，防止不可读/权限受限的仓库被静默视作“空健康仓库”。
+- **安全副本列表文案净化（`GuiBackupManager`）**：`formatSafetyPrimaryLine` 在解析完时间戳后对展示名称执行 `BackupErrorFormatter.sanitizeDisplayText` 净化，过滤 `§` 颜色码与控制字符。
+
 ## 1.19.0（2026-12-29）
 
 - **全生产模块 DOS 重解析点 Fail-Closed 统一加固**：`RestoredTreeVerifier`、`SafetyCopyStore`、`BackupManagerService`、`WorldSnapshotController` 与 `BackupManagerListLoader` 的 Windows `dos:attributes` 检查统一收紧为 fail-closed——当文件系统支持 DOS 属性视图却返回 `null` 或非 `Number` 值时默认视作高危重解析点拒绝访问（仍仅对不支持 DOS 视图的 `UnsupportedOperationException` 放行）。

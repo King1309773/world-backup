@@ -239,6 +239,11 @@ public class WorldBackupCommandTest {
         assertEquals("2026-10-09 01:02:03  World1-20261009-010203-004", primary);
         assertEquals("CustomName",
             GuiBackupManager.formatSafetyPrimaryLine("World1", "CustomName", fmt));
+        assertEquals("2026-10-09 01:02:03  EvilWorld-20261009-010203-004",
+            GuiBackupManager.formatSafetyPrimaryLine(
+                "\u00A7cEvilWorld", "\u00A7cEvilWorld-20261009-010203-004", fmt));
+        assertEquals("BadCopy",
+            GuiBackupManager.formatSafetyPrimaryLine("World1", "\u00A74Bad\nCopy\u0007", fmt));
 
         ProgressDisplayModel.Translator raw = (k, args) -> k + Arrays.toString(args);
         assertEquals("gui.worldbackup.safety_hint_size[2.0 KiB]",

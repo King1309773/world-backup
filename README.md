@@ -16,7 +16,7 @@ $env:Path = "$env:JAVA_HOME\bin;$env:JAVA_HOME\jre\bin;$env:Path"
 .\gradlew.bat clean test build --offline --no-daemon --max-workers=1
 ```
 
-本地 1.19.0 发布包位于 `build/libs/worldbackup-1.19.0.jar`，同目录有 `.jar.sha256` 校验文件（构建启用了跨时区一致的确定性归档排序与时间戳归一化）。历史发布包和更新日志见 [GitHub Releases](https://github.com/King1309773/world-backup/releases) 和 [更新日志](CHANGELOG.md)。
+本地 1.20.0 发布包位于 `build/libs/worldbackup-1.20.0.jar`，同目录有 `.jar.sha256` 校验文件（构建启用了跨时区一致的确定性归档排序与时间戳归一化）。历史发布包和更新日志见 [GitHub Releases](https://github.com/King1309773/world-backup/releases) 和 [更新日志](CHANGELOG.md)。
 
 ## 配置
 

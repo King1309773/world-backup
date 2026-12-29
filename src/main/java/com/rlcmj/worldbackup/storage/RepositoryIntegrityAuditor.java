@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
@@ -39,14 +40,21 @@ import java.util.concurrent.locks.Lock;
 public final class RepositoryIntegrityAuditor {
     private final CatalogStore catalogs;
     private final ArchiveStore archives;
+    private final RestoredTreeVerifier.DosAttributeReader dosReader;
 
     public RepositoryIntegrityAuditor() {
-        this(new CatalogStore(), new ArchiveStore());
+        this(new CatalogStore(), new ArchiveStore(), RestoredTreeVerifier.DEFAULT_DOS_READER);
     }
 
     RepositoryIntegrityAuditor(CatalogStore catalogs, ArchiveStore archives) {
+        this(catalogs, archives, RestoredTreeVerifier.DEFAULT_DOS_READER);
+    }
+
+    RepositoryIntegrityAuditor(CatalogStore catalogs, ArchiveStore archives,
+                               RestoredTreeVerifier.DosAttributeReader dosReader) {
         this.catalogs = Objects.requireNonNull(catalogs, "catalogs");
         this.archives = Objects.requireNonNull(archives, "archives");
+        this.dosReader = Objects.requireNonNull(dosReader, "dosReader");
     }
 
     public AuditReport audit(Path repository, String expectedWorldId,
@@ -63,14 +71,14 @@ public final class RepositoryIntegrityAuditor {
         lock.lock();
         try {
             checkCancellation(effective);
-            if (!Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)) {
+            if (!existsFailClosed(normalized)) {
                 return AuditReport.empty(elapsedMillis(startNanos));
             }
             Path repo = requireSafeRepository(normalized);
-            if (!Files.exists(repo.resolve("index.json"), LinkOption.NOFOLLOW_LINKS)) {
+            if (!existsFailClosed(repo.resolve("index.json"))) {
                 return AuditReport.empty(elapsedMillis(startNanos));
             }
-            RestoredTreeVerifier.validateCatalogFile(repo);
+            RestoredTreeVerifier.validateCatalogFile(repo, dosReader);
 
             BackupCatalog catalog = catalogs.load(repo, effective);
             if (expectedWorldId == null || !expectedWorldId.equals(catalog.getWorldId())) {
@@ -303,7 +311,7 @@ public final class RepositoryIntegrityAuditor {
         return true;
     }
 
-    private static Path resolveSafeArchive(Path repo, String archiveName) throws BackupException {
+    private Path resolveSafeArchive(Path repo, String archiveName) throws BackupException {
         try {
             String safeName = PortablePaths.requireSafeBasename(archiveName);
             Path archive = repo.resolve(safeName).toAbsolutePath().normalize();
@@ -313,7 +321,7 @@ public final class RepositoryIntegrityAuditor {
             BasicFileAttributes attr = Files.readAttributes(archive,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attr.isRegularFile() || attr.isOther() || attr.isSymbolicLink()
-                    || RestoredTreeVerifier.isWindowsReparsePoint(archive)
+                    || RestoredTreeVerifier.isWindowsReparsePoint(archive, dosReader)
                     || !archive.equals(archive.toRealPath())) {
                 throw new BackupException("worldbackup.error.archive_corrupt_named", archiveName);
             }
@@ -325,17 +333,28 @@ public final class RepositoryIntegrityAuditor {
         }
     }
 
-    private static Path requireSafeRepository(Path repository) throws BackupException {
+    private Path requireSafeRepository(Path repository) throws BackupException {
         try {
             Path repo = repository.toAbsolutePath().normalize();
             BasicFileAttributes attr = Files.readAttributes(repo,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attr.isDirectory() || attr.isOther() || Files.isSymbolicLink(repo)
-                    || RestoredTreeVerifier.isWindowsReparsePoint(repo)
+                    || RestoredTreeVerifier.isWindowsReparsePoint(repo, dosReader)
                     || !repo.equals(repo.toRealPath())) {
                 throw new IOException("unsafe repository");
             }
             return repo;
+        } catch (IOException | RuntimeException failure) {
+            throw new BackupException("worldbackup.error.path_escape", failure);
+        }
+    }
+
+    private static boolean existsFailClosed(Path path) throws BackupException {
+        try {
+            Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return true;
+        } catch (NoSuchFileException missing) {
+            return false;
         } catch (IOException | RuntimeException failure) {
             throw new BackupException("worldbackup.error.path_escape", failure);
         }
