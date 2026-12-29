@@ -44,17 +44,29 @@ public class WorldBackupCommandTest {
         assertTrue(actions.calls.isEmpty());
         assertEquals(Arrays.asList("worldbackup.error.invalid_label"), actions.messages);
 
-        // /worldbackup status, list, compact, compact cancel, export, export <id>, export cancel
+        // /worldbackup status, list, list 10, compact, compact cancel, export, export <id>, export cancel
         actions.calls.clear();
         WorldBackupCommand.executeArgs(new String[] { "status" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "list" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "list", "10" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "compact" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "compact", "cancel" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "export" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "export", "#2" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "export", "20261229-120000-000-abcdef01" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "export", "cancel" }, actions);
-        assertEquals(Arrays.asList("status", "list", "compact", "compact:cancel",
-            "export:latest", "export:20261229-120000-000-abcdef01", "export:cancel"), actions.calls);
+        assertEquals(Arrays.asList("status", "list:5", "list:10", "compact", "compact:cancel",
+            "export:latest", "export:#2", "export:20261229-120000-000-abcdef01", "export:cancel"), actions.calls);
+
+        // Invalid /worldbackup list counts print usage
+        actions.calls.clear();
+        actions.messages.clear();
+        WorldBackupCommand.executeArgs(new String[] { "list", "0" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "list", "21" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "list", "abc" }, actions);
+        assertTrue(actions.calls.isEmpty());
+        assertEquals(Arrays.asList("worldbackup.command.usage", "worldbackup.command.usage",
+            "worldbackup.command.usage"), actions.messages);
 
         // /worldbackup verify & /worldbackup verify cancel
         actions.calls.clear();
@@ -151,18 +163,47 @@ public class WorldBackupCommandTest {
         assertTrue(WorldBackupCommand.formatCompactOutcome(true, null, 0L, raw)
             .startsWith("gui.worldbackup.status.compact_blocked_generic"));
 
-        // selectLatestVisibleVersionId ignores hidden versions and uses id-ascending tie-break matching BackupListState
+        // selectLatestVisibleVersionId and resolveExportTarget support #index, exact ID, prefix, short-ID, and ambiguity checks
         assertNull(WorldBackupCommand.selectLatestVisibleVersionId(Collections.emptyList()));
         assertNull(WorldBackupCommand.selectLatestVisibleVersionId(Collections.singletonList(hidden)));
         assertEquals("v2", WorldBackupCommand.selectLatestVisibleVersionId(
             Arrays.asList(hidden, older, newerPinned)));
-        BackupVersion tieA = new BackupVersion("a-id", 1_700_000_500_000L, BackupTrigger.MANUAL,
-            BackupMode.FULL, "a.zip", null, null, true, 10L, 10L, 1L,
+
+        BackupVersion fullA = new BackupVersion("20261229-120000-000-aabb1122", 1_700_000_500_000L,
+            BackupTrigger.MANUAL, BackupMode.FULL, "a.zip", null, null, true, 10L, 10L, 1L,
             new SnapshotManifest(), Collections.emptyList(), Collections.emptyList());
-        BackupVersion tieB = new BackupVersion("b-id", 1_700_000_500_000L, BackupTrigger.MANUAL,
-            BackupMode.FULL, "b.zip", null, null, true, 10L, 10L, 1L,
+        BackupVersion fullB = new BackupVersion("20261229-120000-000-ccdd3344", 1_700_000_500_000L,
+            BackupTrigger.MANUAL, BackupMode.FULL, "b.zip", null, null, true, 10L, 10L, 1L,
             new SnapshotManifest(), Collections.emptyList(), Collections.emptyList());
-        assertEquals("a-id", WorldBackupCommand.selectLatestVisibleVersionId(Arrays.asList(tieB, tieA)));
+        List<BackupVersion> tied = Arrays.asList(fullB, fullA);
+        assertEquals("20261229-120000-000-aabb1122", WorldBackupCommand.selectLatestVisibleVersionId(tied));
+        assertEquals("20261229-120000-000-aabb1122",
+            WorldBackupCommand.resolveExportTarget(tied, "#1").versionId);
+        assertEquals("20261229-120000-000-ccdd3344",
+            WorldBackupCommand.resolveExportTarget(tied, "#2").versionId);
+        assertEquals(WorldBackupCommand.VersionResolution.Status.NOT_FOUND,
+            WorldBackupCommand.resolveExportTarget(tied, "#0").status);
+        assertEquals(WorldBackupCommand.VersionResolution.Status.NOT_FOUND,
+            WorldBackupCommand.resolveExportTarget(tied, "#3").status);
+        assertEquals("20261229-120000-000-ccdd3344",
+            WorldBackupCommand.resolveExportTarget(tied, "CCDD3344").versionId);
+        assertEquals("20261229-120000-000-aabb1122",
+            WorldBackupCommand.resolveExportTarget(tied, "20261229-120000-000-aabb").versionId);
+        assertEquals(WorldBackupCommand.VersionResolution.Status.AMBIGUOUS,
+            WorldBackupCommand.resolveExportTarget(tied, "20261229-120000").status);
+        assertEquals(WorldBackupCommand.VersionResolution.Status.NOT_FOUND,
+            WorldBackupCommand.resolveExportTarget(tied, "nope").status);
+        assertEquals(WorldBackupCommand.VersionResolution.Status.EMPTY,
+            WorldBackupCommand.resolveExportTarget(Collections.singletonList(hidden), "#1").status);
+
+        // Safety-mode Export ZIP visibility & enabled gating
+        assertTrue(GuiBackupManager.safetyExportZipVisible(true, false, 427));
+        assertFalse(GuiBackupManager.safetyExportZipVisible(false, false, 427));
+        assertFalse(GuiBackupManager.safetyExportZipVisible(true, true, 427));
+        assertFalse(GuiBackupManager.safetyExportZipVisible(true, false, 180));
+        assertTrue(GuiBackupManager.safetyExportZipEnabled(true, true, true, true, true, false, false));
+        assertFalse(GuiBackupManager.safetyExportZipEnabled(true, true, true, true, false, false, false));
+        assertFalse(GuiBackupManager.safetyExportZipEnabled(true, true, true, true, true, false, true));
     }
 
     @Test
@@ -191,7 +232,7 @@ public class WorldBackupCommandTest {
         @Override public void triggerManualBackup() { calls.add("now"); }
         @Override public void triggerMilestoneBackup(String label) { calls.add("milestone:" + label); }
         @Override public void showStatus() { calls.add("status"); }
-        @Override public void showList() { calls.add("list"); }
+        @Override public void showList(int limit) { calls.add("list:" + limit); }
         @Override public void triggerCompact() { calls.add("compact"); }
         @Override public void cancelCompact() { calls.add("compact:cancel"); }
         @Override public void triggerExport(String id) { calls.add("export:" + (id == null ? "latest" : id)); }

@@ -187,7 +187,8 @@ public final class CatalogStore {
         try {
             BasicFileAttributes attributes = Files.readAttributes(index,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()) {
+            if (!attributes.isRegularFile() || attributes.isSymbolicLink() || attributes.isOther()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(index)) {
                 throw new BackupException("worldbackup.error.path_escape");
             }
             try (Reader reader = new InputStreamReader(
@@ -217,8 +218,9 @@ public final class CatalogStore {
             MessageDigest digest = catalogDigest();
             BackupCatalog catalog;
             try (Reader reader = new InputStreamReader(new DigestInputStream(
-                    Files.newInputStream(index, LinkOption.NOFOLLOW_LINKS), digest),
-                    StandardCharsets.UTF_8.newDecoder())) {
+                    new BufferedInputStream(
+                        Files.newInputStream(index, LinkOption.NOFOLLOW_LINKS), 65536),
+                    digest), StandardCharsets.UTF_8.newDecoder())) {
                 catalog = StrictCatalogReader.read(reader, maxIndexChars, cancellation, parseObserver);
             }
             cancellation.check();
@@ -311,7 +313,9 @@ public final class CatalogStore {
             BasicFileAttributes file = Files.readAttributes(index,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!directory.isDirectory() || directory.isOther() || directory.isSymbolicLink()
-                    || !file.isRegularFile() || file.isOther() || file.isSymbolicLink()) {
+                    || RestoredTreeVerifier.isWindowsReparsePoint(repository)
+                    || !file.isRegularFile() || file.isOther() || file.isSymbolicLink()
+                    || RestoredTreeVerifier.isWindowsReparsePoint(index)) {
                 throw new IOException("unsafe catalog or repository");
             }
             Path realRepository = repository.toRealPath();

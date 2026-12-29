@@ -52,6 +52,7 @@ import java.util.concurrent.locks.Lock;
 public final class WorldBackupCommand extends CommandBase {
     private static final Logger LOGGER = LogManager.getLogger("World Backup");
     static final int DEFAULT_LIST_LIMIT = 5;
+    static final int MAX_LIST_LIMIT = 20;
     private static final DateTimeFormatter LIST_TIME_FORMAT =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
     private static final List<String> SUBCOMMANDS = Collections.unmodifiableList(
@@ -62,10 +63,10 @@ public final class WorldBackupCommand extends CommandBase {
         void triggerManualBackup();
         void triggerMilestoneBackup(String label);
         void showStatus();
-        void showList();
+        void showList(int limit);
         void triggerCompact();
         void cancelCompact();
-        void triggerExport(String versionIdOrNull);
+        void triggerExport(String selectorOrNull);
         void cancelExport();
         void triggerVerifyIntegrity();
         void cancelVerifyIntegrity();
@@ -179,7 +180,21 @@ public final class WorldBackupCommand extends CommandBase {
             }
             actions.triggerMilestoneBackup(label);
         } else if ("list".equals(sub)) {
-            actions.showList();
+            int limit = DEFAULT_LIST_LIMIT;
+            if (args.length >= 2 && args[1] != null && !args[1].trim().isEmpty()) {
+                try {
+                    int parsed = Integer.parseInt(args[1].trim());
+                    if (parsed < 1 || parsed > MAX_LIST_LIMIT) {
+                        actions.sendMessage("worldbackup.command.usage");
+                        return;
+                    }
+                    limit = parsed;
+                } catch (NumberFormatException invalid) {
+                    actions.sendMessage("worldbackup.command.usage");
+                    return;
+                }
+            }
+            actions.showList(limit);
         } else if ("compact".equals(sub)) {
             if (args.length >= 2 && args[1] != null
                     && "cancel".equalsIgnoreCase(args[1].trim())) {
@@ -208,20 +223,83 @@ public final class WorldBackupCommand extends CommandBase {
         }
     }
 
-    static String selectLatestVisibleVersionId(List<BackupVersion> allVersions) {
-        if (allVersions == null || allVersions.isEmpty()) {
-            return null;
+    static final class VersionResolution {
+        enum Status { FOUND, EMPTY, NOT_FOUND, AMBIGUOUS }
+
+        final Status status;
+        final String versionId;
+
+        private VersionResolution(Status status, String versionId) {
+            this.status = status;
+            this.versionId = versionId;
         }
-        BackupVersion best = null;
-        for (BackupVersion v : allVersions) {
-            if (v == null || !v.isVisible()) continue;
-            if (best == null || v.getCreatedAt() > best.getCreatedAt()
-                    || (v.getCreatedAt() == best.getCreatedAt()
-                        && v.getId().compareTo(best.getId()) < 0)) {
-                best = v;
+    }
+
+    static String shortVersionId(String versionId) {
+        if (versionId == null || versionId.isEmpty()) return "";
+        int dash = versionId.lastIndexOf('-');
+        String tail = dash >= 0 && dash + 1 < versionId.length()
+            ? versionId.substring(dash + 1) : versionId;
+        return tail.length() > 8 ? tail.substring(0, 8) : tail;
+    }
+
+    static VersionResolution resolveExportTarget(List<BackupVersion> allVersions, String selector) {
+        List<BackupVersion> visible = new ArrayList<>();
+        if (allVersions != null) {
+            for (BackupVersion v : allVersions) {
+                if (v != null && v.isVisible()) {
+                    visible.add(v);
+                }
             }
         }
-        return best == null ? null : best.getId();
+        if (visible.isEmpty()) {
+            return new VersionResolution(VersionResolution.Status.EMPTY, null);
+        }
+        visible.sort(Comparator.comparingLong(BackupVersion::getCreatedAt).reversed()
+            .thenComparing(BackupVersion::getId));
+        if (selector == null || selector.trim().isEmpty()) {
+            return new VersionResolution(VersionResolution.Status.FOUND, visible.get(0).getId());
+        }
+        String trimmed = selector.trim();
+        if (trimmed.startsWith("#")) {
+            try {
+                int idx = Integer.parseInt(trimmed.substring(1));
+                if (idx >= 1 && idx <= visible.size()) {
+                    return new VersionResolution(VersionResolution.Status.FOUND,
+                        visible.get(idx - 1).getId());
+                }
+            } catch (NumberFormatException ignored) {
+                // Fall through to NOT_FOUND.
+            }
+            return new VersionResolution(VersionResolution.Status.NOT_FOUND, null);
+        }
+        // 1) Exact version ID match
+        for (BackupVersion v : visible) {
+            if (trimmed.equals(v.getId())) {
+                return new VersionResolution(VersionResolution.Status.FOUND, v.getId());
+            }
+        }
+        // 2) Unique prefix or short-ID suffix match (case-insensitive)
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        BackupVersion matched = null;
+        for (BackupVersion v : visible) {
+            String idLower = v.getId().toLowerCase(Locale.ROOT);
+            String shortLower = shortVersionId(v.getId()).toLowerCase(Locale.ROOT);
+            if (idLower.startsWith(lower) || (!shortLower.isEmpty() && shortLower.equals(lower))) {
+                if (matched != null) {
+                    return new VersionResolution(VersionResolution.Status.AMBIGUOUS, null);
+                }
+                matched = v;
+            }
+        }
+        return matched != null
+            ? new VersionResolution(VersionResolution.Status.FOUND, matched.getId())
+            : new VersionResolution(VersionResolution.Status.NOT_FOUND, null);
+    }
+
+    static String selectLatestVisibleVersionId(List<BackupVersion> allVersions) {
+        VersionResolution res = resolveExportTarget(allVersions, null);
+        return res.status == VersionResolution.Status.FOUND ? res.versionId : null;
     }
 
     static List<String> formatListLines(List<BackupVersion> allVersions, int maxItems,
@@ -246,6 +324,7 @@ public final class WorldBackupCommand extends CommandBase {
         for (int i = 0; i < count; i++) {
             BackupVersion v = visible.get(i);
             String time = fmt.format(Instant.ofEpochMilli(v.getCreatedAt()));
+            String shortId = BackupErrorFormatter.sanitizeDisplayText(shortVersionId(v.getId()));
             String pin = v.isPinned() ? translator.translate("gui.worldbackup.pinned_marker") + " " : "";
             String mode = translator.translate("worldbackup.mode." + v.getMode().name().toLowerCase(Locale.ROOT));
             String trigger = translator.translate("worldbackup.trigger." + v.getTrigger().name().toLowerCase(Locale.ROOT));
@@ -253,10 +332,10 @@ public final class WorldBackupCommand extends CommandBase {
             String label = BackupErrorFormatter.sanitizeDisplayText(v.getLabel());
             if (!label.isEmpty()) {
                 lines.add(translator.translate("worldbackup.command.list.entry_labeled",
-                    i + 1, pin, time, label, trigger, mode, size));
+                    i + 1, pin, time, shortId, label, trigger, mode, size));
             } else {
                 lines.add(translator.translate("worldbackup.command.list.entry",
-                    i + 1, pin, time, trigger, mode, size));
+                    i + 1, pin, time, shortId, trigger, mode, size));
             }
         }
         return lines;
@@ -347,7 +426,7 @@ public final class WorldBackupCommand extends CommandBase {
         }
 
         @Override
-        public void showList() {
+        public void showList(int limit) {
             Minecraft mc = Minecraft.getMinecraft();
             IntegratedServer server = loadedServer();
             if (mc == null || server == null) {
@@ -366,7 +445,8 @@ public final class WorldBackupCommand extends CommandBase {
                 return;
             }
             final IntegratedServer originServer = server;
-            boolean accepted = coordinator.requestMaintenance(
+            final int effectiveLimit = Math.max(1, Math.min(MAX_LIST_LIMIT, limit));
+            coordinator.requestMaintenance(
                 () -> {
                     Lock readLock = RepositoryLocks.readLock(repository);
                     readLock.lock();
@@ -395,7 +475,7 @@ public final class WorldBackupCommand extends CommandBase {
 
                     @Override
                     public void succeeded(List<BackupVersion> versions) {
-                        List<String> lines = formatListLines(versions, DEFAULT_LIST_LIMIT,
+                        List<String> lines = formatListLines(versions, effectiveLimit,
                             ZoneId.systemDefault(), (k, args) -> I18n.format(k, args));
                         for (String line : lines) {
                             sendRawIfSameWorld(line);
@@ -506,28 +586,36 @@ public final class WorldBackupCommand extends CommandBase {
             final String requestedId = versionIdOrNull;
             boolean accepted = coordinator.requestExport(
                 (cancellation, progress) -> {
-                    String targetId = requestedId;
+                    VersionResolution resolution;
                     Lock readLock = RepositoryLocks.readLock(repository);
                     readLock.lock();
                     try {
                         if (!BackupManagerListLoader.hasCatalog(repository)) {
                             throw new BackupException("worldbackup.command.list.empty");
                         }
-                        if (targetId == null) {
-                            CatalogStore.StampedCatalog stamped = new BackupManagerService()
-                                .loadStamped(repository, worldId, cancellation);
-                            BackupCatalog catalog = stamped.getCatalog();
-                            targetId = catalog == null ? null
-                                : selectLatestVisibleVersionId(catalog.getVersions());
-                        }
+                        CatalogStore.StampedCatalog stamped = new BackupManagerService()
+                            .loadStamped(repository, worldId, cancellation);
+                        BackupCatalog catalog = stamped.getCatalog();
+                        resolution = resolveExportTarget(
+                            catalog == null ? Collections.<BackupVersion>emptyList()
+                                : catalog.getVersions(),
+                            requestedId);
                     } finally {
                         readLock.unlock();
                     }
-                    if (targetId == null) {
+                    if (resolution.status == VersionResolution.Status.EMPTY) {
                         throw new BackupException("worldbackup.command.list.empty");
                     }
+                    if (resolution.status == VersionResolution.Status.NOT_FOUND) {
+                        throw new BackupException("worldbackup.command.export.unknown_version",
+                            BackupErrorFormatter.sanitizeDisplayText(requestedId));
+                    }
+                    if (resolution.status == VersionResolution.Status.AMBIGUOUS) {
+                        throw new BackupException("worldbackup.command.export.ambiguous_version",
+                            BackupErrorFormatter.sanitizeDisplayText(requestedId));
+                    }
                     return new WorldZipExporter().exportWorldZip(
-                        gameDir, worldId, repository, targetId, cancellation, progress);
+                        gameDir, worldId, repository, resolution.versionId, cancellation, progress);
                 },
                 new BackupCoordinator.ExportCallback() {
                     private void sendIfSameWorld(String key, Object... args) {
@@ -562,8 +650,12 @@ public final class WorldBackupCommand extends CommandBase {
 
                     @Override
                     public void failed(Throwable failure) {
-                        if ("worldbackup.command.list.empty".equals(BackupErrorFormatter.key(failure))) {
+                        String key = BackupErrorFormatter.key(failure);
+                        if ("worldbackup.command.list.empty".equals(key)) {
                             sendIfSameWorld("worldbackup.command.list.empty");
+                        } else if ("worldbackup.command.export.unknown_version".equals(key)
+                                || "worldbackup.command.export.ambiguous_version".equals(key)) {
+                            sendIfSameWorld(key, BackupErrorFormatter.arguments(failure));
                         } else {
                             sendRawIfSameWorld(I18n.format("worldbackup.command.export.failed",
                                 BackupErrorFormatter.format(failure, (k, args) -> I18n.format(k, args))));

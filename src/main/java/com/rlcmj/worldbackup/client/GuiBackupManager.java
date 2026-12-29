@@ -369,11 +369,17 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         errorDetails.visible = hasDiagnostic(entry);
         errorDetails.enabled = errorDetails.visible && !coordinator.isBusy();
         GuiButton exportZip = find(EXPORT_ZIP);
-        exportZip.visible = exportZipVisible(safetyMode, errorDetails.visible, width);
-        exportZip.enabled = exportZip.visible && exportZipEnabled(
-            screenActive, loadSessionActive, safetyMode, entry != null,
-            entry != null && listState != null && listState.isRecoverable(entry.getId()),
-            catalogIdentityValidated, sessionFailed, coordinator.isBusy());
+        boolean hasSafetySelection = safetyMode && viewState.getSelection() >= 0
+            && listState != null && viewState.getSelection() < listState.getSafetyCopies().size();
+        exportZip.visible = exportZipVisible(safetyMode, errorDetails.visible, width)
+            || safetyExportZipVisible(safetyMode, errorDetails.visible, width);
+        exportZip.enabled = exportZip.visible && (safetyMode
+            ? safetyExportZipEnabled(screenActive, loadSessionActive, safetyMode,
+                loadController.isLoaded(), hasSafetySelection, sessionFailed, coordinator.isBusy())
+            : exportZipEnabled(
+                screenActive, loadSessionActive, safetyMode, entry != null,
+                entry != null && listState != null && listState.isRecoverable(entry.getId()),
+                catalogIdentityValidated, sessionFailed, coordinator.isBusy()));
         find(DELETE).enabled = safetyMode
             ? screenActive && loadSessionActive && loadController.isLoaded() && viewState.getSelection() >= 0
                 && !coordinator.isBusy()
@@ -498,11 +504,18 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             keepSessionOnClose = true;
             resumeOnReturn = true;
             mc.displayGuiScreen(new GuiBackupNotice(this, diagnostic()));
-        } else if (button.id == EXPORT_ZIP && selectedVersion() != null && repository != null) {
-            keepSessionOnClose = true;
-            resumeOnReturn = true;
-            mc.displayGuiScreen(new GuiExportZip(this, worldFolder, repository,
-                selectedVersion(), coordinator));
+        } else if (button.id == EXPORT_ZIP) {
+            if (safetyMode && listState != null && viewState.getSelection() >= 0
+                    && viewState.getSelection() < listState.getSafetyCopies().size()) {
+                String copyName = listState.getSafetyCopies().get(viewState.getSelection())
+                    .getFileName().toString();
+                mc.displayGuiScreen(GuiExportZip.forSafetyCopy(this, worldFolder, copyName, coordinator));
+            } else if (!safetyMode && selectedVersion() != null && repository != null) {
+                keepSessionOnClose = true;
+                resumeOnReturn = true;
+                mc.displayGuiScreen(new GuiExportZip(this, worldFolder, repository,
+                    selectedVersion(), coordinator));
+            }
         } else if (button.id == OPEN_FOLDER) {
             openCurrentFolder();
         } else if (button.id == DETAILS && selectedVersion() != null) {
@@ -1293,6 +1306,17 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     static boolean exportZipVisible(boolean safetyMode, boolean hasDiagnostic, int width) {
         int detailsX = width / 2 + 49;
         return !safetyMode && !hasDiagnostic && (width - detailsX - 8) >= 44;
+    }
+    static boolean safetyExportZipVisible(boolean safetyMode, boolean hasDiagnostic, int width) {
+        int detailsX = width / 2 + 49;
+        return safetyMode && !hasDiagnostic && (width - detailsX - 8) >= 44;
+    }
+    static boolean safetyExportZipEnabled(boolean screenActive, boolean loadSessionActive,
+                                          boolean safetyMode, boolean loaded,
+                                          boolean hasSelection, boolean sessionFailed,
+                                          boolean busy) {
+        return screenActive && loadSessionActive && safetyMode && loaded
+            && hasSelection && !sessionFailed && !busy;
     }
     static boolean exportZipEnabled(boolean screenActive, boolean loadSessionActive,
                                     boolean safetyMode, boolean hasSelection,

@@ -282,6 +282,158 @@ public final class WorldZipExporter {
         }
     }
 
+    /**
+     * Streams a pre-restore safety copy under {@code <gameDir>/restore-safety/<copyName>}
+     * directly into a verified standalone {@code .zip} under {@code <gameDir>/worldbackup-exports/},
+     * never modifying or deleting the source safety copy and never overwriting an existing export.
+     */
+    public ExportResult exportSafetyCopyZip(Path gameDir, String worldId, String copyName,
+                                            BackupCancellation cancellation,
+                                            ProgressSink progress) throws BackupException {
+        Objects.requireNonNull(gameDir, "gameDir");
+        String safeWorldId = PortablePaths.requireSafeBasename(worldId);
+        String safeCopyName = PortablePaths.requireSafeBasename(copyName);
+        long parsedTimestamp = SafetyCopyStore.parseTimestampMillis(safeWorldId, safeCopyName);
+        if (parsedTimestamp < 0L) {
+            throw RestoredTreeVerifier.pathEscape(copyName);
+        }
+        BackupCancellation effectiveCancel = cancellation != null
+            ? cancellation : new BackupCancellation();
+        ProgressSink safeProgress = ProgressSink.safe(progress);
+
+        Path staging = null;
+        try {
+            ProgressStep validation = safeProgress.begin(ProgressStage.RESTORE_VALIDATE,
+                ProgressUnit.NONE, -1);
+            checkCancellation(effectiveCancel);
+
+            Path game = RestoredTreeVerifier.requireDirectory(gameDir);
+            Path safetyRoot = RestoredTreeVerifier.requireDirectory(game.resolve("restore-safety"));
+            if (!game.equals(safetyRoot.getParent())) {
+                throw RestoredTreeVerifier.pathEscape(safetyRoot);
+            }
+            Path source = RestoredTreeVerifier.requireDirectory(safetyRoot.resolve(safeCopyName));
+            if (!safetyRoot.equals(source.getParent())) {
+                throw RestoredTreeVerifier.pathEscape(source);
+            }
+            BasicFileAttributes sourceIdentity = RestoredTreeVerifier.identity(source);
+
+            SnapshotManifest scanned;
+            try {
+                scanned = new SnapshotScanner().scan(source, null, null,
+                    effectiveCancel, ProgressSink.NONE);
+            } catch (InterruptedIOException interrupted) {
+                throw new BackupException("worldbackup.error.cancelled", interrupted);
+            }
+            Map<String, FileFingerprint> expectedFiles = new TreeMap<>(scanned.getFiles());
+            expectedFiles.remove(RestoreChainPlanner.SESSION_LOCK);
+            long expectedBytes = RestoreChainPlanner.restorePayloadBytes(scanned);
+
+            Path exportsDir = prepareExportsDirectoryToOpen(game);
+            if (source.startsWith(exportsDir) || exportsDir.startsWith(source)
+                    || safetyRoot.startsWith(exportsDir) || exportsDir.startsWith(safetyRoot)) {
+                throw RestoredTreeVerifier.pathEscape(exportsDir);
+            }
+            BasicFileAttributes exportsIdentity = RestoredTreeVerifier.identity(exportsDir);
+            DiskSpaceCheck.require("archive", exportsDir, expectedBytes, spaceProbe);
+            RestoredTreeVerifier.requireSameDirectory(source, sourceIdentity);
+            validation.complete();
+
+            RestoredTreeVerifier.requireSameDirectory(exportsDir, exportsIdentity);
+            cleanupStaleTemps(exportsDir);
+            staging = Files.createTempFile(exportsDir, STAGING_TEMP_PREFIX, ".building")
+                .toAbsolutePath().normalize();
+            ACTIVE_STAGING.add(staging);
+
+            long entryTimeMillis = Math.max(MIN_DOS_EPOCH_MILLIS, parsedTimestamp);
+            String rootPrefix = safeWorldId + "/";
+            ProgressStep writing = safeProgress.begin(ProgressStage.ARCHIVE_WRITE,
+                ProgressUnit.BYTES, expectedBytes);
+            try (OutputStream fileOut = Files.newOutputStream(staging,
+                    StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+                 BufferedOutputStream bufferedOut = new BufferedOutputStream(
+                     fileOut, STREAM_CHUNK_BYTES);
+                 ZipOutputStream zipOut = new ZipOutputStream(
+                     bufferedOut, StandardCharsets.UTF_8)) {
+                zipOut.setLevel(CompressionProfile.BALANCED.getLevel());
+                byte[] buffer = new byte[STREAM_CHUNK_BYTES];
+                for (Map.Entry<String, FileFingerprint> pair : expectedFiles.entrySet()) {
+                    effectiveCancel.check();
+                    RestoredTreeVerifier.requireSameDirectory(source, sourceIdentity);
+                    String relativePath = pair.getKey();
+                    FileFingerprint expected = pair.getValue();
+                    Path srcFile = source.resolve(relativePath).normalize();
+                    if (!srcFile.startsWith(source)) {
+                        throw RestoredTreeVerifier.pathEscape(relativePath);
+                    }
+                    BasicFileAttributes fileAttr = Files.readAttributes(srcFile,
+                        BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (!fileAttr.isRegularFile() || fileAttr.isOther() || fileAttr.isSymbolicLink()
+                            || RestoredTreeVerifier.isWindowsReparsePoint(srcFile)
+                            || !srcFile.toRealPath().startsWith(source)) {
+                        throw RestoredTreeVerifier.pathEscape(relativePath);
+                    }
+                    ZipEntry zipEntry = new ZipEntry(rootPrefix + relativePath);
+                    zipEntry.setTime(entryTimeMillis);
+                    zipOut.putNextEntry(zipEntry);
+                    MessageDigest digest = ArchiveStore.sha256();
+                    long written = 0L;
+                    try (InputStream rawIn = Files.newInputStream(srcFile,
+                            StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+                         InputStream in = new BufferedInputStream(rawIn, STREAM_CHUNK_BYTES)) {
+                        int n;
+                        while ((n = in.read(buffer)) != -1) {
+                            effectiveCancel.check();
+                            zipOut.write(buffer, 0, n);
+                            digest.update(buffer, 0, n);
+                            written += n;
+                            writing.advance(n);
+                        }
+                    }
+                    if (written != expected.getSize()
+                            || !ArchiveStore.lowercaseHex(digest.digest()).equals(expected.getSha256())) {
+                        throw new BackupException("worldbackup.error.archive_write");
+                    }
+                    zipOut.closeEntry();
+                }
+            }
+            writing.complete();
+
+            ProgressStep verifying = safeProgress.begin(ProgressStage.ARCHIVE_VERIFY,
+                ProgressUnit.FILES, expectedFiles.size());
+            verifyExportedZip(staging, rootPrefix, expectedFiles, verifying, effectiveCancel);
+            verifying.complete();
+
+            ProgressStep publishing = safeProgress.begin(ProgressStage.PUBLISH,
+                ProgressUnit.NONE, -1);
+            checkCancellation(effectiveCancel);
+            RestoredTreeVerifier.requireSameDirectory(exportsDir, exportsIdentity);
+            Path published = publishWithoutOverwriting(staging, exportsDir, safeCopyName,
+                effectiveCancel);
+            ACTIVE_STAGING.remove(staging);
+            staging = null;
+            long zipBytes = Files.size(published);
+            publishing.complete();
+            return new ExportResult(published, published.getFileName().toString(),
+                zipBytes, expectedFiles.size());
+        } catch (BackupException failure) {
+            throw failure;
+        } catch (InterruptedIOException interrupted) {
+            throw new BackupException("worldbackup.error.cancelled", interrupted);
+        } catch (IOException | RuntimeException failure) {
+            throw new BackupException("worldbackup.error.archive_write", failure);
+        } finally {
+            if (staging != null) {
+                ACTIVE_STAGING.remove(staging);
+                try {
+                    Files.deleteIfExists(staging);
+                } catch (IOException ignored) {
+                    // Primary exception takes precedence.
+                }
+            }
+        }
+    }
+
     static int cleanupStaleTemps(Path exportsDir) {
         return cleanupStaleTemps(exportsDir, DEFAULT_STALE_TEMP_MIN_AGE_MILLIS,
             System.currentTimeMillis());
