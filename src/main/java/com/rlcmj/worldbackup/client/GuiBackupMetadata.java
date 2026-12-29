@@ -96,23 +96,24 @@ final class GuiBackupMetadata extends GuiScreen {
         updateButtons();
     }
 
+    static boolean canHandlePaste(int screenHeight, boolean focused) {
+        return screenHeight >= 117 && focused;
+    }
+
     @Override protected void keyTyped(char typedChar, int keyCode) throws IOException {
         if (keyCode == Keyboard.KEY_ESCAPE) {
             mc.displayGuiScreen(manager);
         } else if ((keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) && save.enabled) {
             actionPerformed(save);
-        } else if (isKeyComboCtrlV(keyCode) && labelField.isFocused()) {
+        } else if (isKeyComboCtrlV(keyCode) && canHandlePaste(height, labelField.isFocused())) {
             String clipboard = getClipboardString();
-            String old = labelField.getText();
-            int first = Math.min(labelField.getCursorPosition(), labelField.getSelectionEnd());
-            int last = Math.max(labelField.getCursorPosition(), labelField.getSelectionEnd());
-            String replacement = clipboard.length() <= 2 * BackupVersion.MAX_LABEL_CODE_POINTS
-                ? old.substring(0, first) + clipboard + old.substring(last) : null;
-            invalidPaste = !BackupVersion.isValidLabel(replacement);
+            String merged = GuiMilestonePrompt.evaluatePasteReplacement(labelField.getText(),
+                labelField.getCursorPosition(), labelField.getSelectionEnd(), clipboard);
+            invalidPaste = merged == null;
             if (!invalidPaste) labelField.writeText(clipboard);
             busy = false;
             updateButtons();
-        } else if (labelField.textboxKeyTyped(typedChar, keyCode)) {
+        } else if (height >= 117 && labelField.textboxKeyTyped(typedChar, keyCode)) {
             busy = false;
             invalidPaste = false;
             updateButtons();

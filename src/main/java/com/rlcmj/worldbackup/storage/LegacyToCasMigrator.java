@@ -167,6 +167,7 @@ final class LegacyToCasMigrator {
         List<LegacyVersionPlan> plans = new ArrayList<>(visibleLegacy.size());
         Map<String, Long> uniquePayloadSizes = new HashMap<>();
         long totalPayloadBytes = 0L;
+        long maxSingleMcaBytes = 0L;
         for (BackupVersion target : visibleLegacy) {
             checkCancellation(cancellation);
             List<BackupVersion> chain = RestoreChainPlanner.resolveChain(sourceCatalog, target.getId());
@@ -198,6 +199,9 @@ final class LegacyToCasMigrator {
                     continue;
                 }
                 FileFingerprint fp = entry.getValue();
+                if (AnvilRegionCodec.isCandidatePath(entry.getKey()) && fp.getSize() > maxSingleMcaBytes) {
+                    maxSingleMcaBytes = fp.getSize();
+                }
                 String dedupKey = entry.getKey() + "\0" + fp.getSize() + "\0" + fp.getSha256();
                 if (!uniquePayloadSizes.containsKey(dedupKey)) {
                     uniquePayloadSizes.put(dedupKey, fp.getSize());
@@ -208,7 +212,8 @@ final class LegacyToCasMigrator {
         }
         validating.complete();
 
-        long requiredBytes = saturatingAdd(totalPayloadBytes, SPACE_RESERVE_BYTES);
+        long requiredBytes = saturatingAdd(
+            saturatingAdd(totalPayloadBytes, maxSingleMcaBytes), SPACE_RESERVE_BYTES);
         DiskSpaceCheck.require("archive", repo, requiredBytes, spaceProbe);
 
         // Phase 2: Pack all visible legacy versions into Format 3 CAS packs and recipes.
@@ -220,7 +225,6 @@ final class LegacyToCasMigrator {
                 ProgressUnit.BYTES, Math.max(0L, totalPayloadBytes));
             Map<String, ConvertedFile> convertedCache = new HashMap<>();
             List<PendingRecipe> pendingRecipes = new ArrayList<>(plans.size());
-            long totalNewPackBytes;
 
             try (PackStore.PackWriteSession writer = PackStore.openWriter(
                     repo, existingPackIndex, CompressionProfile.BALANCED,
@@ -356,9 +360,16 @@ final class LegacyToCasMigrator {
             publishing.complete();
 
             // Phase 5: Post-commit cleanup of superseded legacy .zip archives & pack compaction.
+            Set<String> retainedArchives = new HashSet<>();
+            for (BackupVersion v : updatedCatalog.getVersions()) {
+                retainedArchives.add(v.getArchiveName());
+            }
             List<String> warnings = new ArrayList<>();
             int removedLegacy = 0;
             for (String legacyZip : legacyArchiveNames) {
+                if (retainedArchives.contains(legacyZip)) {
+                    continue;
+                }
                 try {
                     String safeName = PortablePaths.requireSafeBasename(legacyZip);
                     Path archive = repo.resolve(safeName).toAbsolutePath().normalize();
@@ -383,13 +394,18 @@ final class LegacyToCasMigrator {
             }
             try {
                 PackCompactor.eager().collectAndCompact(repo, updatedCatalog, true,
-                    cancellation, BackgroundIoLimiter.unlimited());
+                    new BackupCancellation(), BackgroundIoLimiter.unlimited());
             } catch (BackupException | RuntimeException ignored) {
                 // Catalog is committed; compaction retries on the next backup or compact action.
             }
 
-            long bytesAfter = storageHelper.measureInitialStorage(repo, updatedCatalog, cancellation)
-                .getDiskBytes();
+            long bytesAfter;
+            try {
+                bytesAfter = storageHelper.measureInitialStorage(
+                    repo, updatedCatalog, new BackupCancellation()).getDiskBytes();
+            } catch (BackupException | RuntimeException ignored) {
+                bytesAfter = bytesBefore;
+            }
             long reclaimed = Math.max(0L, bytesBefore - bytesAfter);
             return new BackupManagerService.MigrationResult(
                 migratedById.size(), removedLegacy, bytesBefore, bytesAfter, reclaimed, warnings);

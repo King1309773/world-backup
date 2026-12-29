@@ -43,6 +43,12 @@ public class WorldBackupCommandTest {
         WorldBackupCommand.executeArgs(new String[] { "status" }, actions);
         assertEquals(Arrays.asList("status"), actions.calls);
 
+        // /worldbackup verify & /worldbackup verify cancel
+        actions.calls.clear();
+        WorldBackupCommand.executeArgs(new String[] { "verify" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "verify", "cancel" }, actions);
+        assertEquals(Arrays.asList("verify", "verify:cancel"), actions.calls);
+
         // Empty or unknown subcommand prints usage
         actions.calls.clear();
         actions.messages.clear();
@@ -52,10 +58,14 @@ public class WorldBackupCommandTest {
             actions.messages);
 
         // Tab completions
-        assertEquals(Arrays.asList("now", "milestone", "status"),
+        assertEquals(Arrays.asList("now", "milestone", "status", "verify"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "" }));
         assertEquals(Arrays.asList("milestone"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "mi" }));
+        assertEquals(Arrays.asList("verify"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "ve" }));
+        assertEquals(Arrays.asList("cancel"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "verify", "c" }));
         assertTrue(WorldBackupCommand.tabCompleteArgs(new String[] { "now", "extra" }).isEmpty());
     }
 
@@ -66,8 +76,10 @@ public class WorldBackupCommandTest {
         WorldBackupCommand.executeArgs(new String[] { "now" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "milestone", "Test" }, actions);
         WorldBackupCommand.executeArgs(new String[] { "status" }, actions);
+        WorldBackupCommand.executeArgs(new String[] { "verify" }, actions);
         assertTrue(actions.calls.isEmpty());
         assertEquals(Arrays.asList(
+            "worldbackup.command.singleplayer_only",
             "worldbackup.command.singleplayer_only",
             "worldbackup.command.singleplayer_only",
             "worldbackup.command.singleplayer_only"), actions.messages);
@@ -82,6 +94,8 @@ public class WorldBackupCommandTest {
         @Override public void triggerManualBackup() { calls.add("now"); }
         @Override public void triggerMilestoneBackup(String label) { calls.add("milestone:" + label); }
         @Override public void showStatus() { calls.add("status"); }
+        @Override public void triggerVerifyIntegrity() { calls.add("verify"); }
+        @Override public void cancelVerifyIntegrity() { calls.add("verify:cancel"); }
         @Override public void sendMessage(String key, Object... args) { messages.add(key); }
         @Override public String defaultMilestoneLabel() { return "Milestone 2026-12-28 21:00"; }
     }

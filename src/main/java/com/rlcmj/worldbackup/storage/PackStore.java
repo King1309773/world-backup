@@ -545,7 +545,7 @@ final class PackStore {
                   Set<String> corruptPacks) {
             this.locations = Collections.unmodifiableMap(new HashMap<>(locations));
             this.summaries = Collections.unmodifiableMap(new LinkedHashMap<>(summaries));
-            this.corruptPacks = Collections.unmodifiableSet(new HashSet<>(corruptPacks));
+            this.corruptPacks = Collections.unmodifiableSet(new java.util.TreeSet<>(corruptPacks));
         }
 
         static PackIndex empty() {

@@ -10,6 +10,8 @@ public final class DimensionChangeBackupPolicy {
     private int lastDimension;
     private boolean hasTriggered;
     private long lastTriggerNanos;
+    private boolean previousHasTriggered;
+    private long previousTriggerNanos;
 
     public boolean pollShouldBackup(Object server, boolean enabled, int currentDimension,
                                     long cooldownNanos, long nowNanos, boolean busy) {
@@ -23,6 +25,8 @@ public final class DimensionChangeBackupPolicy {
             anchored = true;
             hasTriggered = false;
             lastTriggerNanos = nowNanos;
+            previousHasTriggered = false;
+            previousTriggerNanos = nowNanos;
             return false;
         }
         if (currentDimension == lastDimension) {
@@ -36,14 +40,23 @@ public final class DimensionChangeBackupPolicy {
         if (hasTriggered && (nowNanos - lastTriggerNanos) < effectiveCooldown) {
             return false;
         }
+        previousHasTriggered = hasTriggered;
+        previousTriggerNanos = lastTriggerNanos;
         hasTriggered = true;
         lastTriggerNanos = nowNanos;
         return true;
+    }
+
+    /** Restores cooldown state if a same-tick coordinator race rejected the trigger. */
+    public void rollbackLastTrigger() {
+        hasTriggered = previousHasTriggered;
+        lastTriggerNanos = previousTriggerNanos;
     }
 
     public void reset() {
         serverIdentity = null;
         anchored = false;
         hasTriggered = false;
+        previousHasTriggered = false;
     }
 }

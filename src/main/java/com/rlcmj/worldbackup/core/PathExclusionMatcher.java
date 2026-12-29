@@ -102,7 +102,7 @@ public final class PathExclusionMatcher implements Predicate<String> {
             return false;
         }
         String normalized = SnapshotManifest.normalizePath(relativePortablePath);
-        if (PROTECTED_LEVEL_DAT.equals(normalized)) {
+        if (PROTECTED_LEVEL_DAT.equalsIgnoreCase(normalized)) {
             return false;
         }
         for (Pattern pattern : fileMatchers) {

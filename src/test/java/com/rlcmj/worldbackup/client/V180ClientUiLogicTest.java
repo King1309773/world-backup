@@ -93,10 +93,13 @@ public class V180ClientUiLogicTest {
         assertEquals(0x66FF66, GuiExportZip.succeededOutcomeColor("gui.worldbackup.status.folder_opened"));
         assertEquals(0x66FF66, GuiExportZip.succeededOutcomeColor(null));
 
-        // GuiMilestonePrompt Ctrl+V requires field visible and focused
+        // GuiMilestonePrompt & GuiBackupMetadata Ctrl+V require field visible and focused
         assertTrue(GuiMilestonePrompt.canHandlePaste(true, true));
         assertFalse(GuiMilestonePrompt.canHandlePaste(false, true));
         assertFalse(GuiMilestonePrompt.canHandlePaste(true, false));
+        assertTrue(GuiBackupMetadata.canHandlePaste(120, true));
+        assertFalse(GuiBackupMetadata.canHandlePaste(100, true));
+        assertFalse(GuiBackupMetadata.canHandlePaste(120, false));
 
         // v1.9.0: Migrate CAS button gating & Esc pause-menu quick action viewport guard
         assertTrue(GuiBackupManager.migrateCasVisible(false, true, true, 427));
@@ -179,7 +182,36 @@ public class V180ClientUiLogicTest {
             "gui.worldbackup.status.migrating",
             "gui.worldbackup.status.migrate_success",
             "gui.worldbackup.status.migrate_success_none_freed",
-            "gui.worldbackup.status.migrate_noop"
+            "gui.worldbackup.status.migrate_noop",
+            "worldbackup.command.verify.started",
+            "worldbackup.command.verify.empty",
+            "worldbackup.command.verify.healthy",
+            "worldbackup.command.verify.corrupt",
+            "worldbackup.command.verify.corrupt_pack",
+            "worldbackup.command.verify.cancelled",
+            "worldbackup.command.verify.cancelling",
+            "worldbackup.command.verify.not_running",
+            "worldbackup.command.verify.failed",
+            "gui.worldbackup.details_button",
+            "gui.worldbackup.details_screen.title",
+            "gui.worldbackup.details_screen.format_cas",
+            "gui.worldbackup.details_screen.format_legacy",
+            "gui.worldbackup.details_screen.meta_storage",
+            "gui.worldbackup.details_screen.meta_hash",
+            "gui.worldbackup.details_screen.filter_all",
+            "gui.worldbackup.details_screen.filter_added",
+            "gui.worldbackup.details_screen.filter_modified",
+            "gui.worldbackup.details_screen.filter_deleted",
+            "gui.worldbackup.details_screen.no_changes",
+            "gui.worldbackup.details_screen.no_filter_matches",
+            "gui.worldbackup.details_screen.deep_verify",
+            "gui.worldbackup.details_screen.cancel_verify",
+            "gui.worldbackup.details_screen.back",
+            "gui.worldbackup.details_screen.verify_running",
+            "gui.worldbackup.details_screen.verify_cancelled",
+            "gui.worldbackup.details_screen.verify_healthy",
+            "gui.worldbackup.details_screen.verify_corrupt",
+            "gui.worldbackup.details_screen.verify_corrupt_pack"
         };
         for (String key : requiredV180Keys) {
             assertTrue("Missing EN key: " + key, en.containsKey(key) && !en.get(key).trim().isEmpty());

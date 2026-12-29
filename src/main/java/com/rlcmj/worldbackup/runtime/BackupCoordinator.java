@@ -201,6 +201,15 @@ public final class BackupCoordinator {
         return maintenanceArbitrator.requestMaintenance(operation, callback);
     }
 
+    public <T> boolean requestCancellableMaintenance(CancellableMaintenanceOperation<T> operation,
+                                                     MaintenanceCallback<T> callback) {
+        return maintenanceArbitrator.requestCancellableMaintenance(operation, callback);
+    }
+
+    public boolean cancelMaintenance() {
+        return maintenanceArbitrator.cancelMaintenance();
+    }
+
     public boolean requestExport(ProgressExportOperation operation, ExportCallback callback) {
         return maintenanceArbitrator.requestExport(operation, callback);
     }
@@ -234,6 +243,11 @@ public final class BackupCoordinator {
 
     @FunctionalInterface
     public interface MaintenanceOperation<T> { T run() throws Exception; }
+
+    @FunctionalInterface
+    public interface CancellableMaintenanceOperation<T> {
+        T run(BackupCancellation cancellation) throws Exception;
+    }
 
     public interface MaintenanceCallback<T> {
         void succeeded(T result);
