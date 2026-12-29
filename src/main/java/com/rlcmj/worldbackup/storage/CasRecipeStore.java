@@ -52,6 +52,7 @@ final class CasRecipeStore {
     static final String TYPE_FILE_BLOB = "FILE_BLOB";
     static final String TYPE_BLOB_LIST = "BLOB_LIST";
     static final String TYPE_MCA_REGION = "MCA_REGION";
+    private static final int WINDOWS_REPARSE_POINT = 0x400;
 
     private static final Gson GSON = new GsonBuilder().create();
 
@@ -77,6 +78,7 @@ final class CasRecipeStore {
             BasicFileAttributes attr = Files.readAttributes(dir,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!attr.isDirectory() || attr.isOther() || attr.isSymbolicLink()
+                    || isWindowsReparsePoint(dir)
                     || !dir.equals(dir.toRealPath())) {
                 throw new BackupException("worldbackup.error.path_escape", dir.toString());
             }
@@ -85,6 +87,16 @@ final class CasRecipeStore {
             throw failure;
         } catch (IOException | RuntimeException failure) {
             throw new BackupException("worldbackup.error.path_escape", failure, repository.toString());
+        }
+    }
+
+    private static boolean isWindowsReparsePoint(Path path) throws IOException {
+        try {
+            Object flags = Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
+            return flags instanceof Number
+                && (((Number) flags).intValue() & WINDOWS_REPARSE_POINT) != 0;
+        } catch (UnsupportedOperationException unsupported) {
+            return false;
         }
     }
 
