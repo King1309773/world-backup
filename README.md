@@ -16,7 +16,7 @@ $env:Path = "$env:JAVA_HOME\bin;$env:JAVA_HOME\jre\bin;$env:Path"
 .\gradlew.bat clean test build --offline --no-daemon --max-workers=1
 ```
 
-本地 1.9.0 发布包位于 `build/libs/worldbackup-1.9.0.jar`，同目录有 `.jar.sha256` 校验文件（构建启用了跨时区一致的确定性归档排序与时间戳归一化）。历史发布包和更新日志见 [GitHub Releases](https://github.com/King1309773/world-backup/releases) 和 [v1.0.1 更新日志](releases/v1.0.1/更新日志.md)。
+本地 1.10.0 发布包位于 `build/libs/worldbackup-1.10.0.jar`，同目录有 `.jar.sha256` 校验文件（构建启用了跨时区一致的确定性归档排序与时间戳归一化）。历史发布包和更新日志见 [GitHub Releases](https://github.com/King1309773/world-backup/releases) 和 [v1.0.1 更新日志](releases/v1.0.1/更新日志.md)。
 
 ## 配置
 
@@ -66,7 +66,10 @@ Forge 的 Mod Options 可修改以下 30 项设置。
 - **客户端命令 `/worldbackup`（别名 `/wb`）**：
   - `/worldbackup now`：立即手动备份；
   - `/worldbackup milestone [标签...]`：立即创建并锁定里程碑备份（省略标签时自动生成时间戳名称）；
-  - `/worldbackup status`：在聊天栏查看定时倒计时、挂机暂停状态与最近一次备份结果。
+  - `/worldbackup status`：在聊天栏查看定时倒计时、挂机暂停状态与最近一次备份结果；
+  - `/worldbackup verify`：在后台执行全量载荷 SHA-256 深度完整性审计，校验全部可见 CAS 数据块与旧版 ZIP 恢复链。
+
+在备份管理界面中，除点击操作按钮外，还可**双击任意恢复点、按 `Enter` 或点击左上角「详情」**打开文件级变动检视页，查看较上一版本的具体新增/修改/删除文件与字节增量，并可一键触发「深度校验 (SHA-256)」。
 
 按键与命令只在已加载的单人世界中生效，并受 `enabled` 总开关控制。
 

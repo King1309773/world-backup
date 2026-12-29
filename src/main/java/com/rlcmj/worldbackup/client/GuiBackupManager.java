@@ -57,7 +57,9 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     private static final int EXPORT_ZIP = 13;
     private static final int FILTER_PINNED = 14;
     private static final int MIGRATE_CAS = 15;
+    private static final int DETAILS = 16;
     private static final int CONFIRM_BACKUP_DELETE = 20;
+    private static final long DOUBLE_CLICK_MILLIS = 350L;
     private static final int CONFIRM_SAFETY_DELETE = 21;
     private static final int CONFIRM_STAGING_CLEANUP = 22;
     private static final int CONFIRM_MIGRATE_CAS = 23;
@@ -102,6 +104,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     private boolean pinnedOnly;
     private List<BackupVersion> filteredVersions = Collections.emptyList();
     private boolean hasLegacyVersions;
+    private int lastClickedIndex = -1;
+    private long lastClickedMillis;
 
     public GuiBackupManager(GuiScreen parent, String worldFolder,
                             BackupCoordinator coordinator) {
@@ -162,6 +166,11 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         buttonList.add(new GuiButton(OPEN_FOLDER, Math.max(4, width - openWidth - 8), 6, openWidth, 20,
             ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.open_folder"),
                 Math.max(1, openWidth - 6), fontRenderer::getStringWidth)));
+        int detailsTopDesired = fontRenderer.getStringWidth(I18n.format("gui.worldbackup.details_button")) + 12;
+        int detailsTopWidth = Math.max(1, Math.min(Math.max(48, detailsTopDesired), Math.max(44, width / 5)));
+        buttonList.add(new GuiButton(DETAILS, 8, 6, detailsTopWidth, 20,
+            ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.details_button"),
+                Math.max(1, detailsTopWidth - 6), fontRenderer::getStringWidth)));
         int filterLeft = contentLeft();
         int filterRight = contentRight();
         int filterPinWidth = Math.max(56, Math.min(92, (filterRight - filterLeft) / 3));
@@ -352,6 +361,9 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         GuiButton openFolder = find(OPEN_FOLDER);
         openFolder.visible = openFolderVisible(width, height);
         openFolder.enabled = openFolder.visible && navigationEnabled;
+        GuiButton detailsBtn = find(DETAILS);
+        detailsBtn.visible = !safetyMode && width >= 260 && height >= 160;
+        detailsBtn.enabled = detailsBtn.visible && screenActive && entry != null && navigationEnabled;
         GuiButton compactBtn = find(COMPACT_SPACE);
         GuiButton migrateBtn = find(MIGRATE_CAS);
         int compactLeft = contentLeft();
@@ -462,6 +474,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                 selectedVersion(), coordinator));
         } else if (button.id == OPEN_FOLDER) {
             openCurrentFolder();
+        } else if (button.id == DETAILS && selectedVersion() != null) {
+            openBackupDetails(selectedVersion());
         } else if (button.id == COMPACT_SPACE && !safetyMode) {
             triggerManualCompaction();
         } else if (button.id == MIGRATE_CAS && !safetyMode && hasLegacyVersions) {
@@ -771,7 +785,8 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
 
     @Override protected void keyTyped(char typedChar, int keyCode) throws IOException {
         if (searchField != null && searchField.getVisible() && searchField.isFocused()) {
-            if (keyCode == Keyboard.KEY_ESCAPE) {
+            if (keyCode == Keyboard.KEY_ESCAPE
+                    || keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
                 searchField.setFocused(false);
                 return;
             }
@@ -808,6 +823,13 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
             updateButtons();
             return;
         }
+        if ((keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER)
+                && (searchField == null || !searchField.isFocused())
+                && !safetyMode && selectedVersion() != null
+                && managerNavigationEnabled(coordinator.isBusy())) {
+            openBackupDetails(selectedVersion());
+            return;
+        }
         if (managerNavigationEnabled(coordinator.isBusy())) {
             super.keyTyped(typedChar, keyCode);
         }
@@ -836,9 +858,43 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
         int row = layout.rowAt(mouseX, mouseY);
         if (listState != null && row >= 0) {
             int index = viewState.getPage() * layout.rows + row;
-            if (index < itemCount()) viewState.select(index);
+            if (index < itemCount()) {
+                long now = System.currentTimeMillis();
+                boolean doubleClick = !safetyMode
+                    && isDoubleClickOnSameRow(lastClickedIndex, lastClickedMillis, index, now);
+                viewState.select(index);
+                lastClickedIndex = index;
+                lastClickedMillis = now;
+                if (doubleClick && managerNavigationEnabled(coordinator.isBusy())) {
+                    BackupVersion selected = selectedVersion();
+                    if (selected != null) {
+                        lastClickedIndex = -1;
+                        openBackupDetails(selected);
+                        return;
+                    }
+                }
+            }
         }
         updateButtons();
+    }
+
+    private void openBackupDetails(BackupVersion selected) {
+        if (selected == null || listState == null) return;
+        BackupVersion prev = BackupManagerFilter.predecessorOf(listState.getVersions(), selected);
+        keepSessionOnClose = true;
+        resumeOnReturn = true;
+        mc.displayGuiScreen(new GuiBackupDetails(this, worldFolder, repository, selected, prev,
+            listState.isChecked(selected.getId()),
+            listState.getErrorKey(selected.getId()),
+            listState.getErrorArguments(selected.getId()),
+            coordinator));
+    }
+
+    static boolean isDoubleClickOnSameRow(int previousIndex, long previousClickMillis,
+                                          int currentIndex, long currentClickMillis) {
+        if (previousIndex < 0 || previousIndex != currentIndex) return false;
+        long elapsed = currentClickMillis - previousClickMillis;
+        return elapsed >= 0L && elapsed <= DOUBLE_CLICK_MILLIS;
     }
 
     @Override public void drawScreen(int mouseX, int mouseY, float partialTicks) {
@@ -912,15 +968,24 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
     }
 
     private void drawTitleAvoidingTopRightButton(String rawTitle) {
+        GuiButton detailsBtn = find(DETAILS);
         GuiButton openBtn = find(OPEN_FOLDER);
-        int rightLimit = (openBtn != null && openBtn.visible) ? openBtn.x - 8 : width - 8;
+        int leftLimit = (detailsBtn != null && detailsBtn.visible)
+            ? detailsBtn.x + detailsBtn.width + 6 : 8;
+        int rightLimit = (openBtn != null && openBtn.visible) ? openBtn.x - 6 : width - 8;
+        int available = rightLimit - leftLimit;
+        if (available <= 8) return;
         int titleWidth = fontRenderer.getStringWidth(rawTitle);
-        if ((width / 2 + titleWidth / 2) <= rightLimit) {
-            drawCenteredString(fontRenderer, fit(rawTitle), width / 2, 12, 0xFFFFFF);
-        } else if (rightLimit > 16) {
-            String fitted = ProgressDisplayModel.fitText(rawTitle, rightLimit - 8,
+        int centeredLeft = (width - titleWidth) / 2;
+        int centeredRight = centeredLeft + titleWidth;
+        if (centeredLeft >= leftLimit && centeredRight <= rightLimit) {
+            drawCenteredString(fontRenderer, rawTitle, width / 2, 12, 0xFFFFFF);
+        } else {
+            String fitted = ProgressDisplayModel.fitText(rawTitle, available,
                 fontRenderer::getStringWidth);
-            fontRenderer.drawStringWithShadow(fitted, 8.0f, 12.0f, 0xFFFFFF);
+            int fittedWidth = fontRenderer.getStringWidth(fitted);
+            int drawX = leftLimit + Math.max(0, (available - fittedWidth) / 2);
+            fontRenderer.drawStringWithShadow(fitted, drawX, 12.0f, 0xFFFFFF);
         }
     }
 

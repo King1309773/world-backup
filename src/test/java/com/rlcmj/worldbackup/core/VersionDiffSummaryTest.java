@@ -57,6 +57,54 @@ public class VersionDiffSummaryTest {
         assertTrue(identical.getAffectedDimensions().isEmpty());
     }
 
+    @Test
+    public void detailedBetweenReturnsSortedFileChangesAndSupportsFiltering() {
+        SnapshotManifest prev = new SnapshotManifest();
+        prev.put("level.dat", fp(100, "a1"));
+        prev.put("region/r.0.0.mca", fp(4096, "r1"));
+        prev.put("old.bin", fp(2048, "o1"));
+        prev.put("session.lock", fp(8, "l1"));
+
+        SnapshotManifest curr = new SnapshotManifest();
+        curr.put("level.dat", fp(100, "a1")); // unchanged
+        curr.put("region/r.0.0.mca", fp(12288, "r2")); // modified (+8192)
+        curr.put("DIM1/region/r.0.0.mca", fp(16384, "e1")); // added (+16384)
+        curr.put("session.lock", fp(8, "l2")); // ignored
+
+        java.util.List<VersionDiffSummary.FileChange> all =
+            VersionDiffSummary.detailedBetween(prev, curr);
+        assertEquals(3, all.size());
+        // Sorted by |sizeDelta| descending: +16384, +8192, -2048
+        assertEquals("DIM1/region/r.0.0.mca", all.get(0).getPath());
+        assertEquals(VersionDiffSummary.ChangeKind.ADDED, all.get(0).getKind());
+        assertEquals(0L, all.get(0).getPreviousBytes());
+        assertEquals(16384L, all.get(0).getCurrentBytes());
+        assertEquals(16384L, all.get(0).getSizeDelta());
+        assertEquals("end", all.get(0).getDimension());
+
+        assertEquals("region/r.0.0.mca", all.get(1).getPath());
+        assertEquals(VersionDiffSummary.ChangeKind.MODIFIED, all.get(1).getKind());
+        assertEquals(8192L, all.get(1).getSizeDelta());
+        assertEquals("overworld", all.get(1).getDimension());
+
+        assertEquals("old.bin", all.get(2).getPath());
+        assertEquals(VersionDiffSummary.ChangeKind.DELETED, all.get(2).getKind());
+        assertEquals(-2048L, all.get(2).getSizeDelta());
+        assertNull(all.get(2).getDimension());
+
+        assertEquals(3, VersionDiffSummary.filterChanges(all, null).size());
+        assertEquals(1, VersionDiffSummary.filterChanges(all, VersionDiffSummary.ChangeKind.ADDED).size());
+        assertEquals(1, VersionDiffSummary.filterChanges(all, VersionDiffSummary.ChangeKind.MODIFIED).size());
+        assertEquals(1, VersionDiffSummary.filterChanges(all, VersionDiffSummary.ChangeKind.DELETED).size());
+
+        // Null previous treats all non-session.lock files as ADDED
+        java.util.List<VersionDiffSummary.FileChange> initial =
+            VersionDiffSummary.detailedBetween(null, curr);
+        assertEquals(3, initial.size());
+        assertEquals(VersionDiffSummary.ChangeKind.ADDED, initial.get(0).getKind());
+        assertTrue(VersionDiffSummary.detailedBetween(curr, curr).isEmpty());
+    }
+
     private static FileFingerprint fp(long size, String shaPrefix) {
         StringBuilder sha = new StringBuilder(shaPrefix);
         while (sha.length() < 64) sha.append('0');

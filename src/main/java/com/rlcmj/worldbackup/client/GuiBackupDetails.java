@@ -1,0 +1,505 @@
+package com.rlcmj.worldbackup.client;
+
+import com.rlcmj.worldbackup.core.BackupCancellation;
+import com.rlcmj.worldbackup.core.BackupException;
+import com.rlcmj.worldbackup.core.BackupVersion;
+import com.rlcmj.worldbackup.core.VersionDiffSummary;
+import com.rlcmj.worldbackup.progress.ProgressSink;
+import com.rlcmj.worldbackup.runtime.BackupCoordinator;
+import com.rlcmj.worldbackup.storage.BackupManagerService;
+import com.rlcmj.worldbackup.storage.RepositoryIntegrityAuditor;
+import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.resources.I18n;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
+import org.lwjgl.input.Keyboard;
+import org.lwjgl.input.Mouse;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.text.DateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+
+/**
+ * Detailed restore point inspector showing full metadata, file-level diff against the
+ * chronological predecessor with kind filters and scrolling, plus an on-demand deep SHA-256
+ * repository integrity audit button.
+ */
+@SideOnly(Side.CLIENT)
+public final class GuiBackupDetails extends GuiScreen {
+    private static final int FILTER_ALL = 1;
+    private static final int FILTER_ADDED = 2;
+    private static final int FILTER_MODIFIED = 3;
+    private static final int FILTER_DELETED = 4;
+    private static final int DEEP_VERIFY = 5;
+    private static final int BACK = 6;
+
+    private final GuiScreen parent;
+    private final String worldFolder;
+    private final Path repository;
+    private final BackupVersion version;
+    private final boolean checked;
+    private final String errorKey;
+    private final Object[] errorArguments;
+    private final BackupCoordinator coordinator;
+    private final BackupManagerService manager = new BackupManagerService();
+    private final DateFormat dateFormat = DateFormat.getDateTimeInstance(
+        DateFormat.MEDIUM, DateFormat.MEDIUM, Locale.getDefault());
+
+    private final List<VersionDiffSummary.FileChange> allChanges;
+    private final int addedCount;
+    private final int modifiedCount;
+    private final int deletedCount;
+
+    private VersionDiffSummary.ChangeKind activeFilter;
+    private List<VersionDiffSummary.FileChange> visibleChanges;
+    private int scrollOffset;
+    private boolean screenActive;
+    private boolean verifyRunning;
+    private String auditBannerText;
+    private int auditBannerColor = 0xFFCC66;
+
+    public GuiBackupDetails(GuiScreen parent, String worldFolder, Path repository,
+                            BackupVersion version, BackupVersion previousVersion,
+                            boolean checked, String errorKey, Object[] errorArguments,
+                            BackupCoordinator coordinator) {
+        this.parent = Objects.requireNonNull(parent, "parent");
+        this.worldFolder = Objects.requireNonNull(worldFolder, "worldFolder");
+        this.repository = repository;
+        this.version = Objects.requireNonNull(version, "version");
+        this.checked = checked;
+        this.errorKey = errorKey;
+        this.errorArguments = errorArguments == null ? new Object[0] : errorArguments.clone();
+        this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
+
+        this.allChanges = VersionDiffSummary.detailedBetween(
+            previousVersion == null ? null : previousVersion.getManifest(),
+            version.getManifest());
+        int added = 0;
+        int modified = 0;
+        int deleted = 0;
+        for (VersionDiffSummary.FileChange change : allChanges) {
+            if (change.getKind() == VersionDiffSummary.ChangeKind.ADDED) added++;
+            else if (change.getKind() == VersionDiffSummary.ChangeKind.MODIFIED) modified++;
+            else deleted++;
+        }
+        this.addedCount = added;
+        this.modifiedCount = modified;
+        this.deletedCount = deleted;
+        this.visibleChanges = allChanges;
+    }
+
+    @Override
+    public void initGui() {
+        screenActive = true;
+        buttonList.clear();
+        DetailsLayout layout = currentLayout();
+        int panelWidth = Math.max(1, layout.right - layout.left);
+        int gap = 4;
+        int filterBtnWidth = Math.max(1, (panelWidth - 3 * gap) / 4);
+        buttonList.add(new GuiButton(FILTER_ALL, layout.left, layout.filterTop,
+            filterBtnWidth, 16, ""));
+        buttonList.add(new GuiButton(FILTER_ADDED, layout.left + (filterBtnWidth + gap),
+            layout.filterTop, filterBtnWidth, 16, ""));
+        buttonList.add(new GuiButton(FILTER_MODIFIED, layout.left + 2 * (filterBtnWidth + gap),
+            layout.filterTop, filterBtnWidth, 16, ""));
+        int fourthX = layout.left + 3 * (filterBtnWidth + gap);
+        int fourthW = Math.max(1, layout.right - fourthX);
+        buttonList.add(new GuiButton(FILTER_DELETED, fourthX, layout.filterTop,
+            fourthW, 16, ""));
+
+        int bottomBtnWidth = Math.max(1, Math.min(160, (panelWidth - gap) / 2));
+        int bottomLeft = (width - (2 * bottomBtnWidth + gap)) / 2;
+        buttonList.add(new GuiButton(DEEP_VERIFY, bottomLeft, layout.footerTop,
+            bottomBtnWidth, 20, I18n.format("gui.worldbackup.details_screen.deep_verify")));
+        buttonList.add(new GuiButton(BACK, bottomLeft + bottomBtnWidth + gap, layout.footerTop,
+            bottomBtnWidth, 20, I18n.format("gui.worldbackup.details_screen.back")));
+
+        Keyboard.enableRepeatEvents(true);
+        refreshFilterLabelsAndButtons();
+    }
+
+    @Override
+    public void onGuiClosed() {
+        Keyboard.enableRepeatEvents(false);
+        screenActive = false;
+        super.onGuiClosed();
+    }
+
+    @Override
+    public void updateScreen() {
+        super.updateScreen();
+        refreshFilterLabelsAndButtons();
+    }
+
+    @Override
+    protected void actionPerformed(GuiButton button) throws IOException {
+        if (!button.enabled) return;
+        if (button.id == BACK) {
+            mc.displayGuiScreen(parent);
+        } else if (button.id == FILTER_ALL) {
+            selectFilter(null);
+        } else if (button.id == FILTER_ADDED) {
+            selectFilter(VersionDiffSummary.ChangeKind.ADDED);
+        } else if (button.id == FILTER_MODIFIED) {
+            selectFilter(VersionDiffSummary.ChangeKind.MODIFIED);
+        } else if (button.id == FILTER_DELETED) {
+            selectFilter(VersionDiffSummary.ChangeKind.DELETED);
+        } else if (button.id == DEEP_VERIFY) {
+            triggerDeepVerify();
+        }
+    }
+
+    private void selectFilter(VersionDiffSummary.ChangeKind kind) {
+        activeFilter = kind;
+        visibleChanges = VersionDiffSummary.filterChanges(allChanges, activeFilter);
+        scrollOffset = 0;
+        refreshFilterLabelsAndButtons();
+    }
+
+    private void triggerDeepVerify() {
+        if (repository == null || verifyRunning || coordinator.isBusy()) {
+            return;
+        }
+        verifyRunning = true;
+        auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_running");
+        auditBannerColor = 0xFFCC66;
+        boolean accepted = coordinator.requestMaintenance(
+            () -> manager.auditIntegrity(repository, worldFolder,
+                new BackupCancellation(), ProgressSink.NONE),
+            new BackupCoordinator.MaintenanceCallback<RepositoryIntegrityAuditor.AuditReport>() {
+                @Override
+                public void succeeded(RepositoryIntegrityAuditor.AuditReport report) {
+                    verifyRunning = false;
+                    if (!screenActive) return;
+                    if (report.isHealthy()) {
+                        auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_healthy",
+                            report.getHealthyVersions(),
+                            report.getVerifiedBlobs(),
+                            report.getVerifiedArchives(),
+                            BackupManagerHeaderFormatter.formatBytes(report.getTotalBytesHashed()));
+                        auditBannerColor = 0x66FF66;
+                    } else {
+                        auditBannerText = I18n.format("gui.worldbackup.details_screen.verify_corrupt",
+                            report.getCorruptVersions(),
+                            report.getTotalVisibleVersions(),
+                            report.getCorruptPacks().size());
+                        auditBannerColor = 0xFF6666;
+                    }
+                    refreshFilterLabelsAndButtons();
+                }
+
+                @Override
+                public void failed(Throwable failure) {
+                    verifyRunning = false;
+                    if (!screenActive) return;
+                    if (failure instanceof BackupException) {
+                        BackupException be = (BackupException) failure;
+                        auditBannerText = I18n.format(be.getTranslationKey(), be.getArguments());
+                    } else {
+                        auditBannerText = BackupErrorFormatter.format(failure,
+                            (k, args) -> I18n.format(k, args));
+                    }
+                    auditBannerColor = 0xFF6666;
+                    refreshFilterLabelsAndButtons();
+                }
+            });
+        if (!accepted) {
+            verifyRunning = false;
+            auditBannerText = I18n.format("worldbackup.message.busy");
+            auditBannerColor = 0xFFCC66;
+        }
+        refreshFilterLabelsAndButtons();
+    }
+
+    @Override
+    public void handleMouseInput() throws IOException {
+        super.handleMouseInput();
+        int wheel = Mouse.getEventDWheel();
+        if (wheel != 0) {
+            DetailsLayout layout = currentLayout();
+            scrollOffset = nextScrollOffsetFromWheel(
+                scrollOffset, wheel, visibleChanges.size(), layout.visibleRows);
+        }
+    }
+
+    @Override
+    protected void keyTyped(char typedChar, int keyCode) throws IOException {
+        DetailsLayout layout = currentLayout();
+        if (keyCode == Keyboard.KEY_ESCAPE) {
+            mc.displayGuiScreen(parent);
+            return;
+        }
+        if (keyCode == Keyboard.KEY_UP) {
+            scrollOffset = clampScrollOffset(scrollOffset - 1, visibleChanges.size(), layout.visibleRows);
+            return;
+        }
+        if (keyCode == Keyboard.KEY_DOWN) {
+            scrollOffset = clampScrollOffset(scrollOffset + 1, visibleChanges.size(), layout.visibleRows);
+            return;
+        }
+        if (keyCode == Keyboard.KEY_PRIOR) {
+            scrollOffset = clampScrollOffset(scrollOffset - layout.visibleRows,
+                visibleChanges.size(), layout.visibleRows);
+            return;
+        }
+        if (keyCode == Keyboard.KEY_NEXT) {
+            scrollOffset = clampScrollOffset(scrollOffset + layout.visibleRows,
+                visibleChanges.size(), layout.visibleRows);
+            return;
+        }
+        if (keyCode == Keyboard.KEY_HOME) {
+            scrollOffset = 0;
+            return;
+        }
+        if (keyCode == Keyboard.KEY_END) {
+            scrollOffset = clampScrollOffset(Integer.MAX_VALUE,
+                visibleChanges.size(), layout.visibleRows);
+            return;
+        }
+        super.keyTyped(typedChar, keyCode);
+    }
+
+    @Override
+    public void drawScreen(int mouseX, int mouseY, float partialTicks) {
+        drawDefaultBackground();
+        DetailsLayout layout = currentLayout();
+        scrollOffset = clampScrollOffset(scrollOffset, visibleChanges.size(), layout.visibleRows);
+        int maxTextWidth = Math.max(1, layout.right - layout.left);
+
+        drawCenteredString(fontRenderer,
+            ProgressDisplayModel.fitText(I18n.format("gui.worldbackup.details_screen.title"),
+                Math.max(1, width - 16), fontRenderer::getStringWidth),
+            width / 2, 10, 0xFFFFFF);
+
+        // Metadata header lines (compactly fitted)
+        int lineStep = fontRenderer.FONT_HEIGHT + 2;
+        String labelSegment = version.getLabel().isEmpty() ? "" : " · " + version.getLabel();
+        String pinnedSegment = version.isPinned()
+            ? " " + I18n.format("gui.worldbackup.pinned_marker") : "";
+        String line1 = dateFormat.format(new Date(version.getCreatedAt()))
+            + labelSegment + pinnedSegment + " · "
+            + I18n.format("worldbackup.trigger." + version.getTrigger().name().toLowerCase(Locale.ROOT))
+            + " / " + I18n.format("worldbackup.mode." + version.getMode().name().toLowerCase(Locale.ROOT));
+        fontRenderer.drawStringWithShadow(
+            ProgressDisplayModel.fitText(line1, maxTextWidth, fontRenderer::getStringWidth),
+            layout.left, layout.headerTop, 0xFFFFFF);
+
+        String formatLabel = I18n.format(version.isCas()
+            ? "gui.worldbackup.details_screen.format_cas"
+            : "gui.worldbackup.details_screen.format_legacy");
+        String semHash = version.getSemanticHash();
+        String hashPart = (semHash == null || semHash.isEmpty())
+            ? ""
+            : " · " + I18n.format("gui.worldbackup.details_screen.meta_hash",
+                shortHash(semHash));
+        String line2 = I18n.format("gui.worldbackup.details_screen.meta_storage",
+            formatLabel,
+            BackupManagerHeaderFormatter.formatBytes(version.getOriginalBytes()),
+            BackupManagerHeaderFormatter.formatBytes(version.getArchiveBytes()),
+            String.format(Locale.ROOT, "%.1f", version.getDurationMillis() / 1000.0D),
+            version.getId()) + hashPart;
+        fontRenderer.drawStringWithShadow(
+            ProgressDisplayModel.fitText(line2, maxTextWidth, fontRenderer::getStringWidth),
+            layout.left, layout.headerTop + lineStep, 0xBBBBBB);
+
+        String stateText = !checked
+            ? I18n.format("gui.worldbackup.status.validating")
+            : errorKey == null
+                ? I18n.format("gui.worldbackup.status.recoverable")
+                : I18n.format("gui.worldbackup.status.unrecoverable",
+                    I18n.format(errorKey, errorArguments));
+        int stateColor = !checked ? 0xFFCC66 : errorKey == null ? 0x66FF66 : 0xFF6666;
+        if (layout.headerTop + 2 * lineStep + fontRenderer.FONT_HEIGHT <= layout.filterTop - 2) {
+            fontRenderer.drawStringWithShadow(
+                ProgressDisplayModel.fitText(stateText, maxTextWidth, fontRenderer::getStringWidth),
+                layout.left, layout.headerTop + 2 * lineStep, stateColor);
+        }
+
+        // File change list panel
+        drawRect(layout.left, layout.listTop, layout.right, layout.listBottom, 0x88202020);
+        if (visibleChanges.isEmpty()) {
+            String emptyKey = allChanges.isEmpty()
+                ? "gui.worldbackup.details_screen.no_changes"
+                : "gui.worldbackup.details_screen.no_filter_matches";
+            int midY = layout.listTop + Math.max(2,
+                (layout.listBottom - layout.listTop - fontRenderer.FONT_HEIGHT) / 2);
+            drawCenteredString(fontRenderer, I18n.format(emptyKey), width / 2, midY, 0xAAAAAA);
+        } else {
+            boolean hasScrollbar = visibleChanges.size() > layout.visibleRows;
+            int contentRight = hasScrollbar ? layout.right - 8 : layout.right - 4;
+            int end = Math.min(visibleChanges.size(), scrollOffset + layout.visibleRows);
+            for (int i = scrollOffset; i < end; i++) {
+                VersionDiffSummary.FileChange change = visibleChanges.get(i);
+                int rowIndex = i - scrollOffset;
+                int rowTop = layout.listTop + rowIndex * layout.rowHeight;
+                if ((rowIndex & 1) == 1) {
+                    drawRect(layout.left + 1, rowTop, contentRight + 2,
+                        rowTop + layout.rowHeight, 0x22FFFFFF);
+                }
+                String tag;
+                int tagColor;
+                if (change.getKind() == VersionDiffSummary.ChangeKind.ADDED) {
+                    tag = "+";
+                    tagColor = 0x66FF66;
+                } else if (change.getKind() == VersionDiffSummary.ChangeKind.MODIFIED) {
+                    tag = "~";
+                    tagColor = 0xFFCC66;
+                } else {
+                    tag = "-";
+                    tagColor = 0xFF6666;
+                }
+                int textY = rowTop + Math.max(1, (layout.rowHeight - fontRenderer.FONT_HEIGHT) / 2);
+                fontRenderer.drawString(tag, layout.left + 4, textY, tagColor);
+
+                String sizeText = change.getKind() == VersionDiffSummary.ChangeKind.MODIFIED
+                    ? formatSignedBytes(change.getSizeDelta())
+                    : (change.getKind() == VersionDiffSummary.ChangeKind.ADDED ? "+" : "-")
+                        + BackupManagerHeaderFormatter.formatBytes(
+                            change.getKind() == VersionDiffSummary.ChangeKind.ADDED
+                                ? change.getCurrentBytes() : change.getPreviousBytes());
+                int sizeWidth = fontRenderer.getStringWidth(sizeText);
+                int pathLeft = layout.left + 14;
+                int pathMaxWidth = Math.max(1, contentRight - sizeWidth - pathLeft - 6);
+                String fittedPath = ProgressDisplayModel.fitText(
+                    change.getPath(), pathMaxWidth, fontRenderer::getStringWidth);
+                fontRenderer.drawString(fittedPath, pathLeft, textY, 0xEEEEEE);
+                fontRenderer.drawString(sizeText, contentRight - sizeWidth, textY, tagColor);
+            }
+            if (hasScrollbar) {
+                int trackTop = layout.listTop + 2;
+                int trackHeight = Math.max(1, (layout.listBottom - layout.listTop) - 4);
+                int thumbHeight = Math.max(10,
+                    (int) ((long) trackHeight * layout.visibleRows / visibleChanges.size()));
+                int maxScroll = Math.max(1, visibleChanges.size() - layout.visibleRows);
+                int thumbTop = trackTop
+                    + (int) ((long) (trackHeight - thumbHeight) * scrollOffset / maxScroll);
+                drawRect(layout.right - 5, trackTop, layout.right - 2,
+                    trackTop + trackHeight, 0x44FFFFFF);
+                drawRect(layout.right - 5, thumbTop, layout.right - 2,
+                    thumbTop + thumbHeight, 0xCCFFFFFF);
+            }
+        }
+
+        if (auditBannerText != null && layout.statusTop + fontRenderer.FONT_HEIGHT <= layout.footerTop - 2) {
+            drawCenteredString(fontRenderer,
+                ProgressDisplayModel.fitText(auditBannerText, maxTextWidth, fontRenderer::getStringWidth),
+                width / 2, layout.statusTop, auditBannerColor);
+        }
+
+        refreshFilterLabelsAndButtons();
+        super.drawScreen(mouseX, mouseY, partialTicks);
+    }
+
+    private void refreshFilterLabelsAndButtons() {
+        setFilterButton(FILTER_ALL, activeFilter == null,
+            I18n.format("gui.worldbackup.details_screen.filter_all", allChanges.size()));
+        setFilterButton(FILTER_ADDED, activeFilter == VersionDiffSummary.ChangeKind.ADDED,
+            I18n.format("gui.worldbackup.details_screen.filter_added", addedCount));
+        setFilterButton(FILTER_MODIFIED, activeFilter == VersionDiffSummary.ChangeKind.MODIFIED,
+            I18n.format("gui.worldbackup.details_screen.filter_modified", modifiedCount));
+        setFilterButton(FILTER_DELETED, activeFilter == VersionDiffSummary.ChangeKind.DELETED,
+            I18n.format("gui.worldbackup.details_screen.filter_deleted", deletedCount));
+        GuiButton verifyBtn = find(DEEP_VERIFY);
+        verifyBtn.enabled = repository != null && !verifyRunning && !coordinator.isBusy();
+        verifyBtn.displayString = ProgressDisplayModel.fitText(
+            I18n.format("gui.worldbackup.details_screen.deep_verify"),
+            Math.max(1, verifyBtn.width - 6), fontRenderer::getStringWidth);
+    }
+
+    private void setFilterButton(int id, boolean active, String rawLabel) {
+        GuiButton btn = find(id);
+        String text = active ? "[" + rawLabel + "]" : rawLabel;
+        btn.displayString = ProgressDisplayModel.fitText(
+            text, Math.max(1, btn.width - 6), fontRenderer::getStringWidth);
+    }
+
+    private GuiButton find(int id) {
+        for (GuiButton button : buttonList) {
+            if (button.id == id) return button;
+        }
+        throw new IllegalStateException("missing button " + id);
+    }
+
+    private DetailsLayout currentLayout() {
+        return computeLayout(width, height, fontRenderer == null ? 9 : fontRenderer.FONT_HEIGHT);
+    }
+
+    static DetailsLayout computeLayout(int width, int height, int fontHeight) {
+        int fh = Math.max(1, fontHeight);
+        int margin = Math.max(8, (width - Math.min(460, Math.max(120, width - 16))) / 2);
+        int left = margin;
+        int right = Math.max(left + 1, width - margin);
+        int headerTop = 24;
+        int lineStep = fh + 2;
+        int headerLines = height >= 220 ? 3 : 2;
+        int filterTop = headerTop + headerLines * lineStep + 2;
+        int listTop = filterTop + 18;
+        int footerTop = Math.max(listTop + fh + 16, height - 26);
+        int statusTop = footerTop - fh - 4;
+        int listBottom = Math.max(listTop + fh + 4, statusTop - 3);
+        int rowHeight = fh + 4;
+        int visibleRows = Math.max(1, (listBottom - listTop) / rowHeight);
+        return new DetailsLayout(left, right, headerTop, filterTop, listTop, listBottom,
+            rowHeight, visibleRows, statusTop, footerTop);
+    }
+
+    static int clampScrollOffset(int offset, int totalItems, int visibleRows) {
+        int max = Math.max(0, totalItems - Math.max(1, visibleRows));
+        if (offset < 0) return 0;
+        return Math.min(offset, max);
+    }
+
+    static int nextScrollOffsetFromWheel(int currentOffset, int wheelDelta,
+                                         int totalItems, int visibleRows) {
+        if (wheelDelta == 0) {
+            return clampScrollOffset(currentOffset, totalItems, visibleRows);
+        }
+        int step = wheelDelta > 0 ? -3 : 3;
+        return clampScrollOffset(currentOffset + step, totalItems, visibleRows);
+    }
+
+    static String formatSignedBytes(long delta) {
+        if (delta == 0L) return "0 B";
+        long abs = delta == Long.MIN_VALUE ? Long.MAX_VALUE : Math.abs(delta);
+        return (delta > 0L ? "+" : "-") + BackupManagerHeaderFormatter.formatBytes(abs);
+    }
+
+    static String shortHash(String sha256) {
+        if (sha256 == null || sha256.trim().isEmpty()) return "-";
+        String trimmed = sha256.trim();
+        return trimmed.length() <= 12 ? trimmed : trimmed.substring(0, 12);
+    }
+
+    static final class DetailsLayout {
+        final int left;
+        final int right;
+        final int headerTop;
+        final int filterTop;
+        final int listTop;
+        final int listBottom;
+        final int rowHeight;
+        final int visibleRows;
+        final int statusTop;
+        final int footerTop;
+
+        DetailsLayout(int left, int right, int headerTop, int filterTop,
+                      int listTop, int listBottom, int rowHeight, int visibleRows,
+                      int statusTop, int footerTop) {
+            this.left = left;
+            this.right = right;
+            this.headerTop = headerTop;
+            this.filterTop = filterTop;
+            this.listTop = listTop;
+            this.listBottom = listBottom;
+            this.rowHeight = rowHeight;
+            this.visibleRows = visibleRows;
+            this.statusTop = statusTop;
+            this.footerTop = footerTop;
+        }
+    }
+}

@@ -1,5 +1,12 @@
 # 更新日志
 
+## 1.10.0（2026-12-29）
+
+- **全量载荷 SHA-256 深度完整性审计器（`RepositoryIntegrityAuditor` + `/worldbackup verify` + 详情页「深度校验」）**：新增按需只读深度审计引擎，持仓库读锁遍历所有可见恢复点，对格式 3 Packfile CAS 逐块解压并重新计算 SHA-256（去重共享块，可揪出包头/包尾完好但内部数据静默比特翻转的暗损），并对旧版 ZIP 恢复链逐条目校验 CRC-32、尺寸、SHA-256 与清单/增量元数据一致性；支持单人世界命令行 `/worldbackup verify`（别名 `/wb verify`）与备份详情页「深度校验 (SHA-256)」一键触发，不阻塞游玩且支持中途取消。
+- **恢复点文件级详情检视器（`GuiBackupDetails` + `VersionDiffSummary.detailedBetween`）**：在备份管理界面双击任意恢复点、按 `Enter` 或点击左上角「详情」按钮，即可打开文件级变动检视页：完整展示时间戳、标签、锁定状态、存储格式（格式 3 CAS / 旧版 ZIP）、逻辑与归档体积、耗时、版本 ID 与语义哈希摘要；按 `|字节增量|` 降序排列所有较上一恢复点的新增/修改/删除文件并附带正负字节变化，支持「全部 / +新增 / ~修改 / -删除」分类筛选与鼠标滚轮/键盘滚动。
+- **独立 ZIP 导出损坏包隔离（`WorldZipExporter`）**：与恢复器 `BackupRestorer` 对齐，当 `packs/` 中存在损坏 `.wbpk` 时不再一刀切阻断全部导出，只要所选健康恢复点所需的全部数据块均位于健康包中即可正常流式导出，仅当所需数据块确实缺失于损坏包时才精准报告对应损坏包名。
+- **`v1.9.0` 遗留 10 项细节加固清零**：`LegacyToCasMigrator` 前置磁盘空间估算计入单文件最大 `.mca` 临时重建空间、删除旧 `.zip` 前增加 `!retainedArchives.contains(...)` 防御守卫、提交后压缩与体积统计改用非取消句柄；`BackupRepository` 纯 CAS 可见配额模拟改用准确引用计数映射；`PathExclusionMatcher` 大小写无关保护 `Level.dat`；`VersionDiffSummary` 严格限定数值维度目录 `DIM-?<digits>`；`DimensionChangeBackupPolicy` 在同 tick 协调器忙拒时回滚冷却；`GuiBackupMetadata` 复用 `GuiMilestonePrompt.evaluatePasteReplacement` 并门控小窗隐藏态粘贴；`BackupListState` 追踪含隐藏父链在内的全部旧版 ZIP；`GuiBackupManager` 忙态同步禁用搜索框，并统一中英文 diff 文案。
+
 ## 1.9.0（2026-12-28）
 
 - **备份管理界面全面升级（搜索/锁定筛选、版本变动摘要与滚轮/键盘导航）**：备份管理界面新增关键词搜索框（匹配标签、版本 ID、触发类型、模式与格式化时间）与「仅锁定」筛选切换；选中任意恢复点时零额外磁盘 I/O 展示较上一历史版本的改动摘要（新增/修改/删除文件数及受影响维度：主世界、下界、末地与模组 `DIM*`）；新增鼠标滚轮翻页与 `Up`/`Down`/`PageUp`/`PageDown` 键盘行选择与翻页。

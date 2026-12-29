@@ -182,7 +182,29 @@ public class V180ClientUiLogicTest {
             "gui.worldbackup.status.migrating",
             "gui.worldbackup.status.migrate_success",
             "gui.worldbackup.status.migrate_success_none_freed",
-            "gui.worldbackup.status.migrate_noop"
+            "gui.worldbackup.status.migrate_noop",
+            "worldbackup.command.verify.started",
+            "worldbackup.command.verify.empty",
+            "worldbackup.command.verify.healthy",
+            "worldbackup.command.verify.corrupt",
+            "worldbackup.command.verify.failed",
+            "gui.worldbackup.details_button",
+            "gui.worldbackup.details_screen.title",
+            "gui.worldbackup.details_screen.format_cas",
+            "gui.worldbackup.details_screen.format_legacy",
+            "gui.worldbackup.details_screen.meta_storage",
+            "gui.worldbackup.details_screen.meta_hash",
+            "gui.worldbackup.details_screen.filter_all",
+            "gui.worldbackup.details_screen.filter_added",
+            "gui.worldbackup.details_screen.filter_modified",
+            "gui.worldbackup.details_screen.filter_deleted",
+            "gui.worldbackup.details_screen.no_changes",
+            "gui.worldbackup.details_screen.no_filter_matches",
+            "gui.worldbackup.details_screen.deep_verify",
+            "gui.worldbackup.details_screen.back",
+            "gui.worldbackup.details_screen.verify_running",
+            "gui.worldbackup.details_screen.verify_healthy",
+            "gui.worldbackup.details_screen.verify_corrupt"
         };
         for (String key : requiredV180Keys) {
             assertTrue("Missing EN key: " + key, en.containsKey(key) && !en.get(key).trim().isEmpty());
