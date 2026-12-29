@@ -36,6 +36,7 @@ public class BackupMaintenanceArbitratorTest {
                 new Object(), runtime, worker, System::nanoTime, () -> false);
 
             assertFalse(arbitrator.cancelMaintenance());
+            assertNull(arbitrator.getActiveMaintenanceKind());
 
             // 1) Explicit cancelMaintenance() aborts in-flight cancellable task
             CountDownLatch started = new CountDownLatch(1);
@@ -62,12 +63,33 @@ public class BackupMaintenanceArbitratorTest {
             });
             assertTrue(accepted);
             assertTrue(started.await(2, TimeUnit.SECONDS));
+            assertEquals(BackupCoordinator.MaintenanceKind.GENERIC,
+                arbitrator.getActiveMaintenanceKind());
             assertTrue(arbitrator.cancelMaintenance());
             assertTrue(done.await(2, TimeUnit.SECONDS));
             assertTrue(failureRef.get() instanceof BackupException);
             assertEquals("worldbackup.error.cancelled",
                 ((BackupException) failureRef.get()).getTranslationKey());
             assertFalse(arbitrator.isBusy());
+            assertNull(arbitrator.getActiveMaintenanceKind());
+
+            // Non-cancellable maintenance reports null active cancellable kind
+            CountDownLatch startedNonCancel = new CountDownLatch(1);
+            CountDownLatch releaseNonCancel = new CountDownLatch(1);
+            CountDownLatch doneNonCancel = new CountDownLatch(1);
+            assertTrue(arbitrator.requestMaintenance(() -> {
+                startedNonCancel.countDown();
+                releaseNonCancel.await(2, TimeUnit.SECONDS);
+                return "ok";
+            }, new BackupCoordinator.MaintenanceCallback<String>() {
+                @Override public void succeeded(String result) { doneNonCancel.countDown(); }
+                @Override public void failed(Throwable failure) { doneNonCancel.countDown(); }
+            }));
+            assertTrue(startedNonCancel.await(2, TimeUnit.SECONDS));
+            assertNull("Non-cancellable maintenance must not advertise a cancellable kind",
+                arbitrator.getActiveMaintenanceKind());
+            releaseNonCancel.countDown();
+            assertTrue(doneNonCancel.await(2, TimeUnit.SECONDS));
 
             // 2) Shutdown cancels in-flight cancellable maintenance immediately
             CountDownLatch started2 = new CountDownLatch(1);

@@ -33,7 +33,7 @@ import java.util.TreeMap;
 import java.util.function.Predicate;
 
 public final class SnapshotScanner {
-    private static final int HASH_BUFFER_SIZE = 8192;
+    private static final int HASH_BUFFER_SIZE = 65536;
 
     private final FileHasher hasher;
 

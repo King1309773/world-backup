@@ -220,6 +220,10 @@ public final class BackupCoordinator {
         return maintenanceArbitrator.cancelMaintenance(kind);
     }
 
+    public MaintenanceKind getActiveMaintenanceKind() {
+        return maintenanceArbitrator.getActiveMaintenanceKind();
+    }
+
     public boolean requestExport(ProgressExportOperation operation, ExportCallback callback) {
         return maintenanceArbitrator.requestExport(operation, callback);
     }
