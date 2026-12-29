@@ -315,8 +315,11 @@ public class SafetyCopyStoreTest {
         SafetyCopyStore store = new SafetyCopyStore(
             p -> p.toAbsolutePath().normalize().equals(taintedFile) ? 0x400 : 0);
         java.util.List<Path> copies = java.util.Arrays.asList(tainted, healthy);
+        java.util.List<Integer> streamedCounts = new java.util.ArrayList<>();
         java.util.Map<String, Long> sizes = store.measureSizes(
-            game, "World1", copies, new com.rlcmj.worldbackup.core.BackupCancellation());
+            game, "World1", copies, new com.rlcmj.worldbackup.core.BackupCancellation(),
+            partial -> streamedCounts.add(partial.size()));
+        assertEquals(java.util.Arrays.asList(1, 2), streamedCounts);
         assertEquals(Long.valueOf(4216L), sizes.get(healthy.getFileName().toString()));
         assertEquals(Long.valueOf(-1L), sizes.get(tainted.getFileName().toString()));
 

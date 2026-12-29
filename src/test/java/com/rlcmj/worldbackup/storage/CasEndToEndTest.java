@@ -225,11 +225,32 @@ public class CasEndToEndTest {
 
         java.util.concurrent.atomic.AtomicLong usableSpace = new java.util.concurrent.atomic.AtomicLong(
             512L * 1024L * 1024L);
+        java.util.concurrent.atomic.AtomicInteger spaceProbeCalls = new java.util.concurrent.atomic.AtomicInteger();
         BackupRepository streamingRepo = new BackupRepository(
             new ArchiveStore(), new CatalogStore(), new SnapshotScanner(), new RetentionPlanner(),
-            path -> usableSpace.get(), System::currentTimeMillis,
+            path -> {
+                spaceProbeCalls.incrementAndGet();
+                return usableSpace.get();
+            }, System::currentTimeMillis,
             () -> String.format(java.util.Locale.ROOT, "%08x", new Random().nextInt()),
-            4096L);
+            16384L);
+
+        // Verify a failed initial spill on a fresh repo cleans up the empty newly-created packs/ directory too!
+        usableSpace.set(64L * 1024L * 1024L + 1024L);
+        try {
+            streamingRepo.createBackup(world, repo, "StreamWorld", "StreamWorld",
+                BackupMode.INCREMENTAL, BackupTrigger.MANUAL, 10, 5, 1_700_099_000_000L,
+                new BackupCancellation(), CompressionProfile.BALANCED, true, true,
+                ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+            fail("Expected disk space error on initial spill");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.error.disk_space_archive", expected.getTranslationKey());
+        }
+        assertFalse("Fresh failed spill must not leave empty packs/ directory behind",
+            Files.exists(repo.resolve("packs")));
+
+        usableSpace.set(512L * 1024L * 1024L);
+        spaceProbeCalls.set(0);
 
         long t = 1_700_100_000_000L;
         java.util.concurrent.atomic.AtomicLong writeProgressCalls = new java.util.concurrent.atomic.AtomicLong();
@@ -250,6 +271,8 @@ public class CasEndToEndTest {
         assertTrue(first.isSuccess());
         assertFalse(first.isSkipped());
         assertTrue("Expected incremental ARCHIVE_WRITE progress updates", writeProgressCalls.get() >= 2L);
+        assertTrue("Space probing must be batched (not 1-per-blob), got " + spaceProbeCalls.get(),
+            spaceProbeCalls.get() <= 10);
 
         // Verify byte-exact restore from streamed CAS backup
         Path restored = new BackupRestorer().restoreAsNewWorld(

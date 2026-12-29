@@ -351,11 +351,13 @@ final class RestoredTreeVerifier {
             Path absolute = requested.toAbsolutePath().normalize();
             BasicFileAttributes attributes = Files.readAttributes(absolute,
                 BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            Path real = absolute.toRealPath();
             if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()
                     || Files.isSymbolicLink(absolute)
-                    || isWindowsReparsePoint(absolute, dosReader)
-                    || !absolute.equals(real)) {
+                    || isWindowsReparsePoint(absolute, dosReader)) {
+                throw pathEscape(requested);
+            }
+            Path real = absolute.toRealPath();
+            if (!absolute.equals(real)) {
                 throw pathEscape(requested);
             }
             return real;
@@ -465,18 +467,21 @@ final class RestoredTreeVerifier {
             Files.deleteIfExists(absoluteRoot);
             return;
         }
-        Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+        Files.walkFileTree(absoluteRoot, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path directory,
                                                      BasicFileAttributes attributes)
                     throws IOException {
                 Path absolute = directory.toAbsolutePath().normalize();
                 if (!absolute.equals(absoluteRoot)) {
-                    Path real = absolute.toRealPath();
                     if (attributes.isSymbolicLink() || attributes.isOther()
                             || Files.isSymbolicLink(absolute)
-                            || isWindowsReparsePoint(absolute, dosReader)
-                            || !absolute.equals(real) || !real.startsWith(absoluteRoot)) {
+                            || isWindowsReparsePoint(absolute, dosReader)) {
+                        Files.deleteIfExists(absolute);
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    Path real = absolute.toRealPath();
+                    if (!absolute.equals(real) || !real.startsWith(absoluteRoot)) {
                         Files.deleteIfExists(absolute);
                         return FileVisitResult.SKIP_SUBTREE;
                     }

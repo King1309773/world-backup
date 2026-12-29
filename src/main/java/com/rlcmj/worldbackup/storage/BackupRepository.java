@@ -921,6 +921,9 @@ public final class BackupRepository {
         private final Set<String> seenHashes = new HashSet<>();
         private final List<PendingBlob> buffered = new ArrayList<>();
         private long bufferedBytes;
+        private long bytesSinceSpaceProbe;
+        private boolean packsDirExistedBeforeOpen;
+        private boolean committed;
         private PackStore.PackWriteSession writer;
         private long totalWrittenBytes;
 
@@ -946,10 +949,10 @@ public final class BackupRepository {
 
         void accept(String sha256, byte[] bytes, byte kind, boolean compressible)
                 throws BackupException, IOException {
-            if (index.contains(sha256) || !seenHashes.add(sha256)) {
-                return;
-            }
             if (writer == null) {
+                if (index.contains(sha256) || !seenHashes.add(sha256)) {
+                    return;
+                }
                 long projected = Long.MAX_VALUE - bufferedBytes < bytes.length
                     ? Long.MAX_VALUE : bufferedBytes + bytes.length;
                 if (projected < flushThresholdBytes) {
@@ -958,34 +961,59 @@ public final class BackupRepository {
                     return;
                 }
                 requireSpace(repository, projected);
-                writer = PackStore.openWriter(repository, index, profile, cancellation, backgroundIo);
+                openWriter();
                 for (PendingBlob pending : buffered) {
                     writer.putIfAbsent(pending.sha256, pending.bytes, pending.kind, pending.compressible);
                 }
                 buffered.clear();
                 bufferedBytes = 0L;
+                // PackWriteSession tracks writtenHashes from here on; drop duplicate hash set.
+                seenHashes.clear();
                 writer.putIfAbsent(sha256, bytes, kind, compressible);
+                bytesSinceSpaceProbe = 0L;
                 return;
             }
-            requireSpace(repository, bytes.length);
+            if (writer.contains(sha256)) {
+                return;
+            }
+            long nextDelta = Long.MAX_VALUE - bytesSinceSpaceProbe < (bytes.length + 64L)
+                ? Long.MAX_VALUE : bytesSinceSpaceProbe + bytes.length + 64L;
+            if (nextDelta >= flushThresholdBytes) {
+                requireSpace(repository, Math.max(bytes.length, flushThresholdBytes));
+                bytesSinceSpaceProbe = 0L;
+            } else {
+                bytesSinceSpaceProbe = nextDelta;
+            }
             writer.putIfAbsent(sha256, bytes, kind, compressible);
+        }
+
+        private void openWriter() throws BackupException {
+            packsDirExistedBeforeOpen = Files.exists(
+                repository.resolve(PackStore.PACKS_DIR), LinkOption.NOFOLLOW_LINKS);
+            writer = PackStore.openWriter(repository, index, profile, cancellation, backgroundIo);
         }
 
         List<Path> commit() throws BackupException, IOException {
             if (writer == null) {
                 requireSpace(repository, bufferedBytes);
                 if (buffered.isEmpty()) {
+                    committed = true;
                     totalWrittenBytes = 0L;
                     return Collections.emptyList();
                 }
-                writer = PackStore.openWriter(repository, index, profile, cancellation, backgroundIo);
+                openWriter();
                 for (PendingBlob pending : buffered) {
                     writer.putIfAbsent(pending.sha256, pending.bytes, pending.kind, pending.compressible);
                 }
                 buffered.clear();
                 bufferedBytes = 0L;
+                seenHashes.clear();
+            } else if (bytesSinceSpaceProbe > 0L) {
+                requireSpace(repository, bytesSinceSpaceProbe);
+                bytesSinceSpaceProbe = 0L;
             }
             List<Path> packs = writer.commit();
+            committed = true;
             totalWrittenBytes = writer.getTotalWrittenBytes();
             return packs;
         }
@@ -998,9 +1026,17 @@ public final class BackupRepository {
         public void close() {
             buffered.clear();
             bufferedBytes = 0L;
+            seenHashes.clear();
             if (writer != null) {
                 writer.close();
                 writer = null;
+                if (!committed && !packsDirExistedBeforeOpen) {
+                    try {
+                        Files.deleteIfExists(repository.resolve(PackStore.PACKS_DIR));
+                    } catch (IOException ignored) {
+                        // Non-empty or already removed; preserve safety.
+                    }
+                }
             }
         }
     }

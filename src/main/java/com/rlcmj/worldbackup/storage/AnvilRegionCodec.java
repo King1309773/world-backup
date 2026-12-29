@@ -143,24 +143,27 @@ final class AnvilRegionCodec {
      */
     static SplitSummary splitStreaming(Path file, BackupCancellation cancellation, BlobSink sink)
             throws IOException {
+        return splitStreaming(file, cancellation, sink, true);
+    }
+
+    private static SplitSummary splitStreaming(Path file, BackupCancellation cancellation,
+            BlobSink sink, boolean includeGaps) throws IOException {
         Objects.requireNonNull(file, "file");
         Objects.requireNonNull(sink, "sink");
         checkCancellation(cancellation);
-        long fileSize = Files.size(file);
-        if (fileSize < HEADER_BYTES || fileSize > MAX_MCA_BYTES || (fileSize % SECTOR_BYTES) != 0L) {
-            return null;
-        }
-        int totalSectors = (int) (fileSize / SECTOR_BYTES);
-        byte[] header = new byte[HEADER_BYTES];
-        BitSet occupied = new BitSet(totalSectors);
-        occupied.set(0, 2);
 
-        List<SlotRef> presentSlots = new ArrayList<>();
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ,
                 LinkOption.NOFOLLOW_LINKS)) {
-            if (channel.size() != fileSize) {
-                throw new IOException("Region file size changed while reading: " + file);
+            long fileSize = channel.size();
+            if (fileSize < HEADER_BYTES || fileSize > MAX_MCA_BYTES || (fileSize % SECTOR_BYTES) != 0L) {
+                return null;
             }
+            int totalSectors = (int) (fileSize / SECTOR_BYTES);
+            byte[] header = new byte[HEADER_BYTES];
+            BitSet occupied = new BitSet(totalSectors);
+            occupied.set(0, 2);
+
+            List<SlotRef> presentSlots = new ArrayList<>();
             if (!readFully(channel, 0L, header, 0, HEADER_BYTES, cancellation)) {
                 return null;
             }
@@ -209,8 +212,9 @@ final class AnvilRegionCodec {
             }
             chunkEntries.sort(Comparator.comparingInt(c -> c.slot));
 
-            List<GapEntry> gapEntries = streamNonZeroGaps(channel, totalSectors, occupied,
-                digest, cancellation, sink);
+            List<GapEntry> gapEntries = includeGaps
+                ? streamNonZeroGaps(channel, totalSectors, occupied, digest, cancellation, sink)
+                : Collections.emptyList();
 
             if (channel.size() != fileSize) {
                 throw new IOException("Region file size changed while splitting: " + file);
@@ -223,7 +227,7 @@ final class AnvilRegionCodec {
 
     static String computeChunkContentHash(Path file, BackupCancellation cancellation)
             throws IOException {
-        SplitSummary summary = splitStreaming(file, cancellation, BlobSink.DISCARD);
+        SplitSummary summary = splitStreaming(file, cancellation, BlobSink.DISCARD, false);
         return summary == null ? null : summary.chunkContentHash;
     }
 

@@ -29,8 +29,6 @@ import net.minecraftforge.fml.relauncher.SideOnly;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -373,9 +371,6 @@ public final class WorldBackupCommand extends CommandBase {
                             BackupErrorFormatter.format(failure, (k, args) -> I18n.format(k, args))));
                     }
                 });
-            if (!accepted) {
-                sendMessage("worldbackup.message.busy");
-            }
         }
 
         @Override
@@ -422,9 +417,7 @@ public final class WorldBackupCommand extends CommandBase {
                             BackupErrorFormatter.format(failure, (k, args) -> I18n.format(k, args))));
                     }
                 });
-            if (!accepted) {
-                sendMessage("worldbackup.message.busy");
-            } else {
+            if (accepted) {
                 sendMessage("worldbackup.command.compact.started");
             }
         }
@@ -511,9 +504,7 @@ public final class WorldBackupCommand extends CommandBase {
                         }
                     }
                 });
-            if (!accepted) {
-                sendMessage("worldbackup.message.busy");
-            } else {
+            if (accepted) {
                 sendMessage("worldbackup.command.verify.started");
             }
         }

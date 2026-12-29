@@ -793,13 +793,14 @@ public final class WorldSnapshotController {
                     cancellation.check();
                     BasicFileAttributes attributes = Files.readAttributes(entry,
                         BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                    Path followed = entry.toRealPath();
-                    Path notFollowed = entry.toRealPath(LinkOption.NOFOLLOW_LINKS);
                     if (!attributes.isDirectory() || attributes.isOther()
                             || attributes.isSymbolicLink()
-                            || isWindowsReparsePoint(entry, dosAttributes)
-                            || !followed.equals(notFollowed)
-                            || !followed.startsWith(base)) {
+                            || isWindowsReparsePoint(entry, dosAttributes)) {
+                        continue;
+                    }
+                    Path followed = entry.toRealPath();
+                    Path notFollowed = entry.toRealPath(LinkOption.NOFOLLOW_LINKS);
+                    if (!followed.equals(notFollowed) || !followed.startsWith(base)) {
                         continue;
                     }
                     deleteTree(entry, dosAttributes);
@@ -1033,11 +1034,14 @@ public final class WorldSnapshotController {
                     BasicFileAttributes attributes) throws IOException {
                 Path absolute = directory.toAbsolutePath().normalize();
                 if (!absolute.equals(absoluteRoot)) {
-                    Path real = absolute.toRealPath();
                     if (attributes.isSymbolicLink() || attributes.isOther()
                             || Files.isSymbolicLink(absolute)
-                            || isWindowsReparsePoint(absolute, dosAttributes)
-                            || !absolute.equals(real) || !real.startsWith(absoluteRoot)) {
+                            || isWindowsReparsePoint(absolute, dosAttributes)) {
+                        Files.deleteIfExists(absolute);
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    Path real = absolute.toRealPath();
+                    if (!absolute.equals(real) || !real.startsWith(absoluteRoot)) {
                         Files.deleteIfExists(absolute);
                         return FileVisitResult.SKIP_SUBTREE;
                     }

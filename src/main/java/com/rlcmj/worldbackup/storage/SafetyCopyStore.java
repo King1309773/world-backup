@@ -197,6 +197,18 @@ public final class SafetyCopyStore {
      */
     public Map<String, Long> measureSizes(Path gameDir, String worldId, List<Path> copies,
                                           BackupCancellation cancellation) throws BackupException {
+        return measureSizes(gameDir, worldId, copies, cancellation, null);
+    }
+
+    /**
+     * Incrementally measures total regular-file disk bytes for each listed safety copy without
+     * following symbolic links or Windows reparse points, invoking {@code onMeasured} with an
+     * immutable snapshot of measured sizes so far after each copy completes.
+     */
+    public Map<String, Long> measureSizes(Path gameDir, String worldId, List<Path> copies,
+                                          BackupCancellation cancellation,
+                                          java.util.function.Consumer<Map<String, Long>> onMeasured)
+            throws BackupException {
         Objects.requireNonNull(cancellation, "cancellation");
         checkCancellation(cancellation);
         if (copies == null || copies.isEmpty()) {
@@ -223,14 +235,17 @@ public final class SafetyCopyStore {
             String name = copy.getFileName().toString();
             if (!isSafetyName(safeWorld, name)) {
                 sizes.put(name, -1L);
-                continue;
+            } else {
+                Path candidate = safetyRoot.resolve(name).toAbsolutePath().normalize();
+                if (!candidate.getParent().equals(safetyRoot)) {
+                    sizes.put(name, -1L);
+                } else {
+                    sizes.put(name, measureSingleCopySize(safetyRoot, realRoot, candidate, cancellation));
+                }
             }
-            Path candidate = safetyRoot.resolve(name).toAbsolutePath().normalize();
-            if (!candidate.getParent().equals(safetyRoot)) {
-                sizes.put(name, -1L);
-                continue;
+            if (onMeasured != null) {
+                onMeasured.accept(Collections.unmodifiableMap(new java.util.LinkedHashMap<>(sizes)));
             }
-            sizes.put(name, measureSingleCopySize(safetyRoot, realRoot, candidate, cancellation));
         }
         return Collections.unmodifiableMap(sizes);
     }

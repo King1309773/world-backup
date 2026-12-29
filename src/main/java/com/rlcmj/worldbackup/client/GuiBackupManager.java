@@ -231,9 +231,12 @@ public final class GuiBackupManager extends GuiScreen implements GuiYesNoCallbac
                     .resolve(worldFolder);
                 if (requestedSafetyMode) {
                     List<Path> copies = safetyStore.list(game, worldFolder, cancellation, progress);
-                    java.util.Map<String, Long> copySizes = safetyStore.measureSizes(
-                        game, worldFolder, copies, cancellation);
                     int stagingEntries = stagingStore.list(game, cancellation).size();
+                    updated.accept(BackupListState.safety(loadedRepository, copies, stagingEntries));
+                    java.util.Map<String, Long> copySizes = safetyStore.measureSizes(
+                        game, worldFolder, copies, cancellation,
+                        partialSizes -> updated.accept(BackupListState.safety(
+                            loadedRepository, copies, stagingEntries, partialSizes)));
                     return BackupListState.safety(loadedRepository, copies, stagingEntries, copySizes);
                 }
                 return listLoader.loadBackups(loadedRepository, worldFolder,
