@@ -640,5 +640,152 @@ public class WorldZipExporterTest {
         } catch (BackupException expected) {
             assertEquals("worldbackup.error.disk_space_archive", expected.getTranslationKey());
         }
+
+        // Single-pass safety export streams directly without running a redundant HASH_FILES pre-scan
+        final java.util.List<com.rlcmj.worldbackup.progress.ProgressStage> stages = new java.util.ArrayList<>();
+        ProgressSink recordingSink = (stage, unit, total) -> {
+            stages.add(stage);
+            return com.rlcmj.worldbackup.progress.ProgressStep.NONE;
+        };
+        WorldZipExporter.ExportResult tracked = exporter.exportSafetyCopyZip(
+            gameDir, "MyWorld", copyName, new BackupCancellation(), recordingSink);
+        assertEquals(2, tracked.getExportedFiles());
+        assertFalse("Safety export should not run a separate HASH_FILES pre-scan pass",
+            stages.contains(com.rlcmj.worldbackup.progress.ProgressStage.HASH_FILES));
+        assertTrue(stages.contains(com.rlcmj.worldbackup.progress.ProgressStage.ARCHIVE_WRITE));
+        assertTrue(stages.contains(com.rlcmj.worldbackup.progress.ProgressStage.ARCHIVE_VERIFY));
+    }
+
+    @Test
+    public void clampsOverlongExportFilenameStemsSafelyAndPreservesSuffix() throws Exception {
+        assertEquals("ShortWorld-20261229-120000-abcd1234",
+            WorldZipExporter.clampExportStem("ShortWorld-20261229-120000-abcd1234"));
+
+        StringBuilder longWorld = new StringBuilder();
+        for (int i = 0; i < 210; i++) {
+            longWorld.append('w');
+        }
+        String rawStem = longWorld.toString() + "-20261229-120000-abcd1234";
+        String clamped = WorldZipExporter.clampExportStem(rawStem);
+        assertTrue("Clamped stem must be <= 200 chars, got " + clamped.length(),
+            clamped.length() <= 200);
+        assertTrue("Clamped stem should preserve trailing timestamp/shortId suffix",
+            clamped.endsWith("-20261229-120000-abcd1234"));
+        assertEquals(clamped, com.rlcmj.worldbackup.core.PortablePaths.requireSafeBasename(clamped));
+
+        // Edge case: stem with dots/spaces right before the truncation boundary
+        StringBuilder dotted = new StringBuilder();
+        for (int i = 0; i < 220; i++) {
+            dotted.append(i % 5 == 0 ? '.' : 'a');
+        }
+        String clampedDotted = WorldZipExporter.clampExportStem(dotted.toString());
+        assertTrue(clampedDotted.length() <= 200);
+        assertFalse("Clamped stem must not end with dot or space",
+            clampedDotted.endsWith(".") || clampedDotted.endsWith(" "));
+        assertEquals(clampedDotted,
+            com.rlcmj.worldbackup.core.PortablePaths.requireSafeBasename(clampedDotted));
+
+        // Edge case: multi-byte CJK world name bounded by UTF-8 byte budget (<= 240 bytes)
+        StringBuilder cjk = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            cjk.append('\u4E16'); // '世' = 3 UTF-8 bytes
+        }
+        String cjkRaw = cjk.toString() + "-20261229-120000-abcd1234";
+        String cjkClamped = WorldZipExporter.clampExportStem(cjkRaw);
+        assertTrue("CJK clamped stem must be <= 240 UTF-8 bytes, got "
+            + cjkClamped.getBytes(StandardCharsets.UTF_8).length,
+            cjkClamped.getBytes(StandardCharsets.UTF_8).length <= 240);
+        assertTrue("CJK clamped stem should preserve suffix",
+            cjkClamped.endsWith("-20261229-120000-abcd1234"));
+
+        // Edge case: supplementary Unicode surrogate pairs must never be split in half
+        StringBuilder emoji = new StringBuilder();
+        for (int i = 0; i < 80; i++) {
+            emoji.append("\uD83D\uDE80"); // rocket emoji: 2 UTF-16 chars, 4 UTF-8 bytes
+        }
+        String emojiClamped = WorldZipExporter.clampExportStem(emoji.toString());
+        assertTrue(emojiClamped.getBytes(StandardCharsets.UTF_8).length <= 240);
+        for (int i = 0; i < emojiClamped.length(); i++) {
+            char c = emojiClamped.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                assertTrue("Lone high surrogate at index " + i,
+                    i + 1 < emojiClamped.length() && Character.isLowSurrogate(emojiClamped.charAt(i + 1)));
+                i++;
+            } else {
+                assertFalse("Lone low surrogate at index " + i, Character.isLowSurrogate(c));
+            }
+        }
+
+        // Edge case: Windows reserved name after truncation falls back while preserving suffix
+        StringBuilder reserved = new StringBuilder("CON");
+        for (int i = 0; i < 210; i++) reserved.append('.');
+        String reservedClamped = WorldZipExporter.clampExportStem(
+            reserved.toString() + "-20261229-120000-abcd1234");
+        assertTrue(reservedClamped.endsWith("-20261229-120000-abcd1234"));
+        assertEquals(reservedClamped,
+            com.rlcmj.worldbackup.core.PortablePaths.requireSafeBasename(reservedClamped));
+    }
+
+    @Test
+    public void exportsWorldZipViaCatalogSelectorInSingleLockAndPropagatesSelectorFailure()
+            throws Exception {
+        Path gameDir = temp.newFolder("game-selector-export").toPath().toRealPath();
+        Path world = temp.newFolder("world-selector").toPath().toRealPath();
+        Path repo = temp.newFolder("repo-selector").toPath().toRealPath();
+        byte[] levelData = randomBytes(1024, 701L);
+        Files.write(world.resolve("level.dat"), levelData);
+
+        BackupRepository backups = new BackupRepository();
+        BackupResult r1 = backups.createBackup(world, repo, "SelWorld", "Sel",
+            BackupMode.INCREMENTAL, BackupTrigger.MANUAL, RetentionPolicy.recentOnly(10), 5,
+            10_000L, new BackupCancellation(), CompressionProfile.BALANCED, true, false,
+            BackupMetadataRequest.none(), ProgressSink.NONE, BackgroundIoLimiter.unlimited());
+
+        final int[] selectorCalls = { 0 };
+        WorldZipExporter exporter = new WorldZipExporter();
+        WorldZipExporter.ExportResult exported = exporter.exportWorldZip(
+            gameDir, "SelWorld", repo,
+            catalog -> {
+                selectorCalls[0]++;
+                assertEquals("SelWorld", catalog.getWorldId());
+                return r1.getVersionId();
+            },
+            new BackupCancellation(), ProgressSink.NONE);
+        assertEquals(1, selectorCalls[0]);
+        assertEquals(1, exported.getExportedFiles());
+        assertZipMatchesExpectedFiles(exported.getZipPath(), "SelWorld",
+            expectedMap("level.dat", levelData));
+
+        try {
+            exporter.exportWorldZip(gameDir, "SelWorld", repo,
+                catalog -> { throw new BackupException("worldbackup.command.export.unknown_version", "missing"); },
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected selector BackupException to propagate");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.command.export.unknown_version", expected.getTranslationKey());
+        }
+
+        // Missing repository notifies selector(null) cleanly without swallowing other errors
+        Path absentRepo = gameDir.resolve("never-created-repo");
+        try {
+            exporter.exportWorldZip(gameDir, "SelWorld", absentRepo,
+                catalog -> {
+                    assertNull(catalog);
+                    throw new BackupException("worldbackup.command.list.empty");
+                },
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected selector(null) exception for missing repo");
+        } catch (BackupException expected) {
+            assertEquals("worldbackup.command.list.empty", expected.getTranslationKey());
+        }
+
+        // Blank selector return throws IllegalArgumentException directly (not wrapped as archive_write)
+        try {
+            exporter.exportWorldZip(gameDir, "SelWorld", repo, catalog -> "   ",
+                new BackupCancellation(), ProgressSink.NONE);
+            fail("Expected IllegalArgumentException for blank selector result");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
     }
 }

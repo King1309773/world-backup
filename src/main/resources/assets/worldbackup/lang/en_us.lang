@@ -379,3 +379,6 @@ worldbackup.command.export.unknown_version=No restore point matching "%s". Run /
 worldbackup.command.export.ambiguous_version=Multiple restore points match "%s". Specify a longer ID or #index from /worldbackup list.
 gui.worldbackup.status.compact_cancelled=Storage compaction cancelled.
 gui.worldbackup.status.migrate_cancelled=CAS migration cancelled.
+gui.worldbackup.cancel_maintenance=Cancel
+gui.worldbackup.status.cancelling_maintenance=Cancelling operation…
+gui.worldbackup.safety_hint_unreadable=Unreadable or unsafe safety copy

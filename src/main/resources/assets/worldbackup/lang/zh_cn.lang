@@ -379,3 +379,6 @@ worldbackup.command.export.unknown_version=未找到匹配“%s”的恢复点�
 worldbackup.command.export.ambiguous_version=有多个恢复点匹配“%s”，请使用更长的 ID 或 /worldbackup list 中的 #序号。
 gui.worldbackup.status.compact_cancelled=已取消存储空间整理。
 gui.worldbackup.status.migrate_cancelled=已取消 CAS 迁移。
+gui.worldbackup.cancel_maintenance=取消
+gui.worldbackup.status.cancelling_maintenance=正在取消操作…
+gui.worldbackup.safety_hint_unreadable=安全副本无法读取或包含不安全路径

@@ -109,6 +109,14 @@ public class WorldBackupCommandTest {
             WorldBackupCommand.tabCompleteArgs(new String[] { "compact", "c" }));
         assertEquals(Arrays.asList("cancel"),
             WorldBackupCommand.tabCompleteArgs(new String[] { "export", "c" }));
+        assertEquals(Arrays.asList("cancel", "#1", "#2", "#3"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "export", "" }));
+        assertEquals(Arrays.asList("#1", "#2", "#3"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "export", "#" }));
+        assertEquals(Arrays.asList("5", "10", "20"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "list", "" }));
+        assertEquals(Arrays.asList("10"),
+            WorldBackupCommand.tabCompleteArgs(new String[] { "list", "1" }));
         assertTrue(WorldBackupCommand.tabCompleteArgs(new String[] { "now", "extra" }).isEmpty());
     }
 
@@ -237,6 +245,30 @@ public class WorldBackupCommandTest {
             GuiBackupManager.formatSafetyHintLine(2048L, raw));
         assertEquals("gui.worldbackup.safety_hint[]",
             GuiBackupManager.formatSafetyHintLine(-1L, raw));
+
+        // BackupListState distinguishes "still measuring" from "measured unreadable (-1L)"
+        java.nio.file.Path fakeRepo = java.nio.file.Paths.get("repo");
+        java.nio.file.Path c1 = java.nio.file.Paths.get("World1-20261009-010203-004");
+        BackupListState measuring = BackupListState.safety(fakeRepo, Collections.singletonList(c1), 0);
+        assertFalse(measuring.isSafetyCopyUnreadable(c1.getFileName().toString()));
+        BackupListState unreadable = BackupListState.safety(fakeRepo, Collections.singletonList(c1), 0,
+            Collections.singletonMap(c1.getFileName().toString(), -1L));
+        assertTrue(unreadable.isSafetyCopyUnreadable(c1.getFileName().toString()));
+        BackupListState readable = BackupListState.safety(fakeRepo, Collections.singletonList(c1), 0,
+            Collections.singletonMap(c1.getFileName().toString(), 4096L));
+        assertFalse(readable.isSafetyCopyUnreadable(c1.getFileName().toString()));
+
+        // GuiBackupManager in-GUI maintenance cancellation state helpers
+        assertTrue(GuiBackupManager.isActiveMaintenanceCancelable(
+            com.rlcmj.worldbackup.runtime.BackupCoordinator.MaintenanceKind.COMPACT,
+            com.rlcmj.worldbackup.runtime.BackupCoordinator.MaintenanceKind.COMPACT));
+        assertFalse(GuiBackupManager.isActiveMaintenanceCancelable(
+            com.rlcmj.worldbackup.runtime.BackupCoordinator.MaintenanceKind.MIGRATE,
+            com.rlcmj.worldbackup.runtime.BackupCoordinator.MaintenanceKind.COMPACT));
+        assertFalse(GuiBackupManager.isActiveMaintenanceCancelable(
+            null,
+            com.rlcmj.worldbackup.runtime.BackupCoordinator.MaintenanceKind.COMPACT));
+        assertEquals(0xFFCC66, GuiBackupManager.statusColor("gui.worldbackup.status.cancelling_maintenance"));
     }
 
     private static final class RecordingActions implements WorldBackupCommand.CommandActions {

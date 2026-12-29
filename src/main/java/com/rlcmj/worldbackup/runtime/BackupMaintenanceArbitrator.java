@@ -194,6 +194,11 @@ final class BackupMaintenanceArbitrator {
         return true;
     }
 
+    BackupCoordinator.MaintenanceKind getActiveMaintenanceKind() {
+        ActiveMaintenance current = maintenance.get();
+        return current != null && current.cancellation != null ? current.kind : null;
+    }
+
     boolean requestExport(BackupCoordinator.ProgressExportOperation operation,
                           BackupCoordinator.ExportCallback callback) {
         Objects.requireNonNull(operation, "operation");

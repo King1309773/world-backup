@@ -57,6 +57,10 @@ public final class WorldBackupCommand extends CommandBase {
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
     private static final List<String> SUBCOMMANDS = Collections.unmodifiableList(
         Arrays.asList("now", "milestone", "status", "list", "compact", "export", "verify"));
+    private static final List<String> LIST_LIMIT_SUGGESTIONS = Collections.unmodifiableList(
+        Arrays.asList("5", "10", "20"));
+    private static final List<String> EXPORT_ARG_SUGGESTIONS = Collections.unmodifiableList(
+        Arrays.asList("cancel", "#1", "#2", "#3"));
 
     interface CommandActions {
         boolean isSingleplayerLoaded();
@@ -134,10 +138,28 @@ public final class WorldBackupCommand extends CommandBase {
         }
         if (args.length == 2 && args[0] != null) {
             String first = args[0].trim().toLowerCase(Locale.ROOT);
-            if ("verify".equals(first) || "compact".equals(first) || "export".equals(first)) {
-                String prefix = args[1] == null ? "" : args[1].toLowerCase(Locale.ROOT);
+            String prefix = args[1] == null ? "" : args[1].toLowerCase(Locale.ROOT);
+            if ("verify".equals(first) || "compact".equals(first)) {
                 return "cancel".startsWith(prefix)
                     ? Collections.singletonList("cancel") : Collections.emptyList();
+            }
+            if ("export".equals(first)) {
+                List<String> matches = new ArrayList<>();
+                for (String candidate : EXPORT_ARG_SUGGESTIONS) {
+                    if (candidate.startsWith(prefix)) {
+                        matches.add(candidate);
+                    }
+                }
+                return matches;
+            }
+            if ("list".equals(first)) {
+                List<String> matches = new ArrayList<>();
+                for (String candidate : LIST_LIMIT_SUGGESTIONS) {
+                    if (candidate.startsWith(prefix)) {
+                        matches.add(candidate);
+                    }
+                }
+                return matches;
             }
         }
         return Collections.emptyList();
@@ -603,38 +625,28 @@ public final class WorldBackupCommand extends CommandBase {
             final IntegratedServer originServer = server;
             final String requestedId = versionIdOrNull;
             boolean accepted = coordinator.requestExport(
-                (cancellation, progress) -> {
-                    VersionResolution resolution;
-                    Lock readLock = RepositoryLocks.readLock(repository);
-                    readLock.lock();
-                    try {
-                        if (!BackupManagerListLoader.hasCatalog(repository)) {
+                (cancellation, progress) -> new WorldZipExporter().exportWorldZip(
+                    gameDir, worldId, repository,
+                    catalog -> {
+                        if (catalog == null) {
                             throw new BackupException("worldbackup.command.list.empty");
                         }
-                        CatalogStore.StampedCatalog stamped = new BackupManagerService()
-                            .loadStamped(repository, worldId, cancellation);
-                        BackupCatalog catalog = stamped.getCatalog();
-                        resolution = resolveExportTarget(
-                            catalog == null ? Collections.<BackupVersion>emptyList()
-                                : catalog.getVersions(),
-                            requestedId);
-                    } finally {
-                        readLock.unlock();
-                    }
-                    if (resolution.status == VersionResolution.Status.EMPTY) {
-                        throw new BackupException("worldbackup.command.list.empty");
-                    }
-                    if (resolution.status == VersionResolution.Status.NOT_FOUND) {
-                        throw new BackupException("worldbackup.command.export.unknown_version",
-                            BackupErrorFormatter.sanitizeDisplayText(requestedId));
-                    }
-                    if (resolution.status == VersionResolution.Status.AMBIGUOUS) {
-                        throw new BackupException("worldbackup.command.export.ambiguous_version",
-                            BackupErrorFormatter.sanitizeDisplayText(requestedId));
-                    }
-                    return new WorldZipExporter().exportWorldZip(
-                        gameDir, worldId, repository, resolution.versionId, cancellation, progress);
-                },
+                        VersionResolution resolution = resolveExportTarget(
+                            catalog.getVersions(), requestedId);
+                        if (resolution.status == VersionResolution.Status.EMPTY) {
+                            throw new BackupException("worldbackup.command.list.empty");
+                        }
+                        if (resolution.status == VersionResolution.Status.NOT_FOUND) {
+                            throw new BackupException("worldbackup.command.export.unknown_version",
+                                BackupErrorFormatter.sanitizeDisplayText(requestedId));
+                        }
+                        if (resolution.status == VersionResolution.Status.AMBIGUOUS) {
+                            throw new BackupException("worldbackup.command.export.ambiguous_version",
+                                BackupErrorFormatter.sanitizeDisplayText(requestedId));
+                        }
+                        return resolution.versionId;
+                    },
+                    cancellation, progress),
                 new BackupCoordinator.ExportCallback() {
                     private void sendIfSameWorld(String key, Object... args) {
                         Minecraft cur = Minecraft.getMinecraft();

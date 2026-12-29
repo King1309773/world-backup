@@ -136,6 +136,13 @@ final class BackupListState {
         Long size = copyName == null ? null : safetyCopySizes.get(copyName);
         return size == null ? -1L : size.longValue();
     }
+    boolean isSafetyCopyUnreadable(String copyName) {
+        if (copyName == null || !safetyCopySizes.containsKey(copyName)) {
+            return false;
+        }
+        Long size = safetyCopySizes.get(copyName);
+        return size != null && size.longValue() < 0L;
+    }
     int getStagingCount() { return stagingCount; }
     boolean isSafetyMode() { return safetyMode; }
     int getCheckedCount() { return outcomes.size(); }
